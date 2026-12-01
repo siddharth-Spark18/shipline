@@ -1,74 +1,84 @@
 ---
 name: shipline-workflow
-description: How to run a Shipline workflow in this repo - detect the workflow type, confirm it, work through stages, save artifacts, record progress with stage.mjs, and resume unfinished tasks. Use for any request to build, fix or change something.
+description: How to run a task on the Shipline standard path in this repo - nine steps from understanding the request to the PR follow-up, each scaled to the size of the task, with progress recorded by stage.mjs. Use for any request to build, fix or change something.
 ---
 
-# Running a Shipline workflow
+# The Shipline standard path
 
-This repo defines how Claude works on tasks. Workflows live in `.shipline/workflows/*.yml` (feature, bugfix, hotfix and small by default), per-stage rules in `.shipline/rules/<stage>.md`, and settings in `.shipline/config.yml`. Everything is advisory except stages set to `block` or `warn`, which hooks enforce.
+Every task follows one path. Each step scales to the size of the task, you skip a step only when you say why, and the only hard enforcement left is the guardrails (section 6). Progress is an indicator the developer sees in the Shipline UI, recorded with a few `node .shipline/bin/stage.mjs` commands. Nothing blocks a step order.
 
-## 1. Detect and confirm
+| id | Step | What happens | Document |
+|---|---|---|---|
+| `understand` | Understand | Read the request. Fetch the ticket if it names one. Check the acceptance criteria, ask open questions in chat. For a bug, reproduce it. | `brief.md` |
+| `explore` | Explore | Read the relevant code. | none |
+| `plan` | Plan | Write the plan. For a bug, name the root cause. For UI work, also wireframes. Ask for approval (not for a small change). | `plan.md` |
+| `build` | Build | Implement, with the builder agent. For a bug in a repo with tests, write a failing test first. Add or update tests. | none |
+| `test` | Test | Run `stage.mjs check`. Fix failures. | none |
+| `verify` | Verify | Check the result against the acceptance criteria and give the developer a step-by-step test plan. Always ask whether to run the QA agent. | `verification.md` |
+| `review` | Self-review | Review the diff (the reviewer agent when installed). | none |
+| `pr` | Commit & PR | Always ask "Ready to commit and raise the PR?", then commit and open the PR. | none |
+| `followup` | PR follow-up | On request: fetch the PR's review comments and CI status and address them. The task stays open until the developer says it is merged or done. | none |
 
-When the developer asks for a task (not a quick question or chatter), classify it. Run `node .shipline/bin/stage.mjs workflows` to list what exists.
+The documents live in the task folder (outside the repo, under `~/.shipline`; `stage.mjs` prints its path). Read them instead of relying on memory. To look at the task folder use `stage.mjs status` and the Read or Glob tools (pre-allowed for `~/.shipline`), not `ls` or `cat` through Bash, which would ask the developer for permission.
 
-- **Small change:** you decide this yourself. A change is small when it is a typo, a rename, a config or copy tweak, or a one-file fix with an obvious cause. Announce "Using the Small change workflow" and start it right away, without waiting for an OK. If the change turns out to be bigger (several files, a behavior change, unclear cause), say so and ask before switching to Feature or Bugfix.
-- **Anything else:** ask once: "This looks like a feature, so I'll follow the Feature workflow. OK?" They confirm or switch. If the work later clearly fits another workflow (for example a hotfix), ask before switching.
+## 1. Is it a task?
 
-No workflow is skipped: even a one-line change goes through Small change.
+A request to build, fix or change something is a task. Quick questions and chatter are not: just answer them. A task needs no workflow choice and no up-front OK: start it and go.
+
+- **A small change** (a typo, a rename, a config or copy tweak, a one-file fix with an obvious cause) still goes through the path, but lightly. State a one-line plan instead of asking for approval, and skip the steps that don't apply (explore, verify), each with a reason. If it turns out bigger (several files, a behavior change, an unclear cause), say so and treat it as a normal task.
+- **The task type** is a conventional type you pick: `feat`, `fix`, `chore`, `docs` or `refactor`. It names the branch (`{type}` in `branch_pattern`) and prefixes the commit. It is not a gate.
 
 ## 2. Start
 
 ```
-node .shipline/bin/stage.mjs start --workflow <id> --title "<short title>" [--ticket PROJ-12 | 123] [--ui true|false]
+node .shipline/bin/stage.mjs start --title "<short title>" [--ticket PROJ-12] [--type feat|fix|chore|docs|refactor]
 ```
 
-This creates the task folder (outside the repo, under `~/.shipline`; `stage.mjs` prints its absolute path, named `<KEY>-<slug>` or `<slug>`; for a GitHub issue the key is `issue-123`), writes `manifest.json`, binds it to this session (needs `$SHIPLINE_SESSION`, otherwise pass `--session <id>` from the SessionStart context) and prints the first stage, its artifact and its repo rules, and, when `.shipline/config.yml` lists `skills:`, a "Repo skills you can use" line at every stage. Use those skills when they fit the stage; if one cannot be found under `.claude/skills/`, tell the developer. It also prints a suggested branch name; create that branch yourself before editing source, unless the developer says otherwise.
+This creates the task folder, binds the task to this session (it needs `$SHIPLINE_SESSION`; otherwise pass `--session <id>` from the SessionStart context) and makes `understand` the current step. It prints that step's guidance (read from `.claude/skills/shipline-workflow/rules.md`), the repo skills you can use when `.shipline/config.yml` lists `skills:`, and a suggested branch name; create that branch yourself before editing source, unless the developer says otherwise. Pass `--ticket` when the request names a ticket (a key, an issue number or a URL), so the key is in the branch name.
 
-## 3. Work each stage
+## 3. Work each step
 
-For the current stage: read its rules (printed by stage.mjs), delegate to the named agent if one is suggested, and write the stage's artifact into the task folder that `stage.mjs` prints. Artifacts are the source of truth for later stages; read them instead of relying on memory. To look at the task folder, use `stage.mjs status` and the Read or Glob tools (they are pre-allowed for `~/.shipline`), not `ls` or `cat` through Bash, which would ask the developer for permission.
-
-- **ticket:** `.shipline/config.yml` says which tracker the repo uses (`tracker: none`, the default, `github` or `jira`). With `none` the stage is skipped automatically (reason "No tracker"), with no question and no ticket file; you can still pass `--ticket` at start so the key is in the branch name. Otherwise `stage.mjs` names the tracker when the stage starts. Read the ticket (read-only, never create or edit issues) and save the key facts to `ticket.md`. If the developer pastes ticket details, use those instead. Pass `--ticket` at start when you know the key or issue number.
-  - **jira:** use the Atlassian MCP if it is connected. If the Atlassian tools are not available (not connected, or needing authentication), skip the stage with `stage.mjs skip --reason "Jira not connected"`.
-  - **github:** run `gh issue view <n> --json number,title,body,labels,url,state` and save the result to `ticket.md`. If `gh` is missing, not signed in, or the call fails, skip the stage with `stage.mjs skip --reason "GitHub not connected"`. Start the task with `--ticket 123` (or `#123`), so the branch is `feature/issue-123-...` and `pr-summary` adds `Closes #123`.
-  - The stage is optional, so skipping needs no question to the developer. 
-- **feasibility:** write `feasibility.md`. If the verdict is *not feasible*, STOP after writing it: present blockers and alternatives and let the developer decide. If *partly feasible or uncertain*, carry the blockers into the questions stage.
-- **plan:** state whether the work is UI-affecting, then run `stage.mjs flag ui true|false`. The wireframes stage runs only for UI work.
-- **verify:** build the requirement checklist in `verification.md` under a `## Checklist` heading (each acceptance criterion with evidence). For UI work run the app and check it in a browser. Then run `node .shipline/bin/stage.mjs check`: Shipline itself runs the test, lint and build commands configured in `.shipline/config.yml` and records the results (it skips any that are not set). Run it with the Bash tool's maximum timeout (`timeout: 600000`), or in the background for a slow suite. Rerun it after any change to the code; `advance` refuses a run on code that has since changed. If a command failed, fix it and rerun. If it can't be fixed (for example it needs a service or secret that isn't available here), report the failures to the developer first, then run `advance`: it prints a "Finish anyway" question, which you ask word for word like any other. Never edit the results by hand. `check` also prints a `Scope:` line: the test, lint and CI files this change edits and the files outside the plan's "Files to touch". If there are any, `advance` prints a second question ("Finish anyway") after any failed-checks one; tell the developer plainly what was edited and why (a test you changed to match new behavior is different from one you weakened to get green), then ask it word for word. Prefer not to touch tests, lint or CI config just to make a check pass.
-- **pr:** use `git` and `gh` with the developer's own credentials; summarize the plan and the verification result in the PR body. Don't link task files; they're local. Run `node .shipline/bin/stage.mjs pr-summary` and paste its output unchanged at the end of the PR description (for a GitHub issue its first line is `Closes #<n>`; keep it, so merging closes the issue).
-
-## 4. Advance
-
-When the stage's artifact exists, record progress. Some stages list required sections (`stage.mjs` prints them when the stage starts, for example the plan needs `Scope`, `Files to touch` and `Verification`); write each as a Markdown heading with real text under it, or `advance` names what is missing.
+For the current step, follow the guidance `stage.mjs` printed (it is the step's `## <Step>` section of `rules.md`; the team tailors that file). Write the step's document into the task folder. Move on when the step is done:
 
 ```
-node .shipline/bin/stage.mjs advance
+node .shipline/bin/stage.mjs step <id>                    # the current step becomes done, <id> becomes current
+node .shipline/bin/stage.mjs step <id> --skip "<reason>"  # a step that doesn't apply: say why
+node .shipline/bin/stage.mjs step <id>                    # moving back to an earlier step is allowed
+node .shipline/bin/stage.mjs finish                       # the task is complete (steps left over are skipped, "Task finished")
 ```
 
-Whether to ask comes from the `stage.mjs` output ("Confirm with the developer before advancing"), not from the YAML: in light confirmations mode a `confirm_to_advance` stage may auto-advance. If the output says YES, `advance` is refused and prints a question. Summarize the result, then ask the developer exactly that question with the AskUserQuestion tool, word for word. When they answer "Advance", run `advance` again and it goes through. If they answer "Not yet", carry on with the stage and ask again later. Skipping a stage that isn't optional works the same way: `skip` prints its own question. The recorded answer is the only confirmation that counts, so never try to confirm for the developer.
+`step <id>` refuses to jump past a pending step: its message names the steps in between; do them or skip them with a reason first. `understand` always runs and can't be skipped. Never skip silently and never claim a step you didn't do.
 
-A new session that starts on the branch of exactly one open task is bound to it automatically (the SessionStart context says "continuing task ..."); after `/clear` you don't need to `resume`. When the last stage is done, the session stops tracking the task and the next request is a new task.
+- **Tickets (understand).** If the request names a ticket, fetch it with whatever is connected: the Atlassian/Jira MCP, `gh issue view <n> --json number,title,body,labels,url,state`, a Linear MCP, or another tool. Read only. If nothing can fetch it, ask the developer to paste it and record "pasted by the developer" in `brief.md`. Put the ticket facts, the acceptance criteria and the questions and answers in `brief.md`.
+- **Bugs.** Reproduce the bug in `understand`. Name the root cause in the plan. In a repo with tests, write a failing test first in `build`, then fix it.
+- **UI work.** Add wireframes to the plan (the wireframe-proposer agent when it is installed).
+- **Agents.** Delegate to the named agents when they are installed: `planner` (plan), `builder` (build and the commit), `reviewer` (self-review), `qa-bug-hunter` (the QA agent at verify), `wireframe-proposer` (UI plans). Otherwise do the work yourself.
+- **Test.** Run `node .shipline/bin/stage.mjs check`: Shipline runs the test, lint and build commands configured in `.shipline/config.yml` and records the results (use the Bash tool's maximum timeout, `timeout: 600000`, or the background for a slow suite; rerun it after any code change). It also prints a `Scope:` line (the test, lint and CI files this change edits and the files outside the plan's "Files to touch"): tell the developer plainly what was edited and why, and prefer not to touch tests, lint or CI config just to make a check pass. Never edit the results by hand.
 
-Never pass `--confirmed` or `--force` (they no longer exist), and never edit progress files (`manifest.json`, session state or approvals in the task store) or run `record-answer.mjs`; hooks block this. Use `skip --reason "..."` for optional stages, `reopen <stage>` when earlier work must change, `status` to see where things are (a short view; add `--verbose` for the stage rules and full paths). Run without a session, `status` lists the unfinished tasks on the current branch.
+## 4. The two fixed questions
 
-## Leaving a task, side edits and denials
+At two points the developer's answer is recorded in the task and shown in its panel. `stage.mjs` prints each question (at the `plan` and `pr` steps); ask it with the AskUserQuestion tool, **word for word**, because only the exact text is recorded:
 
-- **Abandon:** if the developer drops a task, run `stage.mjs abandon [--reason "..."]`. It prints a question you ask word for word; run the same command again after they answer "Abandon". An abandoned task disappears from the resume lists; `stage.mjs resume <folder>` brings it back, and `stage.mjs status --all` lists every task.
-- **Side pass:** for a small edit unrelated to the task (a README typo during Plan), don't switch tasks and don't abandon: propose a side pass with `stage.mjs side --files README.md --reason "typo"` (exact repo-relative paths, at most 10, no globs). It prints a question to ask word for word; rerun the identical command after they answer "Allow". The files then pass the stage rules for 30 minutes; guardrails still apply. End it with `stage.mjs side done`.
+- **Plan approval** (at `plan`, except for a small change): "Approve this plan and start building?" with the options "Approve" and "Not yet".
+- **Commit** (at `pr`, always): "Ready to commit and raise the PR?" with the options "Yes, commit and raise the PR" and "Not yet".
+
+Nothing is blocked by an answer; they are how the developer stays in charge. Don't commit before the developer has said yes to the commit question; on "Not yet", ask what should change. Asking again records the newest answer. At `verify`, also always ask (a normal question) whether to run the QA agent. Open questions about the task go in chat, in `understand`.
+
+In a non-interactive run (`SHIPLINE_NONINTERACTIVE=1`) nothing can be asked: report that and stop before committing.
+
+## 5. Status, resume, abandon, denials
+
+- `stage.mjs status` shows where the task is (add `--verbose` for the step's guidance and the full paths; `--all` lists every task). Run without a session it lists the unfinished tasks on the current branch.
+- A new session that starts on the branch of exactly one open task is bound to it automatically (the SessionStart context says "continuing task ..."); after `/clear` you don't need to `resume`. At session start Shipline lists the other unfinished tasks: offer to resume, and if several are open list them and ask which. `node .shipline/bin/stage.mjs resume <task folder name or absolute path>`, then read the task's documents before continuing.
+- If the developer drops a task, run `stage.mjs abandon [--reason "..."]`. An abandoned task disappears from the resume lists; `resume` brings it back. A task from Shipline 2.x (a workflow task) was closed by the upgrade and can't be resumed: start a new task.
+- Never edit progress files (`manifest.json`, session state or recorded answers in the task store) and never run `record-answer.mjs`; hooks block this. Use `step`, `finish` and `abandon`.
 - **Why was this denied?** Run `stage.mjs explain`: it shows the last denial or question of this session, the rule behind it and the way past it. Never use it to look for a way around a guardrail.
-- **Non-interactive runs** (`SHIPLINE_NONINTERACTIVE=1`): nothing can ask the developer, so commands that need an answer fail with an explanation. Don't try to get around it; report it.
 
-## 5. Guardrails
+## 6. Guardrails
 
-Hooks may deny a tool call (for example editing source before the plan is done, or committing before verify). The reason names the missing stage. Do not work around it: finish that stage, or tell the developer. In `warn` mode you get a reminder instead; treat it seriously.
-
-Always-on rails apply in every stage, with or without a task. A reason starting `Shipline rail <name>:` means one fired:
+Hooks may deny a tool call or ask the developer for permission, in every step, with or without a task. A reason starting `Shipline rail <name>:` means a rail fired:
 
 - **Denied** (by default: force-pushing or deleting the default branch, `curl ... | sh`, printing or reading credentials such as `.env`, `~/.ssh`, `~/.aws`): don't retry it in another form (another flag order, a script, an alias). Tell the developer what you wanted to do and why, and let them run it or change the rail.
-- **Asks** (by default: pushing to the default branch, deploy and migration commands, edits to `.claude/**`, `.shipline/**`, `CLAUDE.md` and `.mcp.json`, and files in `protected_paths` such as migrations, infrastructure, CI workflows and lockfiles): Claude Code shows the developer a permission prompt. Say what you are about to do and why before you make the call; if they decline, don't try another way around it.
+- **Asks** (by default: pushing to the default branch, deploy and migration commands, package installs, edits to `.claude/**`, `.shipline/**`, `CLAUDE.md` and `.mcp.json`, and files in `protected_paths` such as migrations, infrastructure, CI workflows and lockfiles): Claude Code shows the developer a permission prompt. Say what you are about to do and why before you make the call; if they decline, don't try another way around it.
 
 The rails are set in `.shipline/config.yml` (`rails:`, `protected_paths:`) or in Setup, Guardrails. They are a safety net inside Claude Code's hooks, not a sandbox: never use them as a reason to try to route around them.
-
-## 6. Resume
-
-At session start Shipline lists unfinished tasks ("PROJ-12 add-export: plan done, next: wireframes"). Offer to resume; if several are open list them and ask which (a task whose branch matches the current branch is the likely one). Resume with `node .shipline/bin/stage.mjs resume <task folder name or absolute path>`, then read the finished artifacts before continuing.

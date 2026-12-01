@@ -14,9 +14,11 @@ export const HOOK_MARK = '.shipline/bin/';
 export const VERSION_FILE = '.shipline/bin/VERSION';
 export const CLAUDE_MD_KEY = 'CLAUDE.md#shipline';
 export const SETTINGS_KEY = '.claude/settings.json#shipline';
-// The optional pull-request check: installed only when the team opts in, so it is not part of ownedTemplateFiles().
+// The pull-request check that Shipline 2.x could install. 3.0 doesn't ship it: `upgrade` removes an unedited copy.
 export const CI_WORKFLOW = '.github/workflows/shipline.yml';
-export const CI_WORKFLOW_TEMPLATE = path.join(TEMPLATES, 'github', 'shipline.yml');
+// Shipline-owned files outside .shipline/ that 2.x installed and 3.0 no longer ships (upgrade and uninstall remove them
+// when unedited). Everything under .shipline/ that 3.0 dropped goes with the folder or is listed by `upgrade`.
+export const LEGACY_CLAUDE_FILES = ['.claude/skills/shipline-workflow-designer/SKILL.md', '.claude/agents/researcher.md'];
 
 export const sha256 = (data) => createHash('sha256').update(data).digest('hex');
 
@@ -30,9 +32,7 @@ function walk(dir, base = dir) {
   return out;
 }
 
-export const SHIPPED_DIR = '.shipline/bin/shipped';
-
-// templates/shipline/** -> .shipline/**, templates/claude/** -> .claude/**, plus a copy of each shipped workflow in .shipline/bin/shipped/. [{ from, to }]
+// templates/shipline/** -> .shipline/**, templates/claude/** -> .claude/**. [{ from, to }]
 export function templateFiles() {
   const files = [];
   for (const [src, dest] of [['shipline', '.shipline'], ['claude', '.claude']]) {
@@ -40,16 +40,11 @@ export function templateFiles() {
       files.push({ from: path.join(TEMPLATES, src, rel), to: `${dest}/${rel}` });
     }
   }
-  // Read-only copies of the shipped workflow definitions for `stage.mjs workflows --shipped` (the CLI's own
-  // templates/ folder isn't present in a repo). Unlike workflows/*.yml they are Shipline-owned and hash-tracked.
-  for (const rel of walk(path.join(TEMPLATES, 'shipline', 'workflows')).filter((r) => r.endsWith('.yml'))) {
-    files.push({ from: path.join(TEMPLATES, 'shipline', 'workflows', rel), to: `${SHIPPED_DIR}/${rel}` });
-  }
   return files;
 }
 
-// Team-owned files that are installed but never tracked or replaced: config.yml, workflows/*.yml, rules/*.md.
-export const isTeamOwned = (to) => /^\.shipline\/(config\.yml|workflows\/|rules\/)/.test(to);
+// Team-owned files that are installed but never tracked or replaced: config.yml.
+export const isTeamOwned = (to) => to === '.shipline/config.yml';
 
 // The Shipline-owned template files (everything `files` in VERSION covers).
 export const ownedTemplateFiles = () => templateFiles().filter((f) => !isTeamOwned(f.to));
@@ -93,12 +88,11 @@ export function claudeMdBlock(text) {
   return toEol(text.slice(a + START.length, b), '\n').trim(); // CRLF files hash the same as LF ones
 }
 
-// { <repo-relative path>: sha256 } of what a fresh install of this package would write for the owned files,
-// the optional CI workflow and the two virtual entries.
+// { <repo-relative path>: sha256 } of what a fresh install of this package would write for the owned files
+// and the two virtual entries.
 export function templateHashes() {
   const out = {};
   for (const f of ownedTemplateFiles()) out[f.to] = sha256(readFileSync(f.from));
-  out[CI_WORKFLOW] = sha256(readFileSync(CI_WORKFLOW_TEMPLATE));
   out[CLAUDE_MD_KEY] = sha256(claudeMdBlock(claudeMdSection()));
   out[SETTINGS_KEY] = sha256(canonicalSettingsPart(templateSettings()));
   return out;

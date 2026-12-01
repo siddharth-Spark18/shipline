@@ -53,7 +53,7 @@ describe('a repo on a drive-letter path', { skip: WIN_ONLY }, () => {
     const dir = makeRepo({ commitInit: true });
     dirs.push(dir);
     assert.match(dir, /^[A-Za-z]:\\/, 'a real drive-letter path');
-    const s = stage(dir, ['start', '--workflow', 'feature', '--title', 'Windows task'], 'w-1');
+    const s = stage(dir, ['start', '--title', 'Windows task'], 'w-1');
     assert.equal(s.code, 0, s.stderr);
 
     const projects = path.join(homeFor(dir), 'projects');
@@ -78,7 +78,7 @@ describe('a repo on a drive-letter path', { skip: WIN_ONLY }, () => {
 
   test('a repo path with a space: init and a stage', () => {
     const { dir } = repoAt('my repo');
-    const s = stage(dir, ['start', '--workflow', 'small', '--title', 'Spaced'], 'w-2');
+    const s = stage(dir, ['start', '--title', 'Spaced'], 'w-2');
     assert.equal(s.code, 0, s.stderr);
     assert.ok(existsSync(path.join(storeOf(dir), 'tasks')));
   });

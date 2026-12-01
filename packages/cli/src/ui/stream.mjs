@@ -6,7 +6,7 @@ export const KNOWN_TYPES = new Set(['system', 'assistant', 'user', 'result', 'st
 
 // Verified 2026-11-05 (claude 2.1.317): the guard's denial arrives as a tool_result with is_error: true and the
 // text `PreToolUse:Edit hook error: Shipline (…): …`, so the `Shipline (` prefix is inside the first 300 characters.
-export const GUARD_DENIAL_PATTERN = /Shipline \(/;
+export const GUARD_DENIAL_PATTERN = /Shipline (?:\(|rail )/;
 const GUARD_DENIAL_WINDOW = 300;
 
 // Verified 2026-11-05 (claude 2.1.317): a hook's systemMessage arrives as its own event,

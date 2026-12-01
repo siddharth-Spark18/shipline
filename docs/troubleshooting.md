@@ -5,7 +5,7 @@ Common problems and what to do.
 [Back to the README](../README.md)
 
 - **A hook warning appears at session start or on a tool call.** Read it: it names the problem (a config
-  that doesn't parse, a missing stage). A config.yml that can't be read keeps the guardrails on with their
+  that doesn't parse). A config.yml that can't be read keeps the guardrails on with their
   defaults ("guardrails are using their defaults"); fix the file shown, or run `npx @forgeyard/shipline ui` and use Setup.
 - **"Shipline <hook> hook crashed: ...".** One of the hooks (`guard`, `session-start`, `prompt-submit`,
   `record-answer`) threw, usually because a file in `.shipline/bin/` was edited or half-upgraded. Claude keeps working
@@ -13,9 +13,9 @@ Common problems and what to do.
   `npx @forgeyard/shipline upgrade` (add `--force` to replace edited scripts), or fix the error it quotes.
 - **`upgrade` says ".shipline/bin/ has local edits".** The scripts in `.shipline/bin/` must be upgraded together.
   Save your edits, run `upgrade --force`, then re-apply them. See [Upgrade and uninstall](install.md#upgrade-and-uninstall).
-- **A tool call was denied.** A `block` stage isn't done yet, or a guardrail fired. Run
+- **A tool call was denied.** A guardrail fired (no hook blocks a step order). Run
   `node .shipline/bin/stage.mjs explain`: it shows the last denial or question of the session, the rule behind it and the
-  way past it. Finish that stage, use a side pass for an unrelated edit, or tell the developer; don't work around it.
+  way past it. Tell the developer what you wanted to do, or change the rail in `config.yml` or Setup; don't work around it.
 - **A task started in the main checkout isn't visible in a Claude Code worktree.** Each worktree has its own task store
   until the store is shared between worktrees; start or resume the task from the worktree.
 - **"Shipline is already initialized".** `init` found `.shipline/`, the `CLAUDE.md` block or the hooks. To

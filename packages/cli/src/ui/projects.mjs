@@ -48,7 +48,7 @@ const configFile = (root) => path.join(root, '.shipline', 'config.yml');
 export function createProjects(app) {
   const contexts = new Map(); // id -> ProjectContext ({ mode: 'repo' | 'install' })
   const creating = new Map(); // id -> Promise<ProjectContext>: concurrent first requests share one creation
-  const configCache = new Map(); // config path -> { mtimeMs, setupDone }, for repos that aren't loaded
+  const configCache = new Map(); // config path -> { mtimeMs, info }, for repos that aren't loaded
   // Repos this server was pointed at (start folder, handoff) that the registry could not record (an unwritable home):
   // they are still served and listed, for this run.
   const adopted = new Map(); // id -> root
@@ -86,7 +86,7 @@ export function createProjects(app) {
       hub: {
         send: (type, data, eventId) => {
           app.hub.send(type, { ...data, repoId: id }, eventId);
-          // A task's stages changed: the flat chat list carries them.
+          // A task's steps changed: the flat chat list carries them.
           if (type === 'tasks') scheduleChange();
         },
         size: () => app.hub.size(),
@@ -276,36 +276,33 @@ export function createProjects(app) {
 
   // ---------- listing (no contexts are created) ----------
 
-  // { setupDone, configError }: from the loaded repo, or (cached by the file's mtime) from its own lib.
+  // { configError }: from the loaded repo, or (cached by the file's mtime) from its own lib.
   async function configInfoOf(entry, ctx, state) {
     if (ctx && ctx.mode === 'repo') {
-      const { cfg, error } = ctx.repo.getConfig();
-      return { setupDone: Boolean(cfg && cfg.setup === 'done'), configError: error || null };
+      const { error } = ctx.repo.getConfig();
+      return { configError: error || null };
     }
-    if (state === 'missing') return { setupDone: false, configError: null };
+    if (state === 'missing') return { configError: null };
     const file = configFile(entry.root);
     let mtimeMs = 0;
     try {
       mtimeMs = statSync(file).mtimeMs;
     } catch {
-      return { setupDone: false, configError: null };
+      return { configError: null };
     }
     const hit = configCache.get(file);
     if (hit && hit.mtimeMs === mtimeMs) return hit.info;
-    let info = { setupDone: false, configError: null };
+    let info = { configError: null };
     try {
       const lib = await loadRepoLib(entry.root);
-      info = { setupDone: lib.loadConfig(entry.root).setup === 'done', configError: null };
+      lib.loadConfig(entry.root);
     } catch (e) {
-      // An unreadable config or lib: not done.
-      info = { setupDone: false, configError: (e && e.message) || 'The config could not be read' };
+      // An unreadable config or lib.
+      info = { configError: (e && e.message) || 'The config could not be read' };
     }
     configCache.set(file, { mtimeMs, info });
     return info;
   }
-
-  const setupDoneOf = async (entry, ctx, state) =>
-    (await configInfoOf(entry, ctx, state)).setupDone;
 
   const versionOf = (v) => (v ? { package: v.package ?? null, interface: v.interface } : null);
 
@@ -334,7 +331,6 @@ export function createProjects(app) {
       branch: gitBranch(entry.root),
       state: probe.state,
       version: versionOf(probe.version),
-      setupDone: await setupDoneOf(entry, ctx, probe.state),
       loaded: Boolean(ctx && ctx.mode === 'repo'),
       waiting: w.count,
       chatRunning: w.chatRunning,
@@ -353,7 +349,6 @@ export function createProjects(app) {
       branch: gitBranch(ctx.install.root),
       state: 'install',
       version: null,
-      setupDone: false,
       loaded: true,
       waiting: 0,
       chatRunning: false,
@@ -384,24 +379,20 @@ export function createProjects(app) {
     return out;
   }
 
-  // The unfinished tasks of one repo for the combined view, without a context. Stage names come from the repo's own
-  // lib; files and checks are left out.
+  // The unfinished tasks of one repo for the combined view, without a context. Files and checks are left out.
   async function openTasksOf(entry, ctx) {
     try {
-      const repo =
-        ctx && ctx.mode === 'repo'
-          ? ctx.repo
-          : { root: entry.root, lib: await loadRepoLib(entry.root) };
-      const view = makeTaskView({ repo });
-      return readOpenTasks(repo.root).map((t) => {
+      const root = ctx && ctx.mode === 'repo' ? ctx.repo.root : entry.root;
+      const view = makeTaskView({ repo: { root } });
+      return readOpenTasks(root).map((t) => {
         const v = view(t);
         return {
           dir: v.dir,
           slug: v.slug,
           title: v.title,
-          workflow: v.workflow,
+          type: v.type,
           branch: v.branch,
-          stages: v.stages.map((s) => ({ id: s.id, name: s.name, status: s.status })),
+          steps: v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status })),
         };
       });
     } catch {
@@ -426,20 +417,20 @@ export function createProjects(app) {
     return out;
   }
 
-  // The task a chat is bound to, as { workflow, stage, stages }, read from the task files (no context). `stage` is the
-  // id of the stage in progress, else the first pending one, else the last.
+  // The task a chat is bound to, as { type, step, steps }, read from the task files (no context). `step` is the id of the
+  // current step, else the first pending one, else the last (null for a task from Shipline 2.x, which has no steps).
   function chatTaskOf(entry, chat, view) {
     if (!chat.task_dir) return null;
     try {
       const t = readTask(entry.root, chat.task_dir);
       if (!t) return null;
       const v = view(t);
-      const stages = v.stages.map((s) => ({ id: s.id, name: s.name, status: s.status }));
+      const steps = v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status }));
       const current =
-        stages.find((s) => s.status === 'in_progress') ||
-        stages.find((s) => s.status === 'pending') ||
-        stages[stages.length - 1];
-      return { workflow: v.workflow, stage: current ? current.id : null, stages };
+        steps.find((s) => s.status === 'current') ||
+        steps.find((s) => s.status === 'pending') ||
+        steps[steps.length - 1];
+      return { type: v.type, step: current ? current.id : null, steps };
     } catch {
       return null;
     }
@@ -454,15 +445,9 @@ export function createProjects(app) {
       const ctx = contexts.get(entry.id);
       const loaded = ctx && ctx.mode === 'repo';
       const sessions = listChats(entry.root);
-      let view = null;
-      if (sessions.some((c) => c.task_dir)) {
-        try {
-          const lib = loaded ? ctx.repo.lib : await loadRepoLib(entry.root);
-          view = makeTaskView({ repo: { root: entry.root, lib } });
-        } catch {
-          view = null; // A broken lib: the chats are listed without their stage trail.
-        }
-      }
+      const view = sessions.some((c) => c.task_dir)
+        ? makeTaskView({ repo: { root: entry.root } })
+        : null;
       const waiting = new Map();
       if (loaded) for (const w of ctx.waitingInfo().items) waiting.set(w.chatId, w.reason);
       for (const c of sessions) {
@@ -518,13 +503,13 @@ export function createProjects(app) {
     return value;
   }
 
-  // red: Claude missing or not signed in, repo-newer / pre-1.0, a config parse error. amber: missing, setup not done,
-  // other warnings. green otherwise.
-  function dotOf({ state, setupDone, configError, warnings }, claude) {
+  // red: Claude missing or not signed in, repo-newer / pre-1.0, a config parse error. amber: missing, other warnings.
+  // green otherwise.
+  function dotOf({ state, configError, warnings }, claude) {
     if (!claude.installed || !claude.signedIn) return 'red';
     if (state === 'repo-newer' || state === 'pre-1.0' || configError) return 'red';
     if (state === 'missing' || state === 'install') return 'amber';
-    if (!setupDone || warnings > 0) return 'amber';
+    if (warnings > 0) return 'amber';
     return 'green';
   }
 
@@ -546,7 +531,6 @@ export function createProjects(app) {
       const row = {
         id: p.id,
         state: p.state,
-        setupDone: p.setupDone,
         configError,
         lock,
         warnings,

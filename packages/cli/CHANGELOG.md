@@ -4,6 +4,70 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-11-30
+
+One standard, guided path replaces the nine workflow files. **The hook contract (INTERFACE) is now 3** and the task
+manifest is version 2: `upgrade` rewrites the hooks, closes your open 2.x tasks and migrates your rules; restart running
+Claude Code sessions afterwards.
+
+### The standard path
+
+- **Every task follows the same nine steps**, each scaled to the size of the task: `understand`, `explore`, `plan`,
+  `build`, `test`, `verify`, `review`, `pr` and `followup`. Claude skips a step only with a reason; a small change still
+  goes through the path with a one-line plan. The task type (`feat`, `fix`, `chore`, `docs` or `refactor`) is picked by
+  Claude: it fills `{type}` in `branch_pattern` and prefixes the commit.
+- **`stage.mjs`** has new commands: `start --title … [--ticket KEY] [--type …]`, `step <id>`, `step <id> --skip "<reason>"`,
+  `finish`, plus `status`, `resume`, `abandon`, `check` and `explain` as before. `start` and `step` print the step's
+  section of `.claude/skills/shipline-workflow/rules.md`, read when the command runs. Going past a pending step is refused
+  with a message naming the steps; moving back is allowed. `workflows`, `advance`, `skip`, `side`, `reopen`, `flag`,
+  `pr-summary`, `validate` and `draft` are gone, and `abandon` no longer asks a question.
+- **Two recorded answers:** at `plan` Claude asks "Approve this plan and start building?" and at `pr` "Ready to commit
+  and raise the PR?", word for word. `record-answer.mjs` stores the answer and its time in the task; the task panel shows
+  "Plan approved by you" and "Commit approved". Nothing is blocked by an answer. At `verify` Claude always asks whether
+  to run the QA agent.
+- **Tickets** are fetched with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can fetch one, Claude
+  asks you to paste it. The `tracker` setting is gone.
+- **No hook blocks a step order.** `guard.mjs` keeps the guardrails (rails, protected paths), the protection of the
+  store's progress files, the non-interactive ask-to-deny and the decision record for `explain`. Stage blocks, the side
+  pass and the setup nudge are removed.
+- **PR follow-up** (only when you ask): Claude reads the PR's comments and checks with `gh`, and before the first fix asks
+  once whether to push fixes as it goes or ask before each push. It never resolves others' threads or merges.
+
+### Install, upgrade and the UI
+
+- **`init` asks nothing.** It detects the commands, installs the defaults and installs `wireframe-proposer` only when a UI
+  is detected. `--terminal` and the browser wizard are removed; `--yes` is accepted and does nothing; `--dry-run` still
+  previews. The UI's install screen is one summary (detected commands and the file list) with an Install button.
+- **Installed footprint is smaller:** no `.shipline/workflows/`, no `.shipline/rules/`, no `.shipline/bin/shipped/`, no
+  `ci-check.mjs` or `workflow-check.mjs`, no `researcher` agent, no `shipline-workflow-designer` skill, no
+  `.github/workflows/shipline.yml`. The per-step rules are one file, `.claude/skills/shipline-workflow/rules.md`.
+- **`config.yml`** drops `tracker`, `confirmations`, `fail_first`, `ci`, `setup` and `non_interactive`; `commands`, `rails`,
+  `rails_commands`, `protected_paths`, `scope_check`, `branch_pattern`, `stale_task_days` and `skills` stay.
+- **The task panel** shows the nine steps (done, current, pending, skipped with the reason), the two recorded answers, the
+  documents (`brief.md`, `plan.md`, `verification.md`) and the check results. Chat rows and the overview show the task type.
+  Setup keeps commands, guardrails, agents and skills, phone access and appearance; the Workflows area, the stage and
+  workflow editors, drafts, the CI check, the per-stage rules editor and the tracker notice are removed.
+- **The CI check is removed** (the `ci-check.mjs` script, its GitHub workflow template and the Setup CI page).
+- **No runtime dependencies:** `@inquirer/prompts` is dropped, since `init` no longer asks anything.
+
+### Upgrading from 2.x
+
+`npx @forgeyard/shipline@latest upgrade` (preview first with `--dry-run`; running it twice is a no-op):
+
+- removes `.shipline/workflows/` (an edited workflow is named in the preview: its content can be moved into `rules.md` by
+  hand), `.shipline/bin/shipped/`, `ci-check.mjs` and `workflow-check.mjs`, and the designer skill and the researcher
+  agent when you did not edit them;
+- removes `.github/workflows/shipline.yml` only when it is unedited; an edited copy is kept, with a note that it no
+  longer does anything and can be deleted;
+- carries the `.shipline/rules/*.md` files you edited into the matching step section of `rules.md`, under "From your old
+  rules (review)" (unedited ones are dropped; a rules file with no matching step goes under "Other old rules (review)"),
+  then removes `.shipline/rules/`;
+- removes the dropped `config.yml` keys, printing each one, and keeps the rest byte for byte;
+- closes your open 2.x tasks ("Closed by the 3.0 upgrade"). They are listed as abandoned, `resume` refuses them with
+  "This task was started on a workflow from Shipline 2.x; start a new task.", and the UI shows their old stages as plain
+  text.
+- A repo on a pre-1.0 Shipline is refused as before. `uninstall` also removes the 2.x leftovers.
+
 ## [2.2.0] - 2026-11-20
 
 Fixes to enforcement: a bugfix can get past Reproduce, Verify no longer loops on checks that write files, a crashing

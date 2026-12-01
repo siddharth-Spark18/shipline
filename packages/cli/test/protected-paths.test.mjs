@@ -1,5 +1,5 @@
 // Teams Phase 3 (docs/plans/shipline-teams-phase3.md), C: protected_paths in config.yml. A file tool or a Bash write
-// (bashWriteTargets) on a matching path asks, in any stage and with or without a task. Runs the vendored guard on a
+// (bashWriteTargets) on a matching path asks, in any step and with or without a task. Runs the vendored guard on a
 // real temp repo, plus bashWriteTargets directly. Node 18+ (test:hooks).
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,22 +8,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { hook, makeRepo, removeDir, stage } from './helpers.mjs';
 import { bashWriteTargets, loadConfig, makeMatchCtx, parseCommand } from '../templates/shipline/bin/lib.mjs';
-
-// warn on Edit|Write until `draft` is done, then `ship` blocks commits.
-const WARN_WORKFLOW = `id: pp
-name: PP
-stages:
-  - id: draft
-    name: Draft
-    enforcement: warn
-    blocks:
-      - tools: 'Edit|Write'
-  - id: ship
-    name: Ship
-    enforcement: block
-    blocks:
-      - actions: [commit]
-`;
 
 let dir;
 let configText;
@@ -53,9 +37,8 @@ function setProtected(list) {
 before(() => {
   dir = makeRepo({ commitInit: true });
   configText = readFileSync(path.join(dir, '.shipline', 'config.yml'), 'utf8');
-  writeFileSync(path.join(dir, '.shipline', 'workflows', 'pp.yml'), WARN_WORKFLOW);
-  assert.equal(stage(dir, ['start', '--workflow', 'small', '--title', 'pp small'], 'pp-small').code, 0);
-  assert.equal(stage(dir, ['start', '--workflow', 'pp', '--title', 'pp warn'], 'pp-warn').code, 0);
+  assert.equal(stage(dir, ['start', '--title', 'pp small'], 'pp-small').code, 0);
+  assert.equal(stage(dir, ['start', '--title', 'pp warn'], 'pp-warn').code, 0);
 });
 after(() => removeDir(dir));
 
@@ -66,13 +49,10 @@ describe('file tools', () => {
     asksFor(edit('migrations/001.sql'), 'migrations/001.sql');
   });
 
-  test('in any stage: a task in a guide stage, and a warn stage (the ask wins over the warning)', () => {
+  test('in any step: a task bound to the session asks too, and an unprotected file passes', () => {
     asksFor(edit('migrations/001.sql', 'pp-small'), 'migrations/001.sql');
-    const r = edit('migrations/001.sql', 'pp-warn');
-    asksFor(r, 'migrations/001.sql');
-    assert.equal(r.json.systemMessage, undefined, 'a stage warning never weakens the ask');
-    // The same stage's warning still shows for an unprotected file.
-    assert.match(edit('src/a.js', 'pp-warn').json.systemMessage, /^Shipline reminder: /);
+    asksFor(edit('migrations/001.sql', 'pp-warn'), 'migrations/001.sql');
+    assert.equal(edit('src/a.js', 'pp-warn').stdout, '');
   });
 
   test('Write, MultiEdit and NotebookEdit too; globs from the shipped list', () => {

@@ -1,24 +1,18 @@
-// The install wizard's API, served at /api/repos/:repoId while that project is "not set up" (an install context). Nothing here writes to the repo or
-// to the store until POST /api/install succeeds. Node 20+, no dependencies.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+// The install screen's API, served at /api/repos/:repoId while that project is "not set up" (an install context). It is one
+// summary (what was detected and the files an install writes) and one Install button: there is nothing to choose. Nothing
+// here writes to the repo or to the store until POST /api/install succeeds. Node 20+, no dependencies.
 import { VERSION_FILE } from '../hashes.mjs';
 import {
   agentDescription,
   applyInstall,
   baseHashes,
-  checkSelection,
-  defaultSelection,
   installInfo,
   installState,
   nextSteps,
   planInstall,
-  DEFAULT_BRANCH_PATTERN,
 } from '../install.mjs';
 import { registerQuietly } from '../registry.mjs';
 import { HttpError } from './http.mjs';
-import { gitRun, parseUnifiedDiff } from './git.mjs';
 
 // Every other /api route while in install mode.
 export function notInstalled() {
@@ -26,36 +20,6 @@ export function notInstalled() {
 }
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
-function selectionOf(info, body) {
-  if (!isObj(body)) throw new HttpError(400, 'invalid', 'Expected { selection }');
-  try {
-    checkSelection(info, body.selection);
-  } catch (e) {
-    // Validator problems carry `issues` ([{ file, path, message }]); shape errors are plain messages.
-    throw new HttpError(400, 'invalid', e.message, e.issues);
-  }
-  return body.selection;
-}
-
-// Diffs two texts through two files in the OS temp folder: the store must stay untouched until Install.
-async function diffTexts(cwd, a, b) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'shipline-diff-'));
-  try {
-    const fa = path.join(dir, 'a');
-    const fb = path.join(dir, 'b');
-    writeFileSync(fa, a);
-    writeFileSync(fb, b);
-    const { stdout } = await gitRun(
-      cwd,
-      ['diff', '--no-index', '--no-color', '-U3', '--', fa, fb],
-      [0, 1],
-    );
-    return parseUnifiedDiff(stdout);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 function cleanInfo(app) {
   const info = installInfo(app.install.root);
@@ -68,55 +32,39 @@ function cleanInfo(app) {
   return info;
 }
 
-// installInfo for the wizard: no file contents, agents with their descriptions and the stages that use them.
+// What the install screen shows: the detected commands, the agents that would be installed and the file list, with the
+// hashes of the two shared files (so the install can tell the repo changed since the summary was read).
 function infoBody(app) {
-  const info = installInfo(app.install.root);
-  return {
-    root: app.install.root,
+  const root = app.install.root;
+  const info = installInfo(root);
+  const body = {
+    root,
     isGit: app.install.isGit,
     state: info.state,
     found: info.found,
-    workflows: info.workflows,
-    agents: info.agents.map((name) => ({
-      name,
-      description: agentDescription(name),
-      usedBy: info.agentUse[name],
-    })),
-    repoAgents: info.repoAgents,
-    repoSkills: info.repoSkills,
     detected: info.detected,
-    trackerDefault: info.trackerDefault,
     uiDetected: info.uiDetected,
-    templates: info.templates,
-    branchPatternDefault: DEFAULT_BRANCH_PATTERN,
-    defaults: defaultSelection(info),
+    agents: info.installAgents
+      .filter((name) => !info.repoAgents.includes(name))
+      .map((name) => ({ name, description: agentDescription(name) })),
+    repoAgents: info.repoAgents,
+    files: [],
+    excluded: [],
+    collisions: [],
+    base: baseHashes(root),
   };
-}
-
-async function preview(app, body) {
-  const root = app.install.root;
-  const info = cleanInfo(app);
-  const selection = selectionOf(info, body);
-  const plan = planInstall(root, info, selection);
+  if (info.state !== 'clean') return body;
+  const plan = planInstall(root, info);
   if (plan.mergeError) throw new HttpError(400, 'bad-settings', plan.mergeError);
-
-  const files = plan.writes.map((f) => ({
-    path: f.to,
-    action: f.overwrite ? 'overwrite' : 'create',
-    text: f.data.toString('utf8'),
-  }));
-  files.push({ path: VERSION_FILE, action: 'create' });
-  for (const [rel, m] of [
-    ['.claude/settings.json', plan.settings],
-    ['CLAUDE.md', plan.claudeMd],
-  ]) {
-    files.push(
-      m.before === null
-        ? { path: rel, action: 'create', text: m.after }
-        : { path: rel, action: 'merge', diff: await diffTexts(root, m.before, m.after) },
-    );
-  }
-  return { files, excluded: plan.excluded, collisions: plan.collisions, base: baseHashes(root) };
+  body.files = [
+    ...plan.writes.map((f) => ({ path: f.to, action: 'create' })),
+    { path: VERSION_FILE, action: 'create' },
+    { path: '.claude/settings.json', action: plan.settings.before === null ? 'create' : 'merge' },
+    { path: 'CLAUDE.md', action: plan.claudeMd.before === null ? 'create' : 'merge' },
+  ];
+  body.excluded = plan.excluded;
+  body.collisions = plan.collisions;
+  return body;
 }
 
 function checkBase(base) {
@@ -128,17 +76,16 @@ function checkBase(base) {
     base.settings === undefined ||
     base.claudeMd === undefined
   ) {
-    throw new HttpError(400, 'invalid', 'Expected { selection, base: { settings, claudeMd } }');
+    throw new HttpError(400, 'invalid', 'Expected { base: { settings, claudeMd } }');
   }
 }
 
 async function install(app, body) {
   const root = app.install.root;
-  if (!isObj(body)) throw new HttpError(400, 'invalid', 'Expected { selection, base }');
+  if (!isObj(body)) throw new HttpError(400, 'invalid', 'Expected { base }');
   checkBase(body.base);
   const info = cleanInfo(app);
-  const selection = selectionOf(info, body);
-  const plan = planInstall(root, info, selection);
+  const plan = planInstall(root, info);
   if (plan.mergeError) throw new HttpError(400, 'bad-settings', plan.mergeError);
   if (plan.collisions.length)
     throw new HttpError(409, 'collision', 'These paths already exist', { paths: plan.collisions });
@@ -165,13 +112,8 @@ async function install(app, body) {
   // The folder joins the machine-wide project list; the switcher shows it as a normal repo from now on.
   registerQuietly(root, (m) => console.error(m));
   if (app.changed) app.changed();
-  app.log('installed', {
-    root,
-    workflows: selection.workflows,
-    ui: selection.ui,
-    ci: selection.ci,
-  });
-  return { installed: true, nextSteps: nextSteps(selection) };
+  app.log('installed', { root, ui: info.uiDetected });
+  return { installed: true, nextSteps: nextSteps() };
 }
 
 export function routes(app) {
@@ -187,20 +129,18 @@ export function routes(app) {
       }),
     },
     { method: 'GET', path: '/api/install/info', handler: () => infoBody(app) },
-    { method: 'POST', path: '/api/install/preview', handler: ({ body }) => preview(app, body) },
     { method: 'POST', path: '/api/install', handler: ({ body }) => install(app, body) },
   ];
 }
 
-// The wizard's routes once the repo is installed (a second tab, or a reload racing the switch): 409 installed,
-// on which the wizard reloads into the normal UI.
+// The install routes once the repo is installed (a second tab, or a reload racing the switch): 409 installed,
+// on which the screen reloads into the normal UI.
 export function installedRoutes() {
   const installed = () => {
     throw new HttpError(409, 'installed', 'Shipline is installed here');
   };
   return [
     { method: 'GET', path: '/api/install/info', handler: installed },
-    { method: 'POST', path: '/api/install/preview', handler: installed },
     { method: 'POST', path: '/api/install', handler: installed },
   ];
 }

@@ -181,16 +181,14 @@ describe('a fresh 1.0 install', () => {
 // Prepublish plan: VERSION.excluded lists Shipline agent paths the team doesn't have from Shipline (deselected,
 // skipped, or their own file kept on a name clash). upgrade never adds, replaces or removes them, and keeps the list.
 describe('VERSION.excluded', () => {
-  // A fresh install where researcher was deselected (no file) and planner.md is the team's own (kept on a clash).
+  // A fresh install where wireframe-proposer was left out (no UI, no file) and planner.md is the team's own (kept on a clash).
   function excludedRepo() {
     const dir = makeRepo();
     dirs.push(dir);
-    rmSync(path.join(dir, '.claude/agents/researcher.md'));
     writeFileSync(path.join(dir, '.claude/agents/planner.md'), '# Our own planner\n');
     const v = version(dir);
-    delete v.files['.claude/agents/researcher.md'];
     delete v.files['.claude/agents/planner.md'];
-    v.excluded = ['.claude/agents/planner.md', '.claude/agents/researcher.md'];
+    v.excluded = ['.claude/agents/planner.md', '.claude/agents/wireframe-proposer.md'];
     writeFileSync(path.join(dir, '.shipline/bin/VERSION'), JSON.stringify(v, null, 2) + '\n');
     git(dir, 'add', '-A');
     git(dir, 'commit', '-q', '-m', 'shipline init (with exclusions)');
@@ -206,7 +204,7 @@ describe('VERSION.excluded', () => {
       assert.equal(r.stdout, 'Already up to date.\n', flags.join(' '));
     }
     assert.deepEqual(snapshot(dir), before);
-    assert.ok(!existsSync(path.join(dir, '.claude/agents/researcher.md')));
+    assert.ok(!existsSync(path.join(dir, '.claude/agents/wireframe-proposer.md')));
     assert.equal(read(dir, '.claude/agents/planner.md'), '# Our own planner\n');
   });
 
@@ -220,14 +218,14 @@ describe('VERSION.excluded', () => {
     const r = upgrade(dir, '--yes', '--force');
     assert.equal(r.code, 0, r.stderr);
     assert.ok(r.stdout.includes('  ~ replace  .shipline/bin/stage.mjs\n'), r.stdout);
-    assert.ok(!r.stdout.includes('researcher.md'), r.stdout);
+    assert.ok(!r.stdout.includes('wireframe-proposer.md'), r.stdout);
     assert.ok(!r.stdout.includes('planner.md'), r.stdout);
     assert.equal(read(dir, '.claude/agents/planner.md'), '# Our own planner\n');
-    assert.ok(!existsSync(path.join(dir, '.claude/agents/researcher.md')));
+    assert.ok(!existsSync(path.join(dir, '.claude/agents/wireframe-proposer.md')));
     const after = version(dir);
-    assert.deepEqual(after.excluded, ['.claude/agents/planner.md', '.claude/agents/researcher.md']);
+    assert.deepEqual(after.excluded, ['.claude/agents/planner.md', '.claude/agents/wireframe-proposer.md']);
     assert.ok(!('.claude/agents/planner.md' in after.files));
-    assert.ok(!('.claude/agents/researcher.md' in after.files));
+    assert.ok(!('.claude/agents/wireframe-proposer.md' in after.files));
     assert.equal(after.files['.shipline/bin/stage.mjs'], sha(template('.shipline/bin/stage.mjs')));
   });
 
@@ -493,18 +491,13 @@ describe('--dry-run', () => {
 // ---------- a team-owned file stays the team's ----------
 
 describe('team-owned files', () => {
-  test('config.yml, workflows and rules are never touched, even when they differ from the template', () => {
+  test('config.yml is never touched, even when it differs from the template', () => {
     const dir = olderRepo();
-    const cfg = read(dir, '.shipline/config.yml').replace('tracker: none', 'tracker: jira');
+    const cfg = read(dir, '.shipline/config.yml').replace('stale_task_days: 14', 'stale_task_days: 30') + '\nteam_key: yes\n';
     writeFileSync(path.join(dir, '.shipline/config.yml'), cfg);
-    writeFileSync(path.join(dir, '.shipline/workflows/small.yml'), read(dir, '.shipline/workflows/small.yml') + '# ours\n');
-    writeFileSync(path.join(dir, '.shipline/rules/plan.md'), '# Our plan rules\n');
     const r = upgrade(dir, '--yes', '--force');
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /\nRules\n {2}\(no changes\)\n/);
     assert.equal(read(dir, '.shipline/config.yml'), cfg);
-    assert.match(read(dir, '.shipline/workflows/small.yml'), /# ours\n$/);
-    assert.equal(read(dir, '.shipline/rules/plan.md'), '# Our plan rules\n');
   });
 
   test('edited hook entries without Grep: left alone, with the warning that Read and Grep are not guarded', () => {
@@ -552,10 +545,10 @@ describe('a failure before VERSION is written', () => {
 // Shipline's unedited copy; upgrade never adds it.
 describe('the CI workflow (.github/workflows/shipline.yml)', () => {
   const CI = '.github/workflows/shipline.yml';
-  const ciTemplate = () => readFileSync(path.join(TEMPLATES_ROOT, 'github', 'shipline.yml'));
-  const OLD = '# Shipline CI from an older release\nname: Shipline\non: pull_request\n';
+  // 3.0 no longer ships the file: upgrade never adds it, and a copy it did not write is left alone (its removal, when
+  // unedited, is covered in upgrade-3.test.mjs).
 
-  // A fresh install that opted into the CI check, with `content` as the file and `recorded` as its VERSION hash.
+  // A fresh install with `content` as the file and `recorded` as its VERSION hash (when given).
   function ciRepo(content, recorded) {
     const dir = makeRepo({ commitInit: true });
     dirs.push(dir);
@@ -568,40 +561,6 @@ describe('the CI workflow (.github/workflows/shipline.yml)', () => {
     }
     return dir;
   }
-
-  test('present and unedited (an older copy Shipline recorded): replaced, and VERSION.files gets the new hash', () => {
-    const dir = ciRepo(OLD, sha(OLD));
-    const r = upgrade(dir, '--yes');
-    assert.equal(r.code, 0, r.stderr);
-    assert.ok(r.stdout.includes(`  ~ replace  ${CI}\n`), r.stdout);
-    assert.ok(readFileSync(path.join(dir, CI)).equals(ciTemplate()));
-    assert.equal(version(dir).files[CI], sha(ciTemplate()));
-    assert.equal(upgrade(dir, '--yes').stdout, 'Already up to date.\n');
-  });
-
-  test('present and already current: "Already up to date."', () => {
-    const dir = ciRepo(ciTemplate(), sha(ciTemplate()));
-    const before = snapshot(dir);
-    const r = upgrade(dir, '--yes');
-    assert.equal(r.code, 0, r.stderr);
-    assert.equal(r.stdout, 'Already up to date.\n');
-    assert.deepEqual(snapshot(dir), before);
-  });
-
-  test('present and edited by the team: skipped, the recorded hash kept; --force replaces it', () => {
-    const edited = OLD + 'jobs: {}\n';
-    const dir = ciRepo(edited, sha(OLD));
-    const r = upgrade(dir, '--yes');
-    assert.equal(r.code, 0, r.stderr);
-    // Nothing else to do, so the short form: "Already up to date." plus the skipped file.
-    assert.equal(r.stdout, `Already up to date.\nSkipped (edited by your team; use --force to replace): ${CI}\n`);
-    assert.equal(read(dir, CI), edited);
-    assert.equal(version(dir).files[CI], sha(OLD), 'the previous hash is kept, so the edit is seen again next time');
-    const forced = upgrade(dir, '--yes', '--force');
-    assert.equal(forced.code, 0, forced.stderr);
-    assert.ok(readFileSync(path.join(dir, CI)).equals(ciTemplate()));
-    assert.equal(version(dir).files[CI], sha(ciTemplate()));
-  });
 
   test('absent: never added, even with --force', () => {
     const dir = makeRepo({ commitInit: true });

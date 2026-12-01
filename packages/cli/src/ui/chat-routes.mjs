@@ -8,9 +8,7 @@ import { readDefaults, validateControls } from './controls.mjs';
 import { HttpError, MAX_IMAGE_BODY } from './http.mjs';
 import { getChat, listChats, liveLock } from './sessions.mjs';
 import { startShell, stopRun } from './shell.mjs';
-import { sameStage } from '../../templates/shipline/bin/lib.mjs';
 import { chatTasks } from './tasks.mjs';
-import { ticketStatus } from './tracker.mjs';
 import { trustRepo } from './trust.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTranscriptImage } from './transcript.mjs';
@@ -97,8 +95,6 @@ async function requireClaude() {
 
 export function routes(app) {
   const root = app.repo.root;
-  const ghCache = {}; // the 60 s `gh auth status` result, per server
-
   const preflight = async () => {
     app.repo.requireWritable();
     const activeId = app.chats.activeId();
@@ -148,16 +144,7 @@ export function routes(app) {
         const { log, unavailable } = app.chats.log(chat.id);
         const entries = log.slice(undefined, limit);
         const first = entries.length ? entries[0].pos : log.lastPos + 1;
-        const init = app.chats.initInfo(chat.id);
         const tasks = chatTasks(app, chat.task_dirs);
-        const { cfg } = app.repo.getConfig();
-        const current = tasks.find((t) => t.dir === chat.task_dir);
-        const stage =
-          current && current.stages.find((s) => s.status !== 'done' && s.status !== 'skipped');
-        const ticket = await ticketStatus((cfg && cfg.tracker) || 'none', init, {
-          atTicketStage: Boolean(stage && sameStage(stage.id, 'ticket')),
-          ghCache,
-        });
         return {
           chat,
           epoch: log.epoch,
@@ -167,7 +154,6 @@ export function routes(app) {
           has_earlier: first > 1,
           queue: app.chats.queue(chat.id),
           ...(unavailable ? { unavailable: true } : {}),
-          ticket,
           tasks,
         };
       },

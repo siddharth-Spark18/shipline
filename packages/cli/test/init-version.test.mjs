@@ -22,7 +22,7 @@ const fresh = () => {
 after(() => dirs.forEach(removeDir));
 
 describe('init writes VERSION', () => {
-  test('with the package version, INTERFACE 1 and the files map, plus a newline', () => {
+  test('with the package version, INTERFACE 3 and the files map, plus a newline', () => {
     const dir = fresh();
     const r = runInit(dir);
     assert.equal(r.code, 0, r.stderr);
@@ -30,13 +30,13 @@ describe('init writes VERSION', () => {
     assert.ok(text.endsWith('}\n'));
     const v = JSON.parse(text);
     assert.deepEqual(Object.keys(v), ['package', 'interface', 'files', 'excluded']);
-    // Setup wizard plan, B: --yes installs only the agents the workflows' stages use (no UI here).
-    const excluded = ['.claude/agents/reviewer.md', '.claude/agents/wireframe-proposer.md'];
-    assert.deepEqual(v.excluded, excluded, '--yes leaves out the standalone reviewer and, with no UI, wireframe-proposer');
+    // init installs the agents of the standard path; wireframe-proposer only with a detected UI (none here).
+    const excluded = ['.claude/agents/wireframe-proposer.md'];
+    assert.deepEqual(v.excluded, excluded, 'with no UI, wireframe-proposer is left out');
     assert.equal(v.package, PACKAGE_VERSION);
     assert.equal(v.interface, INTERFACE);
-    assert.equal(INTERFACE, 2);
-    assert.equal(PACKAGE_VERSION, '2.2.0');
+    assert.equal(INTERFACE, 3);
+    assert.equal(PACKAGE_VERSION, '3.0.0');
     assert.deepEqual(readRepoVersion(dir), { package: PACKAGE_VERSION, interface: INTERFACE, files: v.files, excluded });
   });
 
@@ -257,7 +257,9 @@ describe('compareInterface', () => {
     assert.match(preOneMessage({ legacy: true, interface: 1 }), /pre-1\.0 Shipline \(unknown version\)/);
   });
 
-  test('MISSING_BEFORE has the interface-2 entry', () => {
-    assert.deepEqual(MISSING_BEFORE, [{ interface: 2, missing: 'hook crash warnings, Bash write blocking, task auto-bind, abandon, side pass, explain, status --all and a task store shared by every worktree of a repo' }]);
+  test('MISSING_BEFORE has the interface-2 and interface-3 entries', () => {
+    assert.deepEqual(MISSING_BEFORE.map((m) => m.interface), [2, 3]);
+    assert.match(MISSING_BEFORE[0].missing, /^hook crash warnings, Bash write blocking, task auto-bind/);
+    assert.match(MISSING_BEFORE[1].missing, /^the standard path/);
   });
 });

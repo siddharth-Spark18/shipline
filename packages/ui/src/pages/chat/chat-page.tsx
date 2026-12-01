@@ -23,14 +23,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { StageTrail } from '@/components/stage-dots';
+import { StepTrail } from '@/components/stage-dots';
 import { ChatTasksPanel } from '@/components/task-panel';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import { useDrafts, useMediaQuery, usePrompts, useTasks } from '@/lib/queries';
+import { useMediaQuery, usePrompts, useTasks } from '@/lib/queries';
 import { setViewingChat } from '@/lib/notifications';
-import { sameStage } from '@/lib/stages';
+import { currentStep } from '@/lib/stages';
 import type {
   ChatSummary,
   ChatsResponse,
@@ -48,7 +48,6 @@ import { DecisionDock } from '@/pages/chat/decision-dock';
 import { MessageList } from '@/pages/chat/message-list';
 import {
   ClaudeMissingNotice,
-  DraftReadyNotice,
   FatalNotice,
   LockHeldNotice,
   NotSentNotice,
@@ -56,7 +55,6 @@ import {
   OrphansNotice,
   QueuedNotice,
   ResultLine,
-  TicketNotice,
 } from '@/pages/chat/notices';
 import { NotificationSettings } from '@/pages/chat/notification-settings';
 import { buildItems } from '@/pages/chat/timeline';
@@ -73,7 +71,7 @@ const NOTE_KEY = 'shipline.chat.terminalNote';
 const normDir = (p: string) => p.replace(/\/+$/, '');
 
 /**
- * GET /api/chats/<id>: the last page of the chat's log, the ticket notice's data and the chat's tasks. Shared by the page
+ * GET /api/chats/<id>: the last page of the chat's log and the chat's tasks. Shared by the page
  * (right panel) and the open chat; they use one query. Refetched on `tasks` and chat `task` events (see lib/events.ts).
  * The open chat hands the page to the chat store (chatStore.loadPage), which keeps the log up to date from SSE events.
  */
@@ -89,12 +87,9 @@ function useChatDetail(id: string | null) {
   });
 }
 
-/** The first stage not done or skipped: what the task is at (the one in progress, else the first pending). */
-function currentStageOf(task: Task | undefined) {
-  return (
-    task?.stages.find((s) => s.status === 'in_progress') ??
-    task?.stages.find((s) => s.status === 'pending')
-  );
+/** The step the task is at (the current one, else the first pending). */
+function currentStepOf(task: Task | undefined) {
+  return currentStep(task?.steps) ?? task?.steps.find((s) => s.status === 'pending');
 }
 
 /** Unfinished tasks that no active chat is working on, each with a Resume button (new-chat screen). */
@@ -112,9 +107,9 @@ function UnfinishedTasks({ tasks, onResume }: { tasks: Task[]; onResume: (task: 
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{t.title || t.slug}</p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {t.workflow}
+                  {t.type ?? 'task'}
                   {' · next: '}
-                  {currentStageOf(t)?.name ?? 'nothing'}
+                  {currentStepOf(t)?.name ?? 'nothing'}
                 </p>
               </div>
               <Button variant="outline" size="sm" onClick={() => onResume(t)}>
@@ -492,7 +487,6 @@ function ChatView({
   const mobile = useIsMobile();
   const live = useChatLive(id);
   const detail = useChatDetail(id);
-  const drafts = useDrafts();
   const repoId = getCurrentRepo();
 
   // Every page load (open, refetch after a task or turn event) goes to the store, which merges it with what streamed in.
@@ -513,24 +507,11 @@ function ChatView({
   const ended = live.ended ?? chat?.status === 'ended';
   const busy = live.busy ?? chat?.busy ?? false;
   const busySince = live.busySince ?? chat?.busySince ?? null;
-  // The ticket notice: the chat's current task is at the ticket stage (`jira` in tasks from before 0.10.0) and the
-  // repo's tracker can't be used. `ticket` is null when there is nothing to report (for GitHub, only at that stage).
   const chatTask = detail.data?.tasks?.find(
     (t) => chat?.task_dir && normDir(t.dir) === normDir(chat.task_dir),
   );
-  const currentStage = currentStageOf(chatTask);
-  const ticket = detail.data?.ticket;
-  const ticketProblem =
-    currentStage && sameStage(currentStage.id, 'ticket') && ticket && ticket.status !== 'connected'
-      ? ticket
-      : null;
+  const currentStepNow = currentStepOf(chatTask);
   const missing = blocker?.code.startsWith('claude-') ? blocker : null;
-  // Workflow drafts made after this chat started (the chat that wrote one is the usual one that shows it).
-  const startedMs = chat?.created === undefined ? NaN : new Date(chat.created).getTime();
-  const newDrafts = (drafts.data ?? []).filter(
-    (d) => !Number.isNaN(startedMs) && new Date(d.createdAt).getTime() >= startedMs,
-  );
-
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
     void queryClient.invalidateQueries({ queryKey: queryKeys.chat(id) });
@@ -710,10 +691,10 @@ function ChatView({
     );
   }
 
-  const stageIndex = currentStage && chatTask ? chatTask.stages.indexOf(currentStage) : -1;
+  const stepIndex = currentStepNow && chatTask ? chatTask.steps.indexOf(currentStepNow) : -1;
   const stageLine =
-    chatTask && currentStage && stageIndex >= 0
-      ? `Stage ${stageIndex + 1} of ${chatTask.stages.length} · ${currentStage.name}`
+    chatTask && currentStepNow && stepIndex >= 0
+      ? `Step ${stepIndex + 1} of ${chatTask.steps.length} · ${currentStepNow.name}`
       : undefined;
   const projectLine = project
     ? project.branch
@@ -744,7 +725,7 @@ function ChatView({
           subtitle={stageLine}
           projectLine={projectLine}
           onProject={project ? () => onOpenProject?.(project.id) : undefined}
-          trail={chatTask && stageLine ? <StageTrail stages={chatTask.stages} /> : undefined}
+          trail={chatTask && stageLine ? <StepTrail steps={chatTask.steps} /> : undefined}
         >
           <Badge variant={ended ? 'secondary' : 'default'}>{ended ? 'Ended' : 'Active'}</Badge>
           {!ended && (
@@ -831,10 +812,6 @@ function ChatView({
       {live.fatal && <FatalNotice chatId={id} fatal={live.fatal} onNewChat={onNewChat} />}
       {live.orphans && <OrphansNotice onKill={() => void killOrphans()} killing={killing} />}
       {result && <ResultLine result={result} />}
-      {project && <DraftReadyNotice drafts={newDrafts} readOnly={readOnly} />}
-      {ticketProblem && !ended && ticketProblem.status !== 'connected' && (
-        <TicketNotice tracker={ticketProblem.tracker} status={ticketProblem.status} />
-      )}
 
       {!ended && prompts.length > 0 && <NotifyBanner />}
       {!ended && <DecisionDock prompts={prompts} />}

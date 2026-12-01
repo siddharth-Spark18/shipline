@@ -1,19 +1,16 @@
 import type { ReactNode } from 'react';
-import { ChevronRightIcon, SparklesIcon } from 'lucide-react';
+import { ChevronRightIcon } from 'lucide-react';
 import { cn } from 'cn';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AppearanceCard } from '@/pages/setup/appearance-card';
-import { MODES } from '@/pages/setup/ci-check';
-import { useDiscardDraft } from '@/pages/setup/draft-review';
-import { failFirstLevel, railCounts } from '@/pages/setup/guardrails-section';
-import { isConfigDirty, isWorkflowDirty, type Drafts } from '@/pages/setup/draft';
+import { railCounts } from '@/pages/setup/guardrails-section';
+import { isConfigDirty } from '@/pages/setup/config-edits';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useRemote } from '@/lib/queries';
 import { setupSubHash, type SetupSub } from '@/lib/routes';
-import type { ConfigModel, SetupData, WorkflowDraftInfo } from '@/lib/types';
+import type { ConfigModel, SetupData } from '@/lib/types';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -104,138 +101,59 @@ export function SetupHubSkeleton() {
   );
 }
 
-function DraftCard({
-  draft,
-  readOnly,
-  onReview,
-}: {
-  draft: WorkflowDraftInfo;
-  readOnly: boolean;
-  onReview: () => void;
-}) {
-  const discard = useDiscardDraft();
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
-      <Badge>Draft ready</Badge>
-      <b className="min-w-0 truncate text-sm">{draft.name}</b>
-      <span className="text-xs text-muted-foreground">
-        {draft.isNew ? 'new workflow' : 'changed workflow'}
-      </span>
-      {(draft.stale || draft.staleRules.length > 0) && <Badge variant="outline">Stale</Badge>}
-      {draft.errors.length > 0 && <Badge variant="destructive">Invalid</Badge>}
-      <span className="flex-1" />
-      <Button size="sm" className="max-md:h-11" onClick={onReview}>
-        Review draft
-      </Button>
-      <Button
-        size="sm"
-        variant="outline"
-        className="max-md:h-11"
-        disabled={readOnly || discard.isPending}
-        onClick={() => discard.mutate(draft.workflowId)}
-      >
-        Discard
-      </Button>
-    </div>
-  );
-}
-
 /**
- * Setup's front page: the default-rules call to action, drafts waiting for review, then one summary card per area
- * (Workflows, Guardrails, Agents & skills, CI check, Phone access, Project config) and the Appearance card. Every
- * summary comes from data the Setup page already holds.
+ * Setup's front page: a call to tailor the rules with Claude, then one summary card per area (Commands, Guardrails,
+ * Agents & skills, Phone access) and the Appearance card. Every summary comes from data the Setup page already holds.
  */
 export function SetupHub({
   repoId,
   data,
-  drafts,
-  workflowDrafts,
-  usesDefaultRules,
+  config,
   readOnly,
   readOnlyMessage,
   startingChat,
-  hasEdits,
-  markingDone,
-  designerSupported,
-  upgradeHint,
   onRunSetup,
-  onMarkDone,
-  onDescribe,
-  onReviewDraft,
 }: {
   repoId: string;
   data: SetupData;
-  drafts: Drafts;
-  workflowDrafts: WorkflowDraftInfo[];
-  usesDefaultRules: boolean;
+  /** The edit copy of config.yml (unsaved changes included), or null when it does not parse. */
+  config: ConfigModel | null;
   readOnly: boolean;
   /** Why the repo is read-only (the server's version text), or null for the generic one. */
   readOnlyMessage: string | null;
   startingChat: boolean;
-  /** Unsaved edits exist (Mark done reloads the files, which would drop them). */
-  hasEdits: boolean;
-  markingDone: boolean;
-  designerSupported: boolean;
-  upgradeHint: string;
   onRunSetup: () => void;
-  onMarkDone: () => void;
-  onDescribe: () => void;
-  onReviewDraft: (workflowId: string) => void;
 }) {
   const mobile = useIsMobile();
   const remote = useRemote();
 
-  const workflowIds = data.workflows.map((w) => w.id).filter((id): id is string => !!id);
-  const dirtyWorkflows = workflowIds.filter((id) => isWorkflowDirty(data, drafts, id)).length;
-  const shown = workflowIds.slice(0, 5).join(', ') + (workflowIds.length > 5 ? ', ...' : '');
-
-  const config: ConfigModel | null = drafts.config;
   const rails = railCounts(config);
   const protectedPaths = config?.protected_paths?.length ?? 0;
   const extraCommands =
     (config?.rails_commands?.deploy?.length ?? 0) +
     (config?.rails_commands?.migrate?.length ?? 0) +
     (config?.rails_commands?.install_packages?.length ?? 0);
-  const failFirst = failFirstLevel(config);
+
+  const commands = (['test', 'lint', 'build'] as const).filter((k) => !!config?.commands?.[k]);
 
   const shiplineInstalled = data.agents.shipline.filter((a) => a.installed && !a.excluded).length;
   const own =
     data.agents.repo.length + data.agents.shipline.filter((a) => a.installed && a.excluded).length;
 
-  const configDirty = isConfigDirty(data, drafts);
-  const ci = data.ci;
+  const configDirty = isConfigDirty(data, config);
   const devices = remote.data?.devices.length ?? 0;
 
   const cards = (
     <>
       <HubCard
         repoId={repoId}
-        to={{ page: 'workflows' }}
-        title="Workflows"
+        to={{ page: 'config' }}
+        title="Commands"
         hero
         mobile={mobile}
-        value={workflowIds.length}
-        detail={
-          <>
-            {shown || 'No workflows yet'}
-            {dirtyWorkflows > 0 ? ` · ${dirtyWorkflows} unsaved` : ''}
-          </>
-        }
-      >
-        {designerSupported ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="max-md:h-11"
-            disabled={readOnly || startingChat}
-            onClick={onDescribe}
-          >
-            <SparklesIcon /> Describe a workflow
-          </Button>
-        ) : (
-          <span className="text-xs">{upgradeHint}</span>
-        )}
-      </HubCard>
+        value={`${commands.length} of 3`}
+        detail={`${commands.length ? commands.join(', ') : 'No test, lint or build command set'}${configDirty ? ' · 1 unsaved' : ''}`}
+      />
       <HubCard
         repoId={repoId}
         to={{ page: 'guardrails' }}
@@ -244,9 +162,7 @@ export function SetupHub({
         value={config ? `${rails.deny} deny / ${rails.ask} ask` : 'Unreadable'}
         detail={
           config
-            ? `${plural(protectedPaths, 'protected path')}, ${plural(extraCommands, 'extra command')}${
-                failFirst !== 'off' ? `, fail-first: ${failFirst}` : ''
-              }`
+            ? `${plural(protectedPaths, 'protected path')}, ${plural(extraCommands, 'extra command')}`
             : 'config.yml does not parse'
         }
       />
@@ -257,16 +173,6 @@ export function SetupHub({
         mobile={mobile}
         value={shiplineInstalled + own}
         detail={`${shiplineInstalled} Shipline ${shiplineInstalled === 1 ? 'agent' : 'agents'} installed, ${own} of yours`}
-      />
-      <HubCard
-        repoId={repoId}
-        to={{ page: 'ci' }}
-        title="CI check"
-        mobile={mobile}
-        value={ci.installed ? 'Installed' : 'Not installed'}
-        detail={
-          MODES.find((m) => m.value === ci.missing_block)?.label ?? 'Pull-request check settings'
-        }
       />
       <HubCard
         repoId={repoId}
@@ -284,52 +190,28 @@ export function SetupHub({
             : 'Checking'
         }
       />
-      <HubCard
-        repoId={repoId}
-        to={{ page: 'config' }}
-        title="Project config"
-        mobile={mobile}
-        value={config?.tracker || 'none'}
-        detail={`Tracker, confirmations, branch pattern, commands${configDirty ? ' · 1 unsaved' : ''}`}
-      />
     </>
   );
 
   return (
     <div className="flex flex-col gap-4">
-      {usesDefaultRules && (
-        <Alert className="bg-accent text-accent-foreground">
-          <AlertTitle>This repo uses Shipline&apos;s default rules</AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-accent-foreground">
-            <span>
-              Claude can interview you and tailor the workflows, rules and commands to this repo. Or
-              open the cards below and edit them yourself, then mark setup as done.
-            </span>
-            <span className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                className="max-md:h-11"
-                disabled={readOnly || startingChat}
-                onClick={onRunSetup}
-              >
-                Run setup with Claude
-              </Button>
-              {!readOnly && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="max-md:h-11"
-                  disabled={markingDone || hasEdits}
-                  title={hasEdits ? 'Save or discard your changes first' : undefined}
-                  onClick={onMarkDone}
-                >
-                  Mark setup as done
-                </Button>
-              )}
-            </span>
-          </AlertDescription>
-        </Alert>
-      )}
+      <Alert className="bg-accent text-accent-foreground">
+        <AlertTitle>Every task follows the Shipline standard path</AlertTitle>
+        <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-accent-foreground">
+          <span>
+            The rules for each step live in one file, <code>rules.md</code> in the shipline-workflow
+            skill. Claude can interview you and tailor them, and the commands, to this repo.
+          </span>
+          <Button
+            size="sm"
+            className="max-md:h-11"
+            disabled={readOnly || startingChat}
+            onClick={onRunSetup}
+          >
+            Tailor with Claude
+          </Button>
+        </AlertDescription>
+      </Alert>
       {readOnly && (
         <Alert>
           <AlertTitle>This repo is read-only here</AlertTitle>
@@ -340,15 +222,6 @@ export function SetupHub({
           </AlertDescription>
         </Alert>
       )}
-
-      {workflowDrafts.map((d) => (
-        <DraftCard
-          key={d.workflowId}
-          draft={d}
-          readOnly={readOnly}
-          onReview={() => onReviewDraft(d.workflowId)}
-        />
-      ))}
 
       {mobile ? (
         <div className="overflow-hidden rounded-xl border bg-card">{cards}</div>

@@ -56,11 +56,12 @@ describe('help and version', () => {
         assert.match(r.stdout, /--dir <path> {3}Target folder/);
       }
     }
-    // Setup polish plan, item 1: init's help lists --terminal.
+    // init's help: no questions, no --terminal.
     const init = cli(['init', '--help'], dir);
-    assert.ok(init.stdout.startsWith('Usage: npx @forgeyard/shipline init [--dir <path>] [--yes] [--dry-run] [--terminal]\n'), init.stdout);
-    assert.match(init.stdout, /^ {2}--terminal {5}Ask the questions here instead of opening the setup wizard in the browser$/m);
-    assert.match(init.stdout, /In a terminal init opens the setup wizard in your browser/);
+    assert.ok(init.stdout.startsWith('Usage: npx @forgeyard/shipline init [--dir <path>] [--dry-run]\n'), init.stdout);
+    assert.match(init.stdout, /It asks nothing/);
+    assert.match(init.stdout, /^ {2}-y, --yes {6}Accepted and does nothing/m);
+    assert.doesNotMatch(init.stdout, /--terminal/);
     // init --help used to run init: nothing was written.
     assert.deepEqual(readdirSync(dir), []);
   });
@@ -71,7 +72,7 @@ describe('help and version', () => {
       assert.equal(r.code, 0, args.join(' '));
       assert.equal(r.stdout, `${VERSION}\n`, args.join(' '));
     }
-    assert.equal(VERSION, '2.2.0');
+    assert.equal(VERSION, '3.0.0');
   });
 });
 
@@ -157,33 +158,44 @@ describe('--dir and -y', () => {
   });
 });
 
-// 1.0 plan, item 5: without a terminal, a dry run previews what --yes would install instead of refusing.
-describe('init --dry-run without a terminal', () => {
-  test('previews the --yes defaults, says so, exits 0 and writes nothing (repo or store)', () => {
+describe('init asks no questions', () => {
+  test('--dry-run previews the files and the detected commands, exits 0 and writes nothing (repo or store)', () => {
     const dir = fresh('shipline-cli-dry-');
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
     const r = cli(['init', '--dir', dir, '--dry-run'], dir);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /\+ \.shipline\/bin\/VERSION/);
-    assert.match(r.stdout, /= \.claude\/agents\/reviewer\.md \(not installed; recorded as excluded\)/, 'the --yes selection');
-    assert.match(r.stdout, /\n\nNo terminal, so this previews the defaults that --yes installs\.\n$/);
+    assert.match(r.stdout, /\+ \.claude\/skills\/shipline-workflow\/rules\.md/);
+    assert.match(r.stdout, /= \.claude\/agents\/wireframe-proposer\.md \(not installed; recorded as excluded\)/, 'no UI detected');
+    assert.match(r.stdout, /test: npm test \(from package\.json\)/);
+    assert.doesNotMatch(r.stdout, /workflows\/|\.shipline\/rules|researcher|shipline-workflow-designer|\.github/);
     assert.deepEqual(files(dir), ['package.json']);
     assert.ok(!existsSync(storeOf(dir)), 'the store was not created');
-
-    // The same list as --dry-run --yes, minus the note.
+    // --yes changes nothing.
     const y = cli(['init', '--dir', dir, '--dry-run', '--yes'], dir);
-    assert.equal(y.code, 0, y.stderr);
-    assert.ok(!y.stdout.includes('No terminal'), y.stdout);
-    assert.equal(r.stdout.replace(/\n\nNo terminal, so this previews the defaults that --yes installs\.\n$/, '\n'), y.stdout);
-    assert.deepEqual(files(dir), ['package.json']);
+    assert.equal(y.stdout, r.stdout);
   });
 
-  test('without --dry-run and without --yes it still refuses (exit 1) and writes nothing', () => {
-    const dir = fresh('shipline-cli-refuse-');
+  test('a non-TTY run with no flags installs, and writes no workflows, rules folder, CI file or designer skill', () => {
+    const dir = fresh('shipline-cli-noq-');
     const r = cli(['init', '--dir', dir], dir);
-    assert.equal(r.code, 1);
-    assert.match(r.stderr, /init asks questions, and this is not a terminal\. Run it in a terminal, or pass --yes to install the defaults\./);
-    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(r.code, 0, r.stderr);
+    const written = files(dir);
+    assert.ok(written.includes('.shipline/config.yml') && written.includes('.shipline/bin/stage.mjs'));
+    assert.ok(written.includes('.claude/skills/shipline-workflow/rules.md'));
+    assert.ok(!written.some((f) => /^\.shipline\/(workflows|rules)\//.test(f)), 'no workflows or rules folder');
+    assert.ok(!written.includes('.shipline/bin/ci-check.mjs') && !written.includes('.shipline/bin/workflow-check.mjs'));
+    assert.ok(!written.some((f) => f.startsWith('.github/')), 'no CI file');
+    assert.ok(!written.some((f) => f.includes('shipline-workflow-designer')), 'no designer skill');
+    assert.ok(!written.includes('.claude/agents/researcher.md'));
+    assert.match(r.stdout, /Next step/);
+  });
+
+  test('--terminal is gone', () => {
+    const dir = fresh('shipline-cli-terminal-');
+    const r = cli(['init', '--dir', dir, '--terminal'], dir);
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /unknown option --terminal/);
   });
 });
 
@@ -212,9 +224,9 @@ describe('init: the file count and the warnings', () => {
     assert.equal(r.code, 0, r.stderr);
     assert.ok(files(dir).includes('.shipline/config.yml'), 'not refused');
     const at = r.stdout.indexOf('\nWarnings\n');
-    assert.ok(at > r.stdout.indexOf('Next steps\n  1. Commit the setup'), 'after the summary');
+    assert.ok(at > r.stdout.indexOf('Next step\n  Commit the setup'), 'after the summary');
     assert.ok(
-      r.stdout.includes("\nWarnings\n  ! Not a git repository: scope checks, the PR summary's code match and pushes need git. Run `git init` first.\n"),
+      r.stdout.includes("\nWarnings\n  ! Not a git repository: scope checks and pushes need git. Run `git init` first.\n"),
       r.stdout,
     );
   });
@@ -309,7 +321,7 @@ describe('help for every command (Plan E, E7)', () => {
     try {
       const r = cli(['init', '--dir', repo, '--yes'], repo);
       assert.equal(r.code, 0);
-      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 2\\.2\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
+      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 3\\.0\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
     } finally {
       removeDir(repo);
     }

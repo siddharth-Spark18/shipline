@@ -1,5 +1,5 @@
 // Cleanup and rollout plan, section C (Windows), the parts that run on every OS: line endings (detectEol, toEol,
-// CRLF config/workflow/rules saves, the CRLF CLAUDE.md block through init, upgrade and uninstall), path rules
+// CRLF config saves, the CRLF CLAUDE.md block through init, upgrade and uninstall), path rules
 // with an injected platform (isInside, sameRoot), the store path encoding of a drive-letter path, and how the
 // UI starts a Windows `claude` (startSpec). Node 18+ (runs in test:hooks); the UI parts need Node 20.
 import { test, describe, after } from 'node:test';
@@ -8,8 +8,8 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { BIN, makeRepo, removeDir, run, runInit, stage, tmpDir } from './helpers.mjs';
 import { detectEol, encodePath, isInside, parseYaml, sameRoot, toEol } from '../templates/shipline/bin/lib.mjs';
-import { emitConfig, emitWorkflow } from '../src/yaml-emit.mjs';
-import { configLayout, headerFor } from '../src/setup-schema.mjs';
+import { emitConfig } from '../src/yaml-emit.mjs';
+import { configLayout } from '../src/setup-schema.mjs';
 import { START, END, removeClaudeMdBlock } from '../src/hashes.mjs';
 
 const major = Number(process.versions.node.split('.')[0]);
@@ -61,14 +61,14 @@ describe('YAML on CRLF', () => {
   const tpl = (rel) => readFileSync(path.join(path.dirname(BIN), '..', 'templates', 'shipline', rel), 'utf8');
 
   test('parseYaml reads a CRLF file exactly like its LF original (no trailing \\r in any value)', () => {
-    for (const rel of ['config.yml', 'workflows/feature.yml', 'workflows/small.yml']) {
+    for (const rel of ['config.yml']) {
       const lf = tpl(rel);
       assert.deepEqual(parseYaml(CRLF(lf)), parseYaml(lf), rel);
       assert.ok(!JSON.stringify(parseYaml(CRLF(lf))).includes('\\r'), rel);
     }
   });
 
-  test('emitConfig / emitWorkflow keep a CRLF file CRLF, write a new file with \\n, and read back the same', () => {
+  test('emitConfig keeps a CRLF file CRLF, writes a new file with \\n, and reads back the same', () => {
     const cfgLf = tpl('config.yml');
     const cfgCrlf = CRLF(cfgLf);
     const cfg = parseYaml(cfgCrlf);
@@ -77,26 +77,19 @@ describe('YAML on CRLF', () => {
     assert.deepEqual(parseYaml(cfgOut), cfg);
     assert.equal(cfgOut, cfgCrlf, 'a no-edit save of a CRLF config gives the same bytes');
     assertAllLf(emitConfig(cfg, { layout: configLayout() }), 'new config');
-
-    const wfCrlf = CRLF(tpl('workflows/feature.yml'));
-    const wf = parseYaml(wfCrlf);
-    const wfOut = emitWorkflow(wf, { header: headerFor('feature'), raw: wfCrlf });
-    assertAllCrlf(wfOut, 'feature.yml');
-    assert.deepEqual(parseYaml(wfOut), wf);
-    assertAllLf(emitWorkflow(wf, { header: headerFor('feature') }), 'new workflow');
   });
 
   test('a mixed file is written with its first line break', () => {
-    const lf = tpl('workflows/feature.yml');
+    const lf = tpl('config.yml');
     const lines = lf.split('\n');
     const crlfFirst = lines[0] + '\r\n' + lines.slice(1).join('\n');
     const lfFirst = lines[0] + '\n' + CRLF(lines.slice(1).join('\n'));
-    const wf = parseYaml(lf);
-    assertAllCrlf(emitWorkflow(wf, { header: headerFor('feature'), raw: crlfFirst }), 'CRLF first');
-    assertAllLf(emitWorkflow(wf, { header: headerFor('feature'), raw: lfFirst }), 'LF first');
+    const cfg = parseYaml(lf);
+    assertAllCrlf(emitConfig(cfg, { layout: configLayout(), raw: crlfFirst }), 'CRLF first');
+    assertAllLf(emitConfig(cfg, { layout: configLayout(), raw: lfFirst }), 'LF first');
   });
 
-  test('the hooks read CRLF workflows and config: stage.mjs start works on an all-CRLF .shipline', () => {
+  test('the hooks read a CRLF config and rules.md: stage.mjs start works on an all-CRLF .shipline and .claude skills', () => {
     const dir = keep(makeRepo());
     const walk = (d) => {
       for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -106,8 +99,10 @@ describe('YAML on CRLF', () => {
       }
     };
     walk(path.join(dir, '.shipline'));
-    const r = stage(dir, ['start', '--workflow', 'feature', '--title', 'CRLF task'], 's-crlf');
+    walk(path.join(dir, '.claude', 'skills'));
+    const r = stage(dir, ['start', '--title', 'CRLF task'], 's-crlf');
     assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Read the request\./, 'the Understand section of a CRLF rules.md is found');
     const status = stage(dir, ['status'], 's-crlf');
     assert.equal(status.code, 0, status.stderr);
     assert.ok(!/\r/.test(status.stdout.replace(/\r\n/g, '\n')), 'no stray \\r in what stage.mjs prints');
@@ -136,53 +131,29 @@ describe('Setup saves keep the file\'s line ending', { skip: NEEDS_UI }, () => {
     const h = await import('./ui/helpers.mjs');
     api = h.api;
     dir = keep(makeRepo({ commitInit: true }));
-    for (const rel of ['.shipline/config.yml', '.shipline/workflows/feature.yml', '.shipline/rules/plan.md']) writeFileSync(file(rel), CRLF(read(rel)));
+    writeFileSync(file('.shipline/config.yml'), CRLF(read('.shipline/config.yml')));
     ui = await h.startUi(dir);
   });
 
-  test('a CRLF config.yml and workflow stay CRLF after an edit, and the edit is there', async () => {
+  test('a CRLF config.yml stays CRLF after an edit, and the edit is there', async () => {
     const s = await getSetup();
     const cfg = { ...s.config.model, branch_pattern: 'team/{slug}' };
-    const wf = s.workflows.find((w) => w.id === 'feature');
-    const model = JSON.parse(JSON.stringify(wf.model));
-    model.stages[0].description = 'Edited on a CRLF file';
-    await save([
-      { kind: 'config', model: cfg, baseHash: s.config.hash },
-      { kind: 'workflow', id: 'feature', model, baseHash: wf.hash },
-    ]);
+    await save([{ kind: 'config', model: cfg, baseHash: s.config.hash }]);
     const c = read('.shipline/config.yml');
     assertAllCrlf(c, 'config.yml');
     assert.equal(parseYaml(c).branch_pattern, 'team/{slug}');
-    const w = read('.shipline/workflows/feature.yml');
-    assertAllCrlf(w, 'feature.yml');
-    assert.equal(parseYaml(w).stages[0].description, 'Edited on a CRLF file');
   });
 
-  test('a mixed workflow is saved with its first line break', async () => {
+  test('a mixed config.yml is saved with its first line break', async () => {
     for (const [first, check] of [['\r\n', assertAllCrlf], ['\n', assertAllLf]]) {
-      const lines = read('.shipline/workflows/bugfix.yml').replace(/\r\n/g, '\n').split('\n');
+      const lines = read('.shipline/config.yml').replace(/\r\n/g, '\n').split('\n');
       const other = first === '\r\n' ? '\n' : '\r\n';
-      writeFileSync(file('.shipline/workflows/bugfix.yml'), lines[0] + first + lines.slice(1).join(other));
+      writeFileSync(file('.shipline/config.yml'), lines[0] + first + lines.slice(1).join(other));
       const s = await getSetup();
-      const wf = s.workflows.find((w) => w.id === 'bugfix');
-      const model = JSON.parse(JSON.stringify(wf.model));
-      model.stages[0].description = first === '\r\n' ? 'first CRLF' : 'first LF';
-      await save([{ kind: 'workflow', id: 'bugfix', model, baseHash: wf.hash }]);
-      check(read('.shipline/workflows/bugfix.yml'), `bugfix.yml, first ${JSON.stringify(first)}`);
+      const cfg = { ...s.config.model, stale_task_days: first === '\r\n' ? 21 : 22 };
+      await save([{ kind: 'config', model: cfg, baseHash: s.config.hash }]);
+      check(read('.shipline/config.yml'), `config.yml, first ${JSON.stringify(first)}`);
     }
-  });
-
-  test('a CRLF rules file stays CRLF (the browser sends \\n); a new rules file gets \\n', async () => {
-    const s = await getSetup();
-    const plan = s.rules.find((r) => r.id === 'plan');
-    await save([
-      { kind: 'rules', id: 'plan', text: plan.raw.replace(/\r\n/g, '\n') + '- One more rule.\n', baseHash: plan.hash },
-      { kind: 'rules', id: 'security', text: 'Check auth.\nAlways.\n', baseHash: null },
-    ]);
-    const p = read('.shipline/rules/plan.md');
-    assertAllCrlf(p, 'plan.md');
-    assert.ok(p.endsWith('- One more rule.\r\n'));
-    assert.equal(read('.shipline/rules/security.md'), 'Check auth.\nAlways.\n');
   });
 
   test('teardown', async () => {

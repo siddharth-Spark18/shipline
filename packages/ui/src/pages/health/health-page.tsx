@@ -93,7 +93,6 @@ function ProjectRow({
   const state = STATE_LABEL[row.state] ?? 'Ready';
   const facts = [
     state,
-    row.state === 'ok' ? (row.setupDone ? 'setup done' : 'setup not done') : null,
     row.configError ? 'config error' : null,
     row.lock ? `chat lock held (pid ${row.lock.pid ?? '?'}, port ${row.lock.port ?? '?'})` : null,
     row.warnings > 0 ? `${row.warnings} warning${row.warnings === 1 ? '' : 's'}` : null,
@@ -144,7 +143,6 @@ function ProjectRow({
               version: row.version,
               uiVersion,
               upgradeAvailable: row.upgradeAvailable,
-              setupDone: row.setupDone,
               message: row.message,
             }}
             onRemove={onRemove}

@@ -1,15 +1,12 @@
-import { useState, type ReactNode } from 'react';
 import {
   BanIcon,
   BellIcon,
   BellRingIcon,
   CopyIcon,
-  FilePenLineIcon,
   GaugeIcon,
   HandIcon,
   InfoIcon,
   OctagonAlertIcon,
-  PlugZapIcon,
   ShieldAlertIcon,
   ShrinkIcon,
 } from 'lucide-react';
@@ -23,10 +20,9 @@ import {
   notificationsSupported,
   useNotifyState,
 } from '@/lib/notifications';
-import type { QueuedMessage, TicketStatus, WorkflowDraftInfo } from '@/lib/types';
+import type { QueuedMessage } from '@/lib/types';
 import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { DraftReview } from '@/pages/setup/draft-review';
 import type { ChatResult, NoticeLevel } from '@/pages/chat/timeline';
 
 // Each level with a tone gets a coloured left edge and title (--notice-* tokens).
@@ -207,94 +203,6 @@ export function ResultLine({ result }: { result: ChatResult }) {
   if (result.turns !== undefined) parts.push(`${result.turns} turns`);
   if (parts.length === 0) return null;
   return <p className="text-xs text-muted-foreground">Last turn: {parts.join(' · ')}</p>;
-}
-
-const JIRA_TEXT: Record<Exclude<TicketStatus['status'], 'connected'>, ReactNode> = {
-  missing:
-    "Jira isn't connected. Add the Atlassian connector in claude.ai → Settings → Connectors. Claude will skip the ticket stage for now.",
-  'needs-auth': (
-    <>
-      Jira needs authenticating. Run <code className="font-mono">claude</code> in a terminal, then{' '}
-      <code className="font-mono">/mcp</code> → claude.ai Atlassian → Authenticate. Claude will skip
-      the ticket stage for now.
-    </>
-  ),
-  failed: (
-    <>
-      The Jira connector failed to start. Check <code className="font-mono">/mcp</code> in a
-      terminal <code className="font-mono">claude</code>. Claude will skip the ticket stage for now.
-    </>
-  ),
-};
-
-const GITHUB_TEXT: Record<Exclude<TicketStatus['status'], 'connected'>, ReactNode> = {
-  missing: (
-    <>
-      GitHub CLI not found. Install <code className="font-mono">gh</code> (cli.github.com). Claude
-      will skip the ticket stage for now.
-    </>
-  ),
-  'needs-auth': (
-    <>
-      GitHub CLI isn&apos;t signed in. Run <code className="font-mono">gh auth login</code> in a
-      terminal. Claude will skip the ticket stage for now.
-    </>
-  ),
-  failed: "Couldn't check the GitHub CLI. Claude will skip the ticket stage for now.",
-};
-
-/** The task is at the ticket stage but the repo's tracker (Jira connector or GitHub CLI) can't be used. */
-export function TicketNotice({
-  tracker,
-  status,
-}: {
-  tracker: TicketStatus['tracker'];
-  status: Exclude<TicketStatus['status'], 'connected'>;
-}) {
-  return (
-    <Alert className="border-l-4 border-l-notice-reminder">
-      <PlugZapIcon />
-      <AlertTitle>{tracker === 'github' ? 'GitHub Issues' : 'Jira'}</AlertTitle>
-      <AlertDescription>
-        {tracker === 'github' ? GITHUB_TEXT[status] : JIRA_TEXT[status]}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-/**
- * A workflow draft that /shipline-workflow-designer left while this chat was open. Review opens the draft review
- * over the chat (the chat's project is the current repo), so saving, discarding or closing stays in the chat.
- */
-export function DraftReadyNotice({
-  drafts,
-  readOnly,
-}: {
-  drafts: WorkflowDraftInfo[];
-  readOnly: boolean;
-}) {
-  const [open, setOpen] = useState<string | null>(null);
-  if (drafts.length === 0 && !open) return null;
-  return (
-    <>
-      {open && <DraftReview workflowId={open} readOnly={readOnly} onClose={() => setOpen(null)} />}
-      {drafts.map((d) => (
-        <Alert key={d.workflowId} className="border-l-4 border-l-notice-reminder py-2">
-          <FilePenLineIcon />
-          <AlertTitle>Draft ready: {d.name}</AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center gap-2">
-            <span>
-              {d.isNew ? 'A new workflow' : 'A change to this workflow'}, ready to review before
-              anything is written to the repo.
-            </span>
-            <Button size="xs" variant="outline" onClick={() => setOpen(d.workflowId)}>
-              Review
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ))}
-    </>
-  );
 }
 
 /** A compact summary from history: collapsed, so a long summary does not push the conversation away. */

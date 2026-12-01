@@ -55,7 +55,6 @@ export interface Project {
   branch: string | null;
   state: ProjectState;
   version: { package: string | null; interface: number } | null;
-  setupDone: boolean;
   /** True once the server has opened this repo (a chat could be running). */
   loaded: boolean;
   /** Chats waiting for you: an unanswered prompt, question or confirmation, or an error you haven't looked at. */
@@ -77,11 +76,11 @@ export interface ChatListItem {
   repoId: string;
   title: string;
   updatedAt: string | null;
-  /** The task the chat is bound to: its workflow, the current stage id and every stage. */
+  /** The task the chat is bound to: its type, the current step id and every step (none for a task from Shipline 2.x). */
   task: {
-    workflow: string;
-    stage: string | null;
-    stages: { id: string; name: string; status: StageStatus }[];
+    type: string | null;
+    step: string | null;
+    steps: { id: string; name: string; status: StepStatus }[];
   } | null;
   waiting: WaitingReason | null;
 }
@@ -109,9 +108,9 @@ export interface Overview {
     dir: string;
     slug: string;
     title: string;
-    workflow: string;
+    type: string | null;
     branch: string | null;
-    stages: { id: string; name: string; status: StageStatus }[];
+    steps: { id: string; name: string; status: StepStatus }[];
   }[];
   /** Projects whose health dot isn't green. */
   attention: number;
@@ -146,7 +145,6 @@ export interface HealthData {
 export interface ProjectHealthRow {
   id: string;
   state: ProjectState;
-  setupDone: boolean;
   configError: string | null;
   lock: { pid: number | null; port: number | null } | null;
   warnings: number;
@@ -174,67 +172,10 @@ export interface DiffHunk {
 
 // --- Setup ---
 
-export type SetupKind = 'config' | 'workflow' | 'rules';
-
-export type Enforcement = 'guide' | 'warn' | 'block';
-export type StageCondition = 'ui_only';
-
-export interface ToolsBlock {
-  tools: string;
-  allow_paths?: string[] | null;
-  [key: string]: unknown;
-}
-
-export interface BashBlock {
-  bash: string;
-  [key: string]: unknown;
-}
-
-/** Named actions held back until the stage is done, matched on the parsed command. */
-export interface ActionsBlock {
-  actions: string[];
-  [key: string]: unknown;
-}
-
-export type Block = ToolsBlock | BashBlock | ActionsBlock;
-
-/** Unknown keys are kept in the object and shown read-only as "other fields (kept)". */
-export interface StageModel {
-  id: string;
-  name?: string | null;
-  artifact?: string | null;
-  description?: string | null;
-  optional?: boolean | null;
-  confirm_to_advance?: boolean | null;
-  condition?: StageCondition | null;
-  agent?: string | null;
-  enforcement?: Enforcement | null;
-  blocks?: Block[] | null;
-  /** The stage can't finish until `stage.mjs check` has run the configured commands on the current code. */
-  checks?: boolean | null;
-  /** Headings the artifact must contain, each with some text under it. */
-  sections?: string[] | null;
-  /** With confirm_to_advance: the stage still asks in `confirmations: light` mode. */
-  checkpoint?: boolean | null;
-  [key: string]: unknown;
-}
-
-export interface WorkflowModel {
-  id: string;
-  name?: string | null;
-  description?: string | null;
-  branch_type?: string | null;
-  stages?: StageModel[] | null;
-  [key: string]: unknown;
-}
+export type SetupKind = 'config';
 
 export interface ConfigModel {
   branch_pattern?: string | null;
-  tracker?: string | null;
-  /** `standard` (the default) asks at every confirm_to_advance stage; `light` only at checkpoint stages. */
-  confirmations?: 'standard' | 'light' | null;
-  /** What a SHIPLINE_NONINTERACTIVE=1 run does at a question: `deny` (the default) or `checks_pass`. */
-  non_interactive?: 'deny' | 'checks_pass' | null;
   /** Session start lists tasks idle longer than this many days as a count only (default 14). */
   stale_task_days?: number | null;
   commands?: {
@@ -245,15 +186,6 @@ export interface ConfigModel {
   } | null;
   /** Names of the repo's own `.claude/skills/<name>`; edited in the Agents & skills section. */
   skills?: string[] | null;
-  /** The pull-request check settings; edited in the CI check section. */
-  ci?: {
-    missing_block?: string | null;
-    skip_label?: string | null;
-    stale_checks?: string | null;
-    [key: string]: unknown;
-  } | null;
-  /** `done` once /shipline-setup has run; not an editable field. */
-  setup?: string | null;
   /** Always-on guardrails, rail id to deny | ask | off; edited in the Guardrails section. */
   rails?: { [rail: string]: string | null | undefined } | null;
   /** Extra commands that count as a deploy, a migration or a package install (plain prefixes). */
@@ -265,27 +197,19 @@ export interface ConfigModel {
   } | null;
   /** Globs (relative to the repo root) that need a permission prompt to change. */
   protected_paths?: string[] | null;
-  /** The Verify scope check: test, lint and CI files edited and files outside the plan. */
+  /** `stage.mjs check`'s scope check: test, lint and CI files edited and files outside the plan. */
   scope_check?: {
     enabled?: boolean | null;
     sensitive_extra?: string[] | null;
     [key: string]: unknown;
   } | null;
-  /** Bugfixes: require a test that fails before the fix. `level` is off | note | section | proof. */
-  fail_first?: {
-    level?: string | null;
-    workflows?: string[] | null;
-    [key: string]: unknown;
-  } | null;
   [key: string]: unknown;
 }
 
-export type SetupModel = ConfigModel | WorkflowModel;
+export type SetupModel = ConfigModel;
 
 export interface SetupFileOk<M = SetupModel> {
   kind: SetupKind;
-  id?: string;
-  /** Present for YAML files (config, workflow); absent for rules files. */
   model?: M;
   raw: string;
   hash: string;
@@ -294,7 +218,6 @@ export interface SetupFileOk<M = SetupModel> {
 
 export interface SetupFileBroken {
   kind: SetupKind;
-  id?: string;
   raw: string;
   parseError: string;
   model?: undefined;
@@ -325,66 +248,12 @@ export interface SetupSkills {
 
 export interface SetupData {
   config: SetupFile<ConfigModel>;
-  workflows: SetupFile<WorkflowModel>[];
-  rules: SetupFile<never>[];
   agents: SetupAgents;
   skills: SetupSkills;
   /** SHA-256 of the raw `.shipline/bin/VERSION` text. */
   versionHash: string;
-  ci: SetupCi;
-  /** Shipped workflows this repo does not have yet. */
-  addableWorkflows: { id: string; name: string; description: string }[];
-  /** Whether the repo looks like it has a UI (the default of "Add shipped workflow"'s switch). */
+  /** Whether the repo looks like it has a UI. */
   uiDetected: boolean;
-  /** Whether the repo's scripts and skill support workflow drafts ("Describe a workflow"). False: upgrade the repo. */
-  designer: { supported: boolean };
-}
-
-/** One workflow draft left by /shipline-workflow-designer (GET setup/drafts, and the `drafts` event's list). */
-export interface WorkflowDraftInfo {
-  workflowId: string;
-  name: string;
-  createdAt: string;
-  /** The draft creates a workflow (false: it changes an existing one). */
-  isNew: boolean;
-  /** The workflow file changed since the draft was made. */
-  stale: boolean;
-  /** Stage ids whose rules file changed since the draft was made. */
-  staleRules: string[];
-  errors: ValidationIssue[];
-  warnings: ValidationIssue[];
-}
-
-/** POST /api/setup/add-workflow. New files only, so `baseHashes` is normally empty; the version hash must match. */
-export interface AddWorkflowRequest {
-  id: string;
-  ui: boolean;
-  baseVersionHash: string;
-  baseHashes: Record<string, string | null>;
-}
-
-/** The pull-request check: its workflow file and config.yml's `ci:` values (defaults filled in). */
-export interface SetupCi {
-  installed: boolean;
-  missing_block: CiMissingBlock;
-  skip_label: string;
-  /** SHA-256 of `.github/workflows/shipline.yml`, or null when it is absent. */
-  workflowHash: string | null;
-}
-
-export type CiMissingBlock = 'fail-unless-label' | 'warn' | 'fail';
-
-/** POST /api/setup/ci. `baseHashes` is keyed by `.shipline/config.yml` and `.github/workflows/shipline.yml`; null = absent. */
-export interface CiChange {
-  install: boolean;
-  missing_block: CiMissingBlock;
-  skip_label: string;
-  baseVersionHash?: string;
-  baseHashes: Record<string, string | null>;
-}
-
-export interface CiPreviewResponse {
-  files: PreviewFile[];
 }
 
 /** POST /api/setup/agents. `baseHashes` is keyed by `.claude/agents/<name>.md`; null = must not exist. */
@@ -402,12 +271,8 @@ export interface AgentsPreviewResponse {
 
 export interface SaveEntry {
   kind: SetupKind;
-  id?: string;
-  /** YAML files. */
-  model?: SetupModel;
-  /** Rules files. */
-  text?: string;
-  /** SHA-256 of the file when loaded; null means the file must not exist yet. */
+  model: SetupModel;
+  /** SHA-256 of the file when loaded. */
   baseHash: string | null;
 }
 
@@ -422,18 +287,10 @@ export interface ValidationIssue {
   severity?: 'warning';
 }
 
-export interface ImpactEntry {
-  /** The open task (its folder or slug). */
-  task: string | { dir?: string; slug?: string; title?: string };
-  added: string[];
-  removed: string[];
-  reordered: boolean;
-}
-
 export interface PreviewFile {
-  kind: SetupKind | 'agent' | 'ci';
+  kind: SetupKind | 'agent';
   id?: string;
-  /** Null for a removed agent or CI workflow file. */
+  /** Null for a removed agent file. */
   text: string | null;
   diff: DiffHunk[];
   removedComments: string[];
@@ -442,30 +299,38 @@ export interface PreviewFile {
 
 export interface PreviewResponse {
   files: PreviewFile[];
-  impact: ImpactEntry[];
-  /** Only for a draft's preview: what the draft is based on. */
-  draft?: { workflowId: string; isNew: boolean; stale: boolean; staleRules: string[] };
 }
 
 export interface SaveResponse {
-  written: { kind: SetupKind; id?: string; hash: string }[];
+  written: { kind: SetupKind; hash: string }[];
 }
-
-export type WorkflowAction =
-  | { action: 'copy'; from: string; id: string }
-  | { action: 'delete'; id: string }
-  | { action: 'create'; id: string; name: string };
 
 // --- Tasks ---
 
-export type StageStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
+/** One of the nine steps of the standard path: where a task is. */
+export type StepStatus = 'pending' | 'current' | 'done' | 'skipped';
 
-export interface TaskStage {
+export interface TaskStep {
+  /** understand, explore, plan, build, test, verify, review, pr or followup. */
   id: string;
   name: string;
-  status: StageStatus;
+  status: StepStatus;
+  /** The skip reason, for a skipped step. */
   reason?: string;
-  artifact?: string | null;
+  /** The document the step leaves in the task folder (brief.md, plan.md, verification.md), or null. */
+  document?: string | null;
+}
+
+/** The developer's recorded answer to one of the two fixed questions (plan approval, commit). */
+export interface TaskAnswer {
+  /** The option chosen: "Approve" or "Not yet" for the plan, "Yes, commit and raise the PR" or "Not yet" for the commit. */
+  answer: string;
+  at: string | null;
+}
+
+export interface TaskAnswers {
+  plan?: TaskAnswer;
+  commit?: TaskAnswer;
 }
 
 export interface TaskFile {
@@ -482,8 +347,6 @@ export interface TaskCheckResult {
   duration_ms: number;
   /** The last lines of the output (at most 40 lines or 4 KB). */
   tail: string;
-  /** A failure the developer chose to live with. */
-  accepted: boolean;
 }
 
 /** The latest check run recorded in the task, or null before the first run. */
@@ -506,13 +369,18 @@ export interface Task {
   dir: string;
   slug: string;
   title: string;
-  workflow: string;
+  /** feat, fix, chore, docs or refactor; null for a task from Shipline 2.x. */
+  type: string | null;
   branch: string;
-  stages: TaskStage[];
+  /** The nine steps in order; empty for a task from Shipline 2.x. */
+  steps: TaskStep[];
+  answers: TaskAnswers;
   files: TaskFile[];
   checks: TaskChecks | null;
-  /** Set when the task was abandoned (`stage.mjs abandon`); `resume` clears it. */
+  /** Set when the task was abandoned (`stage.mjs abandon`) or closed by the 3.0 upgrade; `resume` clears the former. */
   abandoned?: { at: string | null; reason: string } | null;
+  /** A task from Shipline 2.x (a workflow task): its old stage list, read-only. */
+  legacy?: { workflow: string | null; stages: { id: string; status: string; reason?: string }[] };
   /** From the task's owner.json; `active` means seen in the last 10 minutes. */
   owner?: { session: string; last_seen: string; active: boolean } | null;
 }
@@ -773,20 +641,8 @@ export interface ChatDetail {
   queue: QueuedMessage | null;
   /** Claude's session file could not be read: the log starts empty, the chat can still be continued. */
   unavailable?: boolean;
-  /** Whether the repo's tracker can be used in this chat; null when there is nothing to report. */
-  ticket?: TicketStatus | null;
   /** The chat's tasks, oldest first, finished ones included. */
   tasks?: Task[];
-}
-
-/** Where a repo's tickets live: `none` (the default) skips the ticket stage. */
-export type TrackerId = 'none' | 'github' | 'jira';
-
-export type TrackerConnection = 'connected' | 'needs-auth' | 'failed' | 'missing';
-
-export interface TicketStatus {
-  tracker: 'jira' | 'github';
-  status: TrackerConnection;
 }
 
 /** GET .../chats/<id>/events?since=<version>&epoch=<epoch> (410 `gap` when the client has to refetch the page). */
@@ -839,98 +695,19 @@ export interface PromptResolvedEvent extends Partial<RepoTagged> {
   outcome: 'allow' | 'deny' | 'timeout';
 }
 
-// --- Install wizard ---
+// --- Install screen ---
 
 export type InstallState = 'clean' | 'partial' | 'installed';
-
-export interface InstallWorkflow {
-  id: string;
-  name: string;
-  description: string;
-  /** Ticked by default; the other shipped workflows are offered unticked. */
-  default?: boolean;
-  stages: { id: string; name: string; agent: string | null; condition: string | null }[];
-}
 
 export interface InstallAgent {
   name: string;
   description: string;
-  /** '<workflow>.<stage>' of every shipped stage that names this agent; empty for a standalone agent. */
-  usedBy: string[];
 }
 
-/** What the wizard sends: every field is required. */
-export interface InstallSelection {
-  workflows: string[];
-  ui: boolean;
-  agents: string[];
-  clashes: Record<string, 'keep' | 'ours' | 'skip'>;
-  stageAgents: Record<string, string | null>;
-  skills: string[];
-  commands: { test: string; lint: string; build: string };
-  tracker: TrackerId;
-  /** Optional: missing means standard. */
-  confirmations?: 'standard' | 'light';
-  /** Optional: missing means on. Off writes every rail as off and no protected paths. */
-  guardrails?: 'on' | 'off';
-  /** Optional (terminal init): fail-first level for bugfixes. `guardrailConfig.fail_first` wins over it. */
-  failFirst?: 'off' | 'note' | 'section' | 'proof';
-  /** Optional: missing means the default pattern. */
-  branchPattern?: string;
-  ci: boolean;
-  /** The stepper's full workflow models, one per chosen workflow. Absent: the shipped workflows are written. */
-  workflowModels?: Record<string, WorkflowModel>;
-  /** Rules text by stage id. */
-  rules?: Record<string, string>;
-  /** The guardrail part of config.yml. Takes precedence over `guardrails`. */
-  guardrailConfig?: Pick<
-    ConfigModel,
-    'rails' | 'rails_commands' | 'protected_paths' | 'scope_check' | 'fail_first'
-  >;
-  /** Writes `setup: done`. */
-  setupDone?: boolean;
-}
-
-/** One problem the server found in an install selection (the `details` of a 400 `invalid`). */
-export interface InstallIssue {
-  /** Repo-relative path, e.g. `.shipline/workflows/feature.yml` or `.shipline/config.yml`. */
-  file: string;
-  /** Dotted path from the validator; empty for the whole file. */
+/** One file an install writes: `merge` for the two shared files that already exist (settings.json, CLAUDE.md). */
+export interface InstallFile {
   path: string;
-  message: string;
-}
-
-export interface InstallInfo {
-  root: string;
-  isGit: boolean;
-  state: InstallState;
-  found: ('claude-md-block' | 'hooks')[];
-  workflows: InstallWorkflow[];
-  agents: InstallAgent[];
-  repoAgents: string[];
-  repoSkills: string[];
-  detected: { test: string; lint: string; build: string; sources: Record<string, string> };
-  trackerDefault: TrackerId;
-  uiDetected: boolean;
-  /** The shipped workflows, rules and config, which the stepper starts from. */
-  templates: {
-    workflows: Record<string, WorkflowModel>;
-    rules: Record<string, string>;
-    config: ConfigModel;
-  };
-  /** The branch pattern used when none is chosen. */
-  branchPatternDefault: string;
-  /** What `init --yes` would choose. */
-  defaults: InstallSelection;
-}
-
-export interface InstallPreviewFile {
-  path: string;
-  action: 'create' | 'overwrite' | 'merge';
-  /** For create and overwrite (not given for VERSION, which is computed when written). */
-  text?: string;
-  /** For merge. */
-  diff?: DiffHunk[];
+  action: 'create' | 'merge';
 }
 
 export interface InstallBase {
@@ -938,10 +715,24 @@ export interface InstallBase {
   claudeMd: string | null;
 }
 
-export interface InstallPreview {
-  files: InstallPreviewFile[];
+/** GET /api/install/info: the one summary the install screen shows. There is nothing to choose. */
+export interface InstallInfo {
+  root: string;
+  isGit: boolean;
+  state: InstallState;
+  found: ('claude-md-block' | 'hooks')[];
+  detected: { test: string; lint: string; build: string; sources: Record<string, string> };
+  uiDetected: boolean;
+  /** The Shipline agents an install writes (the UI agent only with a UI). */
+  agents: InstallAgent[];
+  /** The repo's own agents, which are kept. */
+  repoAgents: string[];
+  files: InstallFile[];
+  /** Shipline agent files an install leaves out. */
   excluded: string[];
+  /** Paths an install would write that already exist: the install is refused until they are moved. */
   collisions: string[];
+  /** Hashes of the shared files, sent back with Install so a change in between is noticed. */
   base: InstallBase;
 }
 

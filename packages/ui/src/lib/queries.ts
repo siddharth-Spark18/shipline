@@ -2,15 +2,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { accessIssueStore, api, getCurrentRepo } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import type {
-  AccessIssue,
-  ChatListItem,
-  ClaimBody,
-  Project,
-  PromptEvent,
-  Task,
-  WorkflowDraftInfo,
-} from '@/lib/types';
+import type { AccessIssue, ChatListItem, ClaimBody, Project, PromptEvent, Task } from '@/lib/types';
 
 /** Kept fresh by SSE `tasks` events; the first load comes from GET /api/tasks. */
 export function useTasks() {
@@ -18,16 +10,6 @@ export function useTasks() {
   return useQuery({
     queryKey: queryKeys.tasks,
     queryFn: api.tasks,
-    staleTime: Infinity,
-    enabled: getCurrentRepo() !== null,
-  });
-}
-
-/** Workflow drafts waiting for review. Kept fresh by SSE `drafts` events; the first load comes from GET setup/drafts. */
-export function useDrafts() {
-  return useQuery<WorkflowDraftInfo[]>({
-    queryKey: queryKeys.drafts,
-    queryFn: api.drafts,
     staleTime: Infinity,
     enabled: getCurrentRepo() !== null,
   });

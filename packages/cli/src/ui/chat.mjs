@@ -38,7 +38,6 @@ import {
   isInit,
   isResult,
   isUsageLimit,
-  jiraStatus,
   parseLine,
   userMessage,
 } from './stream.mjs';

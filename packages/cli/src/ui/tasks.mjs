@@ -3,7 +3,13 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 // git's own name for "no file" in --no-index mode; it works on every platform (see git.mjs).
 const GIT_NULL = '/dev/null';
 import path from 'node:path';
-import { findStage, fingerprint } from '../../templates/shipline/bin/lib.mjs';
+import {
+  LEGACY_CLOSED_REASON,
+  STEPS,
+  currentStep,
+  fingerprint,
+  isStepManifest,
+} from '../../templates/shipline/bin/lib.mjs';
 import { tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
 import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
@@ -25,17 +31,10 @@ function currentFingerprint(root) {
 }
 
 // manifest.checks -> { ran_at, stale, results } for the browser, or null before the first run. `stale` is true when
-// the code changed since the run; `accepted` marks failed commands the developer chose to live with.
+// the code changed since the run.
 function checksView(root, manifest) {
   const ch = manifest.checks;
   if (!ch || typeof ch !== 'object' || !Array.isArray(ch.results)) return null;
-  const acc = manifest.stages
-    .map((s) => s.accepted)
-    .find(
-      (a) =>
-        a && a.fingerprint === ch.fingerprint && a.ran_at === ch.ran_at && Array.isArray(a.names),
-    );
-  const names = acc ? acc.names : [];
   const stale =
     typeof ch.fingerprint === 'string' &&
     ch.fingerprint !== '' &&
@@ -52,12 +51,9 @@ function checksView(root, manifest) {
       exit: typeof r.exit === 'number' ? r.exit : null,
       duration_ms: typeof r.duration_ms === 'number' ? r.duration_ms : 0,
       tail: typeof r.tail === 'string' ? r.tail : '',
-      accepted: r.exit !== 0 && names.includes(r.name),
     })),
   };
 }
-
-const isDone = (status) => status === 'done' || status === 'skipped';
 
 // The task's owner.json ({ session, last_seen }) as { session, last_seen, active } (active: seen in the last 10
 // minutes), or null when missing or unreadable.
@@ -89,9 +85,39 @@ export function tasksBase(root) {
   return tasksDir(root);
 }
 
-// Every task folder under the tasks base whose manifest still has a stage that isn't done or skipped,
-// with its manifest. `dir` is the absolute folder path (an opaque id for the browser). The UI's own copy of
-// the scan, used for every repo whatever its interface.
+// The task entry the panel is built from: { dir, slug, type, branch, done, next, legacy, manifest }. `next` is the id of
+// the current step. A version 1 manifest (a 2.x workflow task) is `legacy` and has no steps.
+function entryOf(dir, slug, m) {
+  if (!m || !m.task) return null;
+  if (isStepManifest(m)) {
+    const cur = currentStep(m);
+    return {
+      dir,
+      slug,
+      type: m.task.type ?? null,
+      branch: m.task.branch,
+      done: m.steps.filter((s) => s.status === 'done').map((s) => s.id),
+      next: cur ? cur.id : null,
+      legacy: false,
+      manifest: m,
+    };
+  }
+  if (!Array.isArray(m.stages)) return null;
+  return {
+    dir,
+    slug,
+    type: null,
+    branch: m.task.branch,
+    done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
+    next: null,
+    legacy: true,
+    manifest: m,
+  };
+}
+
+// Every task folder under the tasks base that is still open: a current step, not complete, not abandoned. With its
+// manifest. `dir` is the absolute folder path (an opaque id for the browser). The UI's own copy of the scan, used for
+// every repo whatever its interface. A version 1 manifest is never open.
 export function readOpenTasks(root) {
   const open = [];
   const base = tasksBase(root);
@@ -106,29 +132,19 @@ export function readOpenTasks(root) {
     if (!d.isDirectory()) continue;
     const dir = path.join(base, d.name);
     const m = readManifest(dir);
-    if (!m || !m.task || !Array.isArray(m.stages) || m.stages.every((s) => isDone(s.status)))
-      continue;
-    if (m.abandoned) continue; // abandoned tasks are not unfinished work (`stage.mjs resume` brings one back)
-    const cur = m.stages.find((s) => !isDone(s.status));
-    open.push({
-      dir,
-      slug: d.name,
-      workflow: m.task.workflow,
-      branch: m.task.branch,
-      done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
-      next: cur ? cur.id : null,
-      manifest: m,
-    });
+    if (!isStepManifest(m) || m.complete || m.abandoned) continue; // an abandoned task is not unfinished work (`stage.mjs resume` brings one back)
+    const entry = entryOf(dir, d.name, m);
+    if (entry && entry.next) open.push(entry);
   }
   return open;
 }
 
-// Same shape as listOpenTasks in the vendored lib.mjs: { dir, slug, workflow, branch, done, next }.
+// Same shape as listOpenTasks in the vendored lib.mjs: { dir, slug, type, branch, done, next }.
 export function listOpenTasks(root) {
-  return readOpenTasks(root).map(({ manifest, ...task }) => task);
+  return readOpenTasks(root).map(({ manifest, legacy: _legacy, ...task }) => task);
 }
 
-// One task folder in the store, finished or not: { dir, slug, workflow, branch, done, next, manifest }, or null when
+// One task folder in the store, finished or not: { dir, slug, type, branch, done, next, legacy, manifest }, or null when
 // the folder is outside this repo's store, missing, or has no readable manifest (each with a log line only). `dir` is
 // an absolute store path, as the chat state stores it.
 export function readTask(root, dir) {
@@ -142,21 +158,12 @@ export function readTask(root, dir) {
     log('task-missing', { dir });
     return null;
   }
-  const m = readManifest(inStore.real);
-  if (!m || !m.task || !Array.isArray(m.stages)) {
+  const entry = entryOf(dir, path.basename(inStore.real), readManifest(inStore.real));
+  if (!entry) {
     log('task-unreadable', { dir });
     return null;
   }
-  const cur = m.stages.find((s) => !isDone(s.status));
-  return {
-    dir,
-    slug: path.basename(inStore.real),
-    workflow: m.task.workflow,
-    branch: m.task.branch,
-    done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
-    next: cur ? cur.id : null,
-    manifest: m,
-  };
+  return entry;
 }
 
 // `git status --porcelain=v1 -z --untracked-files=all` -> [{ path, oldPath?, index, worktree }].
@@ -303,51 +310,68 @@ export async function collectTasks(app) {
   return { tasks, changes };
 }
 
-// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets. Stage names come from the task's
-// workflow file; a `jira` stage in the manifest finds the workflow's `ticket` stage and the other way round.
+// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the nine steps with their status
+// and skip reasons, the two recorded answers and the type. A version 1 task (Shipline 2.x) is shown as abandoned, with
+// its old stage list as plain read-only data under `legacy`.
 export function makeTaskView(app) {
   const { root } = app.repo;
-  const workflows = new Map();
-  const workflowStages = (id) => {
-    if (!workflows.has(id)) {
-      let stages = [];
-      try {
-        stages = app.repo.lib.loadWorkflow(root, id).stages;
-      } catch {
-        // Missing or broken workflow file: stage ids are shown instead of names.
-      }
-      workflows.set(id, stages);
-    }
-    return workflows.get(id);
-  };
   return (t) => {
-    const stagesCfg = workflowStages(t.workflow);
-    return {
+    const m = t.manifest;
+    const abandoned =
+      m.abandoned && typeof m.abandoned === 'object'
+        ? { at: m.abandoned.at ?? null, reason: m.abandoned.reason ?? '' }
+        : t.legacy
+          ? { at: null, reason: LEGACY_CLOSED_REASON }
+          : null;
+    const view = {
       dir: t.dir,
       slug: t.slug,
-      title: t.manifest.task.title ?? t.slug,
-      workflow: t.workflow,
+      title: m.task.title ?? t.slug,
+      type: t.type,
       branch: t.branch,
-      stages: t.manifest.stages.map((s) => {
-        const found = findStage(stagesCfg, s.id);
-        const stage = {
-          id: s.id,
-          name: (found && found.name) || s.id,
-          status: s.status,
-          artifact: s.artifact ?? null,
-        };
-        if (s.reason) stage.reason = s.reason;
-        return stage;
-      }),
+      steps: t.legacy
+        ? []
+        : m.steps.map((s) => {
+            const def = STEPS.find((d) => d.id === s.id);
+            const step = {
+              id: s.id,
+              name: def ? def.name : s.id,
+              status: s.status,
+              document: def ? def.document : null,
+            };
+            if (s.reason) step.reason = s.reason;
+            return step;
+          }),
+      answers: answersView(m.answers),
       files: taskFiles(t.dir),
-      checks: checksView(root, t.manifest),
-      abandoned:
-        t.manifest.abandoned && typeof t.manifest.abandoned === 'object'
-          ? { at: t.manifest.abandoned.at ?? null, reason: t.manifest.abandoned.reason ?? '' }
-          : null,
+      checks: t.legacy ? null : checksView(root, m),
+      abandoned,
       owner: readOwnerOf(t.dir),
     };
+    if (t.legacy) {
+      view.legacy = {
+        workflow: m.task.workflow ?? null,
+        stages: m.stages.map((s) => ({
+          id: s.id,
+          status: s.status,
+          ...(s.reason ? { reason: s.reason } : {}),
+        })),
+      };
+    }
+    return view;
   };
+}
+
+// manifest.answers -> { plan?: { answer, at }, commit?: { answer, at } } with only well-formed records.
+function answersView(a) {
+  const out = {};
+  if (!a || typeof a !== 'object') return out;
+  for (const k of ['plan', 'commit']) {
+    const r = a[k];
+    if (r && typeof r === 'object' && typeof r.answer === 'string')
+      out[k] = { answer: r.answer, at: r.at ?? null };
+  }
+  return out;
 }
 
 // The tasks a chat has worked on, in order: its task_dirs resolved to the GET /api/tasks Task shape, finished tasks

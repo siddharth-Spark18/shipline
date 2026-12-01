@@ -92,7 +92,7 @@ export function installRootFor(dir) {
   return gitRootOf(dir) || path.resolve(dir);
 }
 
-// The repo's own vendored lib.mjs (loaded once per path by Node). Used for parseYaml, loadConfig and loadWorkflow.
+// The repo's own vendored lib.mjs (loaded once per path by Node). Used for parseYaml and loadConfig.
 export function loadRepoLib(root) {
   return import(pathToFileURL(path.join(root, '.shipline', 'bin', 'lib.mjs')).href);
 }

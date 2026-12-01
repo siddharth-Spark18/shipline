@@ -22,7 +22,6 @@ import {
   HEALTH_HASH,
   NEW_HASH,
   chatHash,
-  draftHash,
   lastRepo,
   newHash,
   parseHash,
@@ -50,14 +49,10 @@ export default function App() {
 /** The header title of a Setup page. */
 const SETUP_TITLES: Record<SetupSub['page'], string> = {
   hub: 'Setup',
-  workflows: 'Setup: Workflows',
-  workflow: 'Setup: Workflow',
-  stage: 'Setup: Stage',
   guardrails: 'Setup: Guardrails',
   agents: 'Setup: Agents & skills',
-  ci: 'Setup: CI check',
   phone: 'Setup: Phone access',
-  config: 'Setup: Project config',
+  config: 'Setup: Commands',
 };
 
 const TITLES: Record<Route['kind'], string> = {
@@ -308,9 +303,6 @@ function MainApp() {
                     versionState={status?.versionState}
                     versionMessage={status?.versionMessage ?? null}
                     onChatStarted={(id) => navigate(chatHash(id))}
-                    draftId={route.kind === 'setup' ? route.draftId : null}
-                    onOpenDraft={(workflowId) => navigate(draftHash(current.id, workflowId))}
-                    onCloseDraft={() => navigate(setupHash(current.id))}
                   />
                 )}
               </RepoScope>
@@ -561,7 +553,6 @@ function StateCard({ project, nav }: { project: Project; nav: Nav }) {
           version: project.version,
           uiVersion: '',
           upgradeAvailable: false,
-          setupDone: project.setupDone,
           message: project.message,
         }}
         onRemove={() => remove.mutate()}

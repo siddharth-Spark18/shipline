@@ -188,7 +188,7 @@ export function createPrompts(app) {
     pendingFor: (chatId) => [...pending.values()].filter((p) => p.chatId === chatId).map(view),
 
     // What waits for the developer, for the project switcher's badge: [{ chatId, reason }] where the reason is
-    // 'question' (AskUserQuestion, which also carries the stage confirmations) or 'permission'.
+    // 'question' (AskUserQuestion, which also carries the fixed plan and commit questions) or 'permission'.
     waiting: () =>
       [...pending.values()].map((p) => ({
         chatId: p.chatId,

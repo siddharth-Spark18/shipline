@@ -1,10 +1,10 @@
 # Use Shipline from your phone
 
-Answer a waiting gate or permission prompt from your phone while you are away from your computer.
+Answer a waiting question or permission prompt from your phone while you are away from your computer.
 
 [Back to the README](../README.md)
 
-A chat that stops at a gate or a permission prompt waits for you. With phone access you open the same UI on your own
+A chat that stops at a question or a permission prompt waits for you. With phone access you open the same UI on your own
 phone, over your own [Tailscale](https://tailscale.com) network, and answer it from there. A paired phone can do
 everything the laptop page can. It works only while your computer is awake and `shipline ui` is running.
 

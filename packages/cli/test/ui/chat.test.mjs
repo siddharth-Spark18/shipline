@@ -63,10 +63,6 @@ const sessionOf = (id) => readSessions(dir).find((c) => c.id === id);
 before(async () => {
   fake = useFakeClaude();
   dir = makeRepo({ commitInit: true });
-  // The Jira notices below need tracker: jira (the default, none, has no ticket); committed so git status stays clean.
-  const cfgFile = path.join(dir, '.shipline', 'config.yml');
-  writeFileSync(cfgFile, readFileSync(cfgFile, 'utf8').replace(/^tracker: none$/m, 'tracker: jira'));
-  git(dir, 'commit', '-q', '-am', 'tracker: jira');
   ui = await startUi(dir);
   ev = await openEvents(ui);
 });
@@ -270,21 +266,16 @@ describe('notices', () => {
   test('the fixture deny text is exactly what the vendored guard produces, and guardDenial matches it', () => {
     const repo = makeRepo({ commitInit: true });
     try {
-      assert.equal(stage(repo, ['start', '--workflow', 'feature', '--title', 'Add export'], 'g1').code, 0);
-      const r = hook(repo, 'guard.mjs', {
-        session_id: 'g1',
-        cwd: repo,
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Edit',
-        tool_input: { file_path: path.join(repo, 'src/a.js'), old_string: 'a', new_string: 'b' },
-      });
-      const reason = r.json.hookSpecificOutput.permissionDecisionReason;
       const fixture = readFileSync(path.join(CLI_ROOT, 'test', 'fixtures', 'streams', 'guard-denial.jsonl'), 'utf8');
-      assert.ok(fixture.includes(JSON.stringify(reason).slice(1, -1)), 'guard-denial.jsonl carries the real guard text');
-      assert.ok(reason.startsWith('Shipline ('));
-      assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: reason }), reason);
-      assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: [{ type: 'text', text: reason }] }), reason);
-      assert.equal(guardDenial({ type: 'tool_result', is_error: false, content: reason }), null);
+      for (const command of ['cat .env', 'git push --force origin main']) {
+        const r = hook(repo, 'guard.mjs', { session_id: 'g1', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+        const reason = r.json.hookSpecificOutput.permissionDecisionReason;
+        assert.ok(fixture.includes(JSON.stringify(reason).slice(1, -1)), `guard-denial.jsonl carries the real guard text for ${command}`);
+        assert.ok(reason.startsWith('Shipline rail '));
+        assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: reason }), reason);
+        assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: [{ type: 'text', text: reason }] }), reason);
+        assert.equal(guardDenial({ type: 'tool_result', is_error: false, content: reason }), null);
+      }
     } finally {
       removeDir(repo);
     }
@@ -304,7 +295,7 @@ describe('notices', () => {
       assert.equal(r.notices.length, 1, r.toolUseId);
       assert.equal(r.notices[0].kind, 'shipline-block');
       assert.equal(r.notices[0].toolUseId, r.toolUseId);
-      assert.match(r.notices[0].text, /Shipline \(Feature workflow, task add-export\)/);
+      assert.match(r.notices[0].text, /^(PreToolUse:Bash hook error: )?Shipline rail (print_credentials|force_push_default): /);
     }
     assert.equal(results[2].toolUseId, 'toolu_fail');
     assert.equal(results[2].notices, undefined);
@@ -477,15 +468,15 @@ describe('chat-first tasks', () => {
       assert.equal(r.code, 0, r.stderr);
       await ev.waitFor((e) => isChat(chatId, 'task')(e) && e.data.taskDir === taskDir, 5000, m);
     };
-    await bound(['start', '--workflow', 'small', '--title', 'First task'], A());
+    await bound(['start', '--title', 'First task'], A());
     assert.deepEqual(sessionOf(chatId).task_dirs, [A()]);
-    await bound(['start', '--workflow', 'small', '--title', 'Second task'], B());
+    await bound(['start', '--title', 'Second task'], B());
     assert.deepEqual(sessionOf(chatId).task_dirs, [A(), B()]);
     assert.equal(sessionOf(chatId).task_dir, B());
     // B is finished before the chat goes back to A.
     const mf = path.join(B(), 'manifest.json');
     const m = JSON.parse(readFileSync(mf, 'utf8'));
-    for (const st of m.stages) st.status = 'done';
+    for (const st of m.steps) st.status = 'done';
     m.complete = true;
     writeFileSync(mf, JSON.stringify(m, null, 2));
     await bound(['resume', 'first-task'], A());
@@ -502,11 +493,12 @@ describe('chat-first tasks', () => {
     const [a, b] = r.json.tasks;
     assert.equal(a.slug, 'first-task');
     assert.equal(a.title, 'First task');
-    assert.equal(a.workflow, 'small');
-    assert.equal(a.branch, 'small/first-task');
-    assert.deepEqual(a.stages[0], { id: 'ticket', name: 'Ticket', status: 'in_progress', artifact: 'ticket.md' });
+    assert.equal(a.type, 'feat');
+    assert.equal(a.branch, 'feat/first-task');
+    assert.deepEqual(a.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
+    assert.deepEqual(a.answers, {});
     assert.deepEqual(a.files.map((f) => f.name), ['manifest.json']);
-    assert.ok(b.stages.every((st) => st.status === 'done'), 'the finished task is listed');
+    assert.ok(b.steps.every((st) => st.status === 'done'), 'the finished task is listed');
     // The same Task shape as GET /api/tasks, which lists only unfinished tasks.
     const open = (await api(ui, 'GET', '/api/tasks')).json.tasks;
     assert.deepEqual(open.find((t) => t.dir === A()), a);
@@ -826,10 +818,8 @@ describe('leftover processes after Stop (Trust plan, E)', {
 const samePath = (a, b) =>
   process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 
-describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 captures)', () => {
-  // Teams Phase 1, D: the 0.9.0 `jira` field is now `ticket: { tracker, status } | null` (this repo's tracker is jira).
-  const jira = (status) => ({ tracker: 'jira', status });
-  let id;
+describe('chat reliability: reminders, trust, commands (2026-11-05 captures)', () => {
+    let id;
   let since;
 
   // Another server in this process may have pointed the (process-wide) log at its own repo; point it back.
@@ -845,7 +835,7 @@ describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 capture
     assert.ok(info, 'the informational event is forwarded');
     assert.equal(info.data.notices.length, 1);
     assert.equal(info.data.notices[0].kind, 'reminder');
-    assert.match(info.data.notices[0].text, /^Shipline reminder: the "Plan" stage isn't done yet/);
+    assert.match(info.data.notices[0].text, /^Shipline reminder: /);
     assert.ok(!ev.events.slice(since).some((e) => e.type === 'banner' && ['fail-open', 'lost-task'].includes(e.data.kind)));
   });
 
@@ -881,46 +871,12 @@ describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 capture
     assert.deepEqual(names(unknown), names(plain), 'an unknown chat adds nothing');
   });
 
-  test('GET /api/chats/<id> reports the Jira ticket status from system/init.mcp_servers (the captured needs-auth), and keeps it after the chat ends', async () => {
+  test('GET /api/chats/<id> reports no ticket or Jira status any more (the tracker notice is gone)', async () => {
     const r = await api(ui, 'GET', `/api/chats/${id}`);
     assert.equal(r.status, 200, r.text);
-    assert.ok(!('jira' in r.json), 'the 0.9.0 field is gone');
-    assert.deepEqual(r.json.ticket, jira('needs-auth'));
+    assert.ok(!('ticket' in r.json) && !('jira' in r.json));
     await stopChat(ui, ev, id);
-    assert.deepEqual((await api(ui, 'GET', `/api/chats/${id}`)).json.ticket, jira('needs-auth'));
-  });
-
-  test('ticket is null before system/init, then Jira is each of connected / failed / missing', async () => {
-    fake.unrelease();
-    fake.script('reliability');
-    const mark = ev.mark();
-    const pending = await startChat(ui, ev, 'Add a CSV export', { waitInit: false });
-    try {
-      const before = await api(ui, 'GET', `/api/chats/${pending}`);
-      assert.equal(before.status, 200, before.text);
-      assert.equal(before.json.ticket, null);
-      fake.release();
-      await ev.waitFor(isEventType(pending, 'result'), 10_000, mark);
-      assert.deepEqual((await api(ui, 'GET', `/api/chats/${pending}`)).json.ticket, jira('needs-auth'));
-    } finally {
-      await stopChat(ui, ev, pending);
-    }
-    const cases = [
-      ['connected', [{ name: 'shipline_ui', status: 'connected' }, { name: 'claude.ai Atlassian', status: 'connected', source: 'claudeai' }]],
-      ['failed', [{ name: 'claude.ai Atlassian', status: 'failed', source: 'claudeai' }]],
-      ['missing', [{ name: 'shipline_ui', status: 'connected' }]],
-    ];
-    for (const [want, servers] of cases) {
-      fake.script('reliability', { FAKE_CLAUDE_MCP_SERVERS: JSON.stringify(servers) });
-      const m = ev.mark();
-      const cid = await startChat(ui, ev);
-      try {
-        await ev.waitFor(isEventType(cid, 'result'), 10_000, m);
-        assert.deepEqual((await api(ui, 'GET', `/api/chats/${cid}`)).json.ticket, jira(want));
-      } finally {
-        await stopChat(ui, ev, cid);
-      }
-    }
+    assert.ok(!('ticket' in (await api(ui, 'GET', `/api/chats/${id}`)).json));
   });
 });
 

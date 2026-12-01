@@ -12,7 +12,6 @@ import type {
   Project,
   ShellEvent,
   TasksData,
-  WorkflowDraftInfo,
 } from '@/lib/types';
 
 /** The query keys of one repo's data. Events carry a repoId and write to these, whichever repo is on screen. */
@@ -20,7 +19,6 @@ export const keysFor = (repoId: string) => ({
   status: ['status', repoId] as const,
   setup: ['setup', repoId] as const,
   tasks: ['tasks', repoId] as const,
-  drafts: ['drafts', repoId] as const,
   banners: ['banners', repoId] as const,
   chats: ['chats', repoId] as const,
   chat: (id: string) => ['chat', repoId, id] as const,
@@ -42,9 +40,6 @@ export const queryKeys = {
   },
   get tasks() {
     return cur().tasks;
-  },
-  get drafts() {
-    return cur().drafts;
   },
   get banners() {
     return cur().banners;
@@ -132,7 +127,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // After a reconnect (ours, or the browser's own retry), anything missed in between is picked up by refetching.
       // The chat logs catch up by version (lib/chat-sync.ts), which also takes busy / ended from the server.
       if (opened) {
-        for (const key of ['tasks', 'drafts', 'status', 'chats', 'chat', 'banners'])
+        for (const key of ['tasks', 'status', 'chats', 'chat', 'banners'])
           void queryClient.invalidateQueries({ queryKey: [key] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
         void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
@@ -163,7 +158,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
       applyPalette(data.palette);
     });
 
-    // The flat chat list: a chat was added, a task's stage or a waiting state changed.
+    // The flat chat list: a chat was added, a task's step or a waiting state changed.
     es.addEventListener('chats', (e) => {
       const data = parse<ChatListItem[]>(e as MessageEvent);
       if (data) queryClient.setQueryData(queryKeys.allChats, data);
@@ -176,13 +171,6 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // A chat's task list is part of GET /api/repos/<id>/chats/<id>; refresh the chats being shown.
       void queryClient.invalidateQueries({ queryKey: ['chat', data.repoId] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
-    });
-
-    // Workflow drafts: one was made, replaced, saved or discarded.
-    es.addEventListener('drafts', (e) => {
-      const data = parse<{ repoId?: string; drafts: WorkflowDraftInfo[] }>(e as MessageEvent);
-      if (!data || !data.repoId || !Array.isArray(data.drafts)) return;
-      queryClient.setQueryData(keysFor(data.repoId).drafts, data.drafts);
     });
 
     es.addEventListener('banner', (e) => {

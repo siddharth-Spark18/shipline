@@ -8,33 +8,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DiffView } from '@/components/diff-view';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { AddWorkflowDialog } from '@/pages/setup/add-workflow-dialog';
 import { AgentsSkills } from '@/pages/setup/agents-skills';
-import { CiCheck } from '@/pages/setup/ci-check';
-import { DraftReview } from '@/pages/setup/draft-review';
 import { PhoneAccess } from '@/pages/setup/phone-access';
 import { ConfigForm } from '@/pages/setup/config-form';
+import { buildEntries } from '@/pages/setup/config-edits';
 import { GuardrailsSection } from '@/pages/setup/guardrails-section';
-import { NewWorkflowDialog } from '@/pages/setup/new-workflow-dialog';
 import { SaveDialog, fileLabel } from '@/pages/setup/save-dialog';
 import { SetupHub, SetupHubSkeleton } from '@/pages/setup/setup-hub';
-import { StagePage } from '@/pages/setup/stage-page';
-import { WorkflowEditor } from '@/pages/setup/workflow-editor';
-import { WorkflowsPage } from '@/pages/setup/workflows-page';
-import {
-  buildEntries,
-  findRules,
-  initDrafts,
-  isWorkflowDirty,
-  removedStageIds,
-  type Drafts,
-  type WorkflowDraft,
-} from '@/pages/setup/draft';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import { useDrafts } from '@/lib/queries';
-import { setupHash, stageHash, workflowHash, workflowsHash, type SetupSub } from '@/lib/routes';
+import { setupHash, type SetupSub } from '@/lib/routes';
 import type { ConfigModel, ValidationIssue, VersionState } from '@/lib/types';
 
 function useDebounced<T>(value: T, ms: number): T {
@@ -47,30 +31,13 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 const SETUP_MESSAGE = '/shipline-setup';
-/** Starts the workflow designer skill in UI mode: it interviews the user and leaves a draft to review here. */
-const DESCRIBE_MESSAGE = '/shipline-workflow-designer --draft';
-const changeMessage = (workflowId: string) => `${DESCRIBE_MESSAGE} --edit ${workflowId}`;
-const UPGRADE_HINT = 'Upgrade this repo to use Describe a workflow';
 
 const PAGE_TITLE = {
   guardrails: 'Guardrails',
   agents: 'Agents & skills',
-  ci: 'CI check',
   phone: 'Phone access',
-  config: 'Project config',
+  config: 'Commands',
 } as const;
-
-/** The page one step up: stage to workflow, workflow to the list, the list and the other pages to the hub. */
-function parentHash(repoId: string, sub: SetupSub): string {
-  switch (sub.page) {
-    case 'stage':
-      return workflowHash(repoId, sub.workflowId);
-    case 'workflow':
-      return workflowsHash(repoId);
-    default:
-      return setupHash(repoId);
-  }
-}
 
 export default function SetupPage({
   repoId,
@@ -79,9 +46,6 @@ export default function SetupPage({
   versionState,
   versionMessage = null,
   onChatStarted,
-  draftId,
-  onOpenDraft,
-  onCloseDraft,
 }: {
   repoId: string;
   /** Which page of Setup the address names (see lib/routes.ts). */
@@ -91,12 +55,8 @@ export default function SetupPage({
   versionState: VersionState | undefined;
   /** The server's text for a repo that is read-only here. */
   versionMessage?: string | null;
-  /** Called with the id of the chat started by "Set up with Claude", so the app can show it. */
+  /** Called with the id of the chat started by "Tailor with Claude", so the app can show it. */
   onChatStarted: (id: string) => void;
-  /** The workflow draft open for review (the route #/setup/<repoId>/draft/<workflowId>), or null. */
-  draftId: string | null;
-  onOpenDraft: (workflowId: string) => void;
-  onCloseDraft: () => void;
 }) {
   const queryClient = useQueryClient();
   const mobile = useIsMobile();
@@ -108,21 +68,23 @@ export default function SetupPage({
     staleTime: Infinity,
   });
 
-  const workflowDrafts = useDrafts();
-  const [drafts, setDrafts] = useState<Drafts | null>(null);
+  // The edit copy of config.yml. Whenever the file is (re)loaded from disk it starts over from it.
+  const [loaded, setLoaded] = useState(false);
+  const [config, setConfig] = useState<ConfigModel | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
-  const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
-  const [addWorkflowOpen, setAddWorkflowOpen] = useState(false);
   const [startingChat, setStartingChat] = useState(false);
-  // On a phone the stage page's Back/Next sit in the same pinned strip as the unsaved bar (see the end of the page).
-  const [pagerSlot, setPagerSlot] = useState<HTMLElement | null>(null);
 
-  // Whenever the files are (re)loaded from disk, the edit copies start over from them.
   useEffect(() => {
-    if (data) setDrafts(initDrafts(data));
+    if (data) {
+      setConfig(data.config.model ? structuredClone(data.config.model) : null);
+      setLoaded(true);
+    }
   }, [data, dataUpdatedAt]);
 
-  const entries = useMemo(() => (data && drafts ? buildEntries(data, drafts) : []), [data, drafts]);
+  const entries = useMemo(
+    () => (data && loaded ? buildEntries(data, config) : []),
+    [data, loaded, config],
+  );
   const entriesJson = JSON.stringify(entries);
   const debouncedJson = useDebounced(entriesJson, 300);
 
@@ -148,39 +110,7 @@ export default function SetupPage({
     },
   });
 
-  const markDone = useMutation({
-    mutationFn: api.markSetupDone,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.setup }),
-    onError: (e) => toast.error(e instanceof ApiError ? e.message : 'Something went wrong.'),
-  });
-
-  // An address that names a workflow or stage that isn't there goes to the nearest page that is. It waits for the files
-  // and the edit copies (so it never acts on half-loaded data) and checks the stage list with the unsaved edits applied.
-  let redirect: { to: string; message?: string } | null = null;
-  if (data && drafts && (sub.page === 'workflow' || sub.page === 'stage')) {
-    const file = data.workflows.find((w) => w.id === sub.workflowId);
-    if (!file) {
-      redirect = { to: workflowsHash(repoId), message: `Workflow ${sub.workflowId} not found` };
-    } else if (sub.page === 'stage') {
-      if (file.parseError !== undefined) redirect = { to: workflowHash(repoId, sub.workflowId) };
-      else {
-        const draft = drafts.workflows[sub.workflowId];
-        // A workflow created a moment ago has no edit copy until the effect above has run.
-        if (draft && sub.n > (draft.model.stages ?? []).length)
-          redirect = { to: workflowHash(repoId, sub.workflowId) };
-      }
-    }
-  }
-  const redirectTo = redirect?.to ?? null;
-  const redirectMessage = redirect?.message;
-  useEffect(() => {
-    if (!redirectTo) return;
-    if (redirectMessage) toast.error(redirectMessage);
-    // Replace, so Back does not return to the address that does not exist.
-    window.location.replace(redirectTo);
-  }, [redirectTo, redirectMessage]);
-
-  if (isPending || !drafts) {
+  if (isPending || !loaded) {
     return error ? (
       <Alert variant="destructive">
         <AlertTitle>Could not load the setup files</AlertTitle>
@@ -199,20 +129,10 @@ export default function SetupPage({
   }
   if (!data) return null;
 
-  const workflowIds = data.workflows.map((w) => w.id!).filter(Boolean);
-
-  const updateWorkflow = (id: string, draft: WorkflowDraft) =>
-    setDrafts((d) => (d ? { ...d, workflows: { ...d.workflows, [id]: draft } } : d));
-  const updateRules = (stageId: string, text: string) =>
-    setDrafts((d) => (d ? { ...d, rules: { ...d.rules, [stageId]: text } } : d));
-  const updateConfig = (m: ConfigModel) => setDrafts((d) => (d ? { ...d, config: m } : d));
-
-  // Shown until /shipline-setup writes `setup: done` into config.yml.
-  const usesDefaultRules = (data.config.model as ConfigModel | undefined)?.setup !== 'done';
-  const startChat = async (message: string) => {
+  const startSetupChat = async () => {
     setStartingChat(true);
     try {
-      const { id } = await api.createChat(message);
+      const { id } = await api.createChat(SETUP_MESSAGE);
       void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       onChatStarted(id);
     } catch (e) {
@@ -223,9 +143,6 @@ export default function SetupPage({
       setStartingChat(false);
     }
   };
-
-  const startSetupChat = () => startChat(SETUP_MESSAGE);
-  const designerSupported = data.designer?.supported === true;
 
   const saveError = save.error;
   const conflict = saveError instanceof ApiError && saveError.status === 409;
@@ -242,35 +159,11 @@ export default function SetupPage({
     await refetch();
   };
 
-  const workflowFile =
-    sub.page === 'workflow' || sub.page === 'stage'
-      ? data.workflows.find((w) => w.id === sub.workflowId)
-      : undefined;
-  const workflowDraft =
-    workflowFile?.id && workflowFile.parseError === undefined
-      ? drafts.workflows[workflowFile.id]
-      : undefined;
-  const stageModel =
-    sub.page === 'stage' ? (workflowDraft?.model.stages ?? [])[sub.n - 1] : undefined;
-
-  // The breadcrumb: Setup > Workflows > <workflow> > <stage>, or Setup > <page>.
+  // The breadcrumb: Setup, or Setup > <page>.
   const crumbs: { label: string; to: string | null }[] = [
     { label: 'Setup', to: setupHash(repoId) },
   ];
-  if (sub.page === 'workflows' || sub.page === 'workflow' || sub.page === 'stage')
-    crumbs.push({
-      label: 'Workflows',
-      to: sub.page === 'workflows' ? null : workflowsHash(repoId),
-    });
-  if (sub.page === 'workflow' || sub.page === 'stage')
-    crumbs.push({
-      label: sub.workflowId,
-      to: sub.page === 'stage' ? workflowHash(repoId, sub.workflowId) : null,
-    });
-  if (sub.page === 'stage')
-    crumbs.push({ label: stageModel?.name || stageModel?.id || `Stage ${sub.n}`, to: null });
-  if (sub.page in PAGE_TITLE)
-    crumbs.push({ label: PAGE_TITLE[sub.page as keyof typeof PAGE_TITLE], to: null });
+  if (sub.page !== 'hub') crumbs.push({ label: PAGE_TITLE[sub.page], to: null });
 
   const renderPage = () => {
     switch (sub.page) {
@@ -279,131 +172,28 @@ export default function SetupPage({
           <SetupHub
             repoId={repoId}
             data={data}
-            drafts={drafts}
-            workflowDrafts={workflowDrafts.data ?? []}
-            usesDefaultRules={usesDefaultRules}
+            config={config}
             readOnly={readOnly}
             readOnlyMessage={versionMessage}
             startingChat={startingChat}
-            hasEdits={entries.length > 0}
-            markingDone={markDone.isPending}
-            designerSupported={designerSupported}
-            upgradeHint={UPGRADE_HINT}
             onRunSetup={() => void startSetupChat()}
-            onMarkDone={() => markDone.mutate()}
-            onDescribe={() => void startChat(DESCRIBE_MESSAGE)}
-            onReviewDraft={onOpenDraft}
           />
         );
-      case 'workflows':
-        return (
-          <WorkflowsPage
-            repoId={repoId}
-            data={data}
-            drafts={drafts}
-            readOnly={readOnly}
-            designerSupported={designerSupported}
-            startingChat={startingChat}
-            upgradeHint={UPGRADE_HINT}
-            onNew={() => setNewWorkflowOpen(true)}
-            onAddShipped={() => setAddWorkflowOpen(true)}
-            onDescribe={() => void startChat(DESCRIBE_MESSAGE)}
-          />
-        );
-      case 'workflow':
-      case 'stage': {
-        // Not found: the redirect above is on its way.
-        if (!workflowFile) return null;
-        if (workflowFile.parseError !== undefined) {
-          return (
-            <WorkflowEditor
-              key={workflowFile.id}
-              file={workflowFile}
-              draft={undefined}
-              dirty={false}
-              repoId={repoId}
-              existingIds={workflowIds}
-              otherWorkflows={[]}
-              readOnly={readOnly}
-              onChange={() => {}}
-              navigate={navigate}
-            />
-          );
-        }
-        // The edit copy of a workflow created a moment ago is made by the effect above.
-        if (!workflowDraft) return null;
-        if (sub.page === 'stage') {
-          return (
-            <StagePage
-              key={`${workflowFile.id}:${sub.n}`}
-              n={sub.n}
-              step={sub.step}
-              draft={workflowDraft}
-              agents={data.agents}
-              rules={(id) => ({ text: drafts.rules[id] ?? '', exists: !!findRules(data, id) })}
-              mobile={mobile}
-              pagerSlot={pagerSlot}
-              onStep={(to) => navigate(stageHash(repoId, workflowFile.id!, sub.n, to))}
-              onClose={() => navigate(workflowHash(repoId, workflowFile.id!))}
-              onChange={(d) => updateWorkflow(workflowFile.id!, d)}
-              onRulesChange={updateRules}
-            />
-          );
-        }
-        return (
-          <WorkflowEditor
-            key={workflowFile.id}
-            file={workflowFile}
-            draft={workflowDraft}
-            dirty={isWorkflowDirty(data, drafts, workflowFile.id!)}
-            repoId={repoId}
-            existingIds={workflowIds}
-            otherWorkflows={data.workflows
-              .filter((w) => w.id && w.id !== workflowFile.id)
-              .map((w) => ({ id: w.id!, name: drafts.workflows[w.id!]?.model.name || w.id! }))}
-            confirmations={(drafts.config ?? data.config.model)?.confirmations}
-            readOnly={readOnly}
-            onChange={(d) => updateWorkflow(workflowFile.id!, d)}
-            navigate={navigate}
-            onChangeWithClaude={
-              designerSupported && !startingChat
-                ? () => void startChat(changeMessage(workflowFile.id!))
-                : undefined
-            }
-          />
-        );
-      }
       case 'guardrails':
         return (
           <GuardrailsSection
             key={dataUpdatedAt}
-            model={drafts.config}
-            workflows={workflowIds.map((id) => ({
-              id,
-              hasReproduce: (drafts.workflows[id]?.model.stages ?? []).some(
-                (st) => st.id === 'reproduce',
-              ),
-            }))}
+            model={config}
             readOnly={readOnly}
-            onChange={updateConfig}
+            onChange={setConfig}
           />
         );
       case 'agents':
         return (
           <AgentsSkills
             data={data}
-            config={drafts.config}
-            onConfigChange={updateConfig}
-            readOnly={readOnly}
-            hasOtherEdits={entries.length > 0}
-            onReload={() => void reload()}
-          />
-        );
-      case 'ci':
-        return (
-          <CiCheck
-            key={dataUpdatedAt}
-            data={data}
+            config={config}
+            onConfigChange={setConfig}
             readOnly={readOnly}
             hasOtherEdits={entries.length > 0}
             onReload={() => void reload()}
@@ -412,7 +202,7 @@ export default function SetupPage({
       case 'phone':
         return <PhoneAccess />;
       case 'config':
-        return <ConfigForm file={data.config} model={drafts.config} onChange={updateConfig} />;
+        return <ConfigForm file={data.config} model={config} onChange={setConfig} />;
     }
   };
 
@@ -424,7 +214,7 @@ export default function SetupPage({
             variant="outline"
             size="sm"
             className="max-md:h-11"
-            onClick={() => navigate(parentHash(repoId, sub))}
+            onClick={() => navigate(setupHash(repoId))}
           >
             <ArrowLeftIcon /> Back
           </Button>
@@ -523,42 +313,22 @@ export default function SetupPage({
         </Card>
       )}
 
-      {mobile && (
-        // Sticks to the bottom of the scrolling page, right above the tab bar: the stage page's Back/Next (portalled
-        // into the first div), then the unsaved bar.
+      {mobile && entries.length > 0 && (
+        // Sticks to the bottom of the scrolling page, right above the tab bar.
         <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-col">
-          <div ref={setPagerSlot} />
-          {entries.length > 0 && (
-            <div className="flex items-center gap-2 border-t bg-card px-4 py-2">
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                {entries.length} unsaved: {entries.map(fileLabel).join(', ')}
-              </span>
-              <Button variant="outline" className="h-11 px-3" onClick={() => void reload()}>
-                Discard
-              </Button>
-              <Button className="h-11 px-3" disabled={readOnly} onClick={() => setDialogOpen(true)}>
-                Review and save
-              </Button>
-            </div>
-          )}
+          <div className="flex items-center gap-2 border-t bg-card px-4 py-2">
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              {entries.length} unsaved: {entries.map(fileLabel).join(', ')}
+            </span>
+            <Button variant="outline" className="h-11 px-3" onClick={() => void reload()}>
+              Discard
+            </Button>
+            <Button className="h-11 px-3" disabled={readOnly} onClick={() => setDialogOpen(true)}>
+              Review and save
+            </Button>
+          </div>
         </div>
       )}
-
-      <NewWorkflowDialog
-        open={newWorkflowOpen}
-        onOpenChange={setNewWorkflowOpen}
-        existingIds={workflowIds}
-        onCreated={(id) => navigate(workflowHash(repoId, id))}
-      />
-
-      <AddWorkflowDialog
-        open={addWorkflowOpen}
-        onOpenChange={setAddWorkflowOpen}
-        data={data}
-        onAdded={(id) => navigate(workflowHash(repoId, id))}
-      />
-
-      {draftId && <DraftReview workflowId={draftId} readOnly={readOnly} onClose={onCloseDraft} />}
 
       <SaveDialog
         open={dialogOpen}
@@ -574,7 +344,6 @@ export default function SetupPage({
         saveError={saveError}
         saveIssues={saveIssues}
         conflict={conflict}
-        removedStages={removedStageIds(data, drafts)}
         onSave={() => save.mutate()}
         onReload={() => void reload()}
       />

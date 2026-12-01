@@ -1,19 +1,43 @@
-/** True when two stage ids name the same stage: equal, or `jira` (before 0.10.0) and `ticket`. */
-export function sameStage(a: string, b: string): boolean {
-  return a === b || (a === 'jira' && b === 'ticket') || (a === 'ticket' && b === 'jira');
-}
+import type { StepStatus, TaskStep } from '@/lib/types';
 
-/** The entry for stage `id`: an exact match first, then the jira/ticket alias. */
-export function findStage<T extends { id: string }>(
-  stages: readonly T[] | null | undefined,
-  id: string,
-): T | undefined {
-  return stages?.find((s) => s.id === id) ?? stages?.find((s) => sameStage(s.id, id));
-}
-
-/** The trackers a repo can use, in the order the forms list them. `none` is the default. */
-export const TRACKER_OPTIONS = [
-  { value: 'none', label: 'None' },
-  { value: 'github', label: 'GitHub Issues' },
-  { value: 'jira', label: 'Jira' },
+/** The nine steps of the standard path, in order (the ids `stage.mjs step` takes). */
+export const STEP_IDS = [
+  'understand',
+  'explore',
+  'plan',
+  'build',
+  'test',
+  'verify',
+  'review',
+  'pr',
+  'followup',
 ] as const;
+
+export const STATUS_LABEL: Record<StepStatus, string> = {
+  pending: 'Pending',
+  current: 'Current',
+  done: 'Done',
+  skipped: 'Skipped',
+};
+
+/** The step a task is at, or undefined when it is complete (or has no steps). */
+export function currentStep(steps: readonly TaskStep[] | null | undefined): TaskStep | undefined {
+  return steps?.find((s) => s.status === 'current');
+}
+
+/** "3 of 9 steps done": done and skipped steps count as behind the task. */
+export function stepProgress(steps: readonly { status: StepStatus }[]): string {
+  const behind = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  return `${behind} of ${steps.length} steps`;
+}
+
+/** "Plan approved by you" and "Commit approved", or the "Not yet" the developer answered, or nothing before the question. */
+export function answerText(
+  kind: 'plan' | 'commit',
+  answer: { answer: string } | undefined,
+): { label: string; value: string } {
+  const label = kind === 'plan' ? 'Plan approved by you' : 'Commit approved';
+  if (!answer) return { label, value: 'Not asked yet' };
+  const yes = kind === 'plan' ? 'Approve' : 'Yes, commit and raise the PR';
+  return { label, value: answer.answer === yes ? 'Yes' : 'Not yet' };
+}

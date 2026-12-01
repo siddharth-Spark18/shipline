@@ -1,10 +1,9 @@
-// PostToolUse hook (matcher AskUserQuestion): records the developer's own answer to a confirmation question
-// that stage.mjs issued (advance, skip, or accepting failed checks), so `advance` / `skip` can tell a real answer from Claude's say-so.
-// Only the exact pending question counts, and only its fixed options are stored. Every other question is
-// ignored. Fails open with a visible message. Node 18+, no dependencies.
-import { appendFileSync, mkdirSync } from 'node:fs';
-import path from 'node:path';
-import { CONFIRM_OPTIONS, approvalsPath, findRoot, out, readSession, readStdinJson } from './lib.mjs';
+// PostToolUse hook (matcher AskUserQuestion): records the developer's own answer to one of the two fixed questions
+// stage.mjs prints ("Approve this plan and start building?" at the plan step, "Ready to commit and raise the PR?" at the
+// pr step) in the manifest of the task this session is bound to: answers.plan / answers.commit = { answer, at }.
+// Only those exact question texts and their fixed options are recorded (the newest answer replaces an earlier one);
+// every other question is ignored. Nothing is blocked by an answer. Fails open with a visible message. Node 18+, no dependencies.
+import { FIXED_QUESTIONS, fixedQuestionByText, findRoot, isStepManifest, manifestPath, out, readManifest, readSession, readStdinJson, writeJson } from './lib.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -15,49 +14,42 @@ try {
   if (!root || !input.session_id) process.exit(0);
 
   const state = readSession(root, input.session_id);
-  const pending = state && isObj(state.pending_confirm) ? state.pending_confirm : null;
-  if (!pending || typeof pending.question !== 'string' || !CONFIRM_OPTIONS[pending.kind]) process.exit(0);
+  if (!state || typeof state.task_dir !== 'string' || !state.task_dir) process.exit(0);
 
   const ti = isObj(input.tool_input) ? input.tool_input : {};
   const tr = isObj(input.tool_response) ? input.tool_response : {};
 
-  // Was our question one of those asked? (Other questions are not ours.)
+  // Which of the questions asked is one of ours?
   const asked = [ti.questions, tr.questions]
     .filter(Array.isArray)
     .flat()
-    .map((q) => (isObj(q) ? q.question : null));
-  if (asked.length && !asked.includes(pending.question)) process.exit(0);
-  if (!asked.length && !(isObj(tr.answers) && pending.question in tr.answers) && !(isObj(ti.answers) && pending.question in ti.answers)) process.exit(0);
+    .map((q) => (isObj(q) ? q.question : null))
+    .filter((q) => typeof q === 'string');
+  const answerMap = isObj(tr.answers) ? tr.answers : isObj(ti.answers) ? ti.answers : null;
+  const candidates = [...new Set([...asked, ...(answerMap ? Object.keys(answerMap) : [])])];
+  const ours = candidates.map(fixedQuestionByText).find(Boolean);
+  if (!ours) process.exit(0);
 
   // tool_response.answers first, tool_input.answers as the fallback: both map question text -> chosen label.
-  const answers = isObj(tr.answers) ? tr.answers : isObj(ti.answers) ? ti.answers : null;
-  if (!answers) {
-    out({ systemMessage: "Shipline couldn't read your answer; the stage can't be confirmed in this session." });
+  if (!answerMap) {
+    out({ systemMessage: "Shipline couldn't read your answer; it isn't recorded in the task." });
     process.exit(0);
   }
+  const answer = answerMap[ours.question];
+  if (!FIXED_QUESTIONS[ours.kind].options.includes(answer)) process.exit(0); // free text or no answer: nothing to record
 
-  const answer = answers[pending.question];
-  const o = CONFIRM_OPTIONS[pending.kind];
-  if (answer !== o.yes && answer !== o.no) process.exit(0); // free text or no answer: nothing to record
-
-  const record = {
-    task_dir: pending.task_dir || state.task_dir || null,
-    stage: pending.stage,
-    kind: pending.kind,
-    question: pending.question,
-    answer,
-    at: new Date().toISOString(),
-    tool_use_id: typeof input.tool_use_id === 'string' ? input.tool_use_id : null,
-  };
+  const manifest = readManifest(root, state.task_dir);
+  if (!isStepManifest(manifest)) process.exit(0);
+  const at = new Date().toISOString();
+  manifest.answers = { ...(isObj(manifest.answers) ? manifest.answers : {}), [ours.kind]: { answer, at } };
+  manifest.task.updated = at;
   try {
-    const file = approvalsPath(root, input.session_id);
-    mkdirSync(path.dirname(file), { recursive: true });
-    appendFileSync(file, JSON.stringify(record) + '\n');
+    writeJson(manifestPath(root, state.task_dir), manifest);
   } catch (e) {
-    out({ systemMessage: `Shipline couldn't record your answer (${e.message}); the stage can't be confirmed in this session.` });
+    out({ systemMessage: `Shipline couldn't record your answer (${e.message}).` });
   }
   process.exit(0);
 } catch (e) {
-  out({ systemMessage: `Shipline couldn't record your answer (${e && e.message ? e.message : e}); the stage can't be confirmed in this session.` });
+  out({ systemMessage: `Shipline couldn't record your answer (${e && e.message ? e.message : e}).` });
   process.exit(0);
 }

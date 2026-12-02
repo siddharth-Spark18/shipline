@@ -314,14 +314,6 @@ function makeCtx(raw) {
 
 // ---------- public writers ----------
 
-// header: text kept at the top (comment lines plus the blank line after them). raw: the file's current text.
-export function emitWorkflow(model, { header = '', raw = '' } = {}) {
-  if (!isPlainObject(model)) throw new Error('a workflow must be a map');
-  const ctx = makeCtx(raw);
-  const body = emitEntries(model, 0, '', ctx);
-  return withEol(header + (body.length ? body.join('\n') + '\n' : ''), raw);
-}
-
 // Parses the shipped layout into top-level items, each with the comment/blank lines directly above it.
 function parseLayout(layout) {
   const items = [];

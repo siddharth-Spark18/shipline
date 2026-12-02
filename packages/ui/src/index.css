@@ -461,28 +461,69 @@
   }
 }
 
-/*
- * Chat split. The task panel slides in by animating the flex-grow of the two resizable panels:
- * closed forces 100 / 0 (the library's percentages sum to 100, so the motion is linear), open
- * hands control back to the library, so the panel stays resizable. No transition while dragging.
- */
-.chat-split > [data-panel] {
-  transition: flex-grow 250ms ease-out;
+/* The working line: the text carries a soft highlight that moves across it. */
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 30%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 70%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
 }
-.chat-split:has([data-separator='active']) > [data-panel] {
-  transition: none;
-}
-.chat-split[data-closed='true'] > [data-panel]:first-child {
-  flex-grow: 100 !important;
-}
-.chat-split[data-closed='true'] > [data-panel]:last-child {
-  flex-grow: 0 !important;
-}
-.chat-split[data-closed='true'] > [data-separator] {
-  display: none;
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-split > [data-panel] {
+  .shimmer {
+    animation: none;
+    background: none;
+    color: var(--muted-foreground);
+  }
+}
+
+/* The minimap rail and the ticket tiles' skeleton share this soft pulse. */
+.minimap-tick {
+  transition: width 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .minimap-tick {
     transition: none;
+  }
+}
+
+/*
+ * Accessibility (WCAG 2.1 AA).
+ * Focus: every keyboard focus gets a 2px ring in --ring, which is at least 3:1 against the surfaces in all five palettes,
+ * light and dark. It is unlayered on purpose: it wins over component classes such as outline-none and the half-opacity
+ * ring-ring/50, which are not enough on their own.
+ */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* A control on a filled surface keeps the ring visible against it. */
+:is(.bg-primary, .bg-sidebar-primary, .bg-destructive):focus-visible {
+  outline-color: var(--ring);
+  outline-offset: 2px;
+}
+/* Reduced motion: no shimmer, no panel or sheet animation, no smooth scrolling, no transitions. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

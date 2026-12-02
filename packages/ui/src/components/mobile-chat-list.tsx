@@ -53,7 +53,7 @@ export function MobileChatList({
               c.id === selectedId && 'bg-accent text-accent-foreground',
             )}
           >
-            <ChatRow chat={c} project={byId.get(c.repoId)} />
+            <ChatRow chat={c} project={byId.get(c.mainRepoId ?? c.repoId)} />
           </button>
         </li>
       ))}

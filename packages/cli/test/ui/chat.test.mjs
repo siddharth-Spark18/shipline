@@ -4,7 +4,7 @@
 // test/fixtures/fake-claude.mjs; never the real claude.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CLI_ROOT, git, hook, makeRepo, removeDir, stage, storeOf } from '../helpers.mjs';
@@ -30,7 +30,7 @@ import {
   useFakeClaude,
   waitUntil,
 } from './chat-helpers.mjs';
-import { FORBIDDEN_FLAGS, MIN_CLAUDE_VERSION, PERMISSION_TOOL, buildArgs } from '../../src/ui/claude.mjs';
+import { FORBIDDEN_FLAGS, MIN_CLAUDE_VERSION, PERMISSION_TOOL, buildArgs, fetchArgs } from '../../src/ui/claude.mjs';
 import { guardDenial } from '../../src/ui/stream.mjs';
 import { initLog } from '../../src/ui/log.mjs';
 import { addChat } from '../../src/ui/sessions.mjs';
@@ -63,10 +63,6 @@ const sessionOf = (id) => readSessions(dir).find((c) => c.id === id);
 before(async () => {
   fake = useFakeClaude();
   dir = makeRepo({ commitInit: true });
-  // The Jira notices below need tracker: jira (the default, none, has no ticket); committed so git status stays clean.
-  const cfgFile = path.join(dir, '.shipline', 'config.yml');
-  writeFileSync(cfgFile, readFileSync(cfgFile, 'utf8').replace(/^tracker: none$/m, 'tracker: jira'));
-  git(dir, 'commit', '-q', '-am', 'tracker: jira');
   ui = await startUi(dir);
   ev = await openEvents(ui);
 });
@@ -202,6 +198,16 @@ describe('spawn', () => {
     }
   });
 
+  test('a chat never gets --allowedTools; only the internal ticket fetch does, with the Jira search tools alone', () => {
+    assert.ok(FORBIDDEN_FLAGS.includes('--allowedTools'));
+    const withControls = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json', controls: { model: 'haiku', allowedTools: 'Bash', '--allowedTools': 'Bash' } });
+    assert.ok(!withControls.includes('--allowedTools') && !withControls.includes('Bash'), 'a control is never turned into --allowedTools');
+    for (const resume of [false, true]) assert.ok(!buildArgs({ sessionId: 'abc', resume, mcpConfig: '/x.json' }).includes('--allowedTools'));
+    const fetch = fetchArgs({ serverName: 'atlassian' });
+    assert.equal(fetch.filter((a) => a === '--allowedTools').length, 1);
+    for (const tool of fetch[fetch.indexOf('--allowedTools') + 1].split(',')) assert.match(tool, /^mcp__atlassian__(searchJiraIssuesUsingJql|getAccessibleAtlassianResources|jira_search)$/);
+  });
+
   test('the title is the first 60 characters of the first message, line breaks replaced by spaces', async () => {
     fake.script('normal-turn');
     const message = 'line one\nline two\r\nline three ' + 'x'.repeat(100);
@@ -270,21 +276,16 @@ describe('notices', () => {
   test('the fixture deny text is exactly what the vendored guard produces, and guardDenial matches it', () => {
     const repo = makeRepo({ commitInit: true });
     try {
-      assert.equal(stage(repo, ['start', '--workflow', 'feature', '--title', 'Add export'], 'g1').code, 0);
-      const r = hook(repo, 'guard.mjs', {
-        session_id: 'g1',
-        cwd: repo,
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Edit',
-        tool_input: { file_path: path.join(repo, 'src/a.js'), old_string: 'a', new_string: 'b' },
-      });
-      const reason = r.json.hookSpecificOutput.permissionDecisionReason;
       const fixture = readFileSync(path.join(CLI_ROOT, 'test', 'fixtures', 'streams', 'guard-denial.jsonl'), 'utf8');
-      assert.ok(fixture.includes(JSON.stringify(reason).slice(1, -1)), 'guard-denial.jsonl carries the real guard text');
-      assert.ok(reason.startsWith('Shipline ('));
-      assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: reason }), reason);
-      assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: [{ type: 'text', text: reason }] }), reason);
-      assert.equal(guardDenial({ type: 'tool_result', is_error: false, content: reason }), null);
+      for (const command of ['cat .env', 'git push --force origin main']) {
+        const r = hook(repo, 'guard.mjs', { session_id: 'g1', cwd: repo, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+        const reason = r.json.hookSpecificOutput.permissionDecisionReason;
+        assert.ok(fixture.includes(JSON.stringify(reason).slice(1, -1)), `guard-denial.jsonl carries the real guard text for ${command}`);
+        assert.ok(reason.startsWith('Shipline rail '));
+        assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: reason }), reason);
+        assert.equal(guardDenial({ type: 'tool_result', is_error: true, content: [{ type: 'text', text: reason }] }), reason);
+        assert.equal(guardDenial({ type: 'tool_result', is_error: false, content: reason }), null);
+      }
     } finally {
       removeDir(repo);
     }
@@ -304,7 +305,7 @@ describe('notices', () => {
       assert.equal(r.notices.length, 1, r.toolUseId);
       assert.equal(r.notices[0].kind, 'shipline-block');
       assert.equal(r.notices[0].toolUseId, r.toolUseId);
-      assert.match(r.notices[0].text, /Shipline \(Feature workflow, task add-export\)/);
+      assert.match(r.notices[0].text, /^(PreToolUse:Bash hook error: )?Shipline rail (print_credentials|force_push_default): /);
     }
     assert.equal(results[2].toolUseId, 'toolu_fail');
     assert.equal(results[2].notices, undefined);
@@ -477,15 +478,15 @@ describe('chat-first tasks', () => {
       assert.equal(r.code, 0, r.stderr);
       await ev.waitFor((e) => isChat(chatId, 'task')(e) && e.data.taskDir === taskDir, 5000, m);
     };
-    await bound(['start', '--workflow', 'small', '--title', 'First task'], A());
+    await bound(['start', '--title', 'First task'], A());
     assert.deepEqual(sessionOf(chatId).task_dirs, [A()]);
-    await bound(['start', '--workflow', 'small', '--title', 'Second task'], B());
+    await bound(['start', '--title', 'Second task'], B());
     assert.deepEqual(sessionOf(chatId).task_dirs, [A(), B()]);
     assert.equal(sessionOf(chatId).task_dir, B());
     // B is finished before the chat goes back to A.
     const mf = path.join(B(), 'manifest.json');
     const m = JSON.parse(readFileSync(mf, 'utf8'));
-    for (const st of m.stages) st.status = 'done';
+    for (const st of m.steps) st.status = 'done';
     m.complete = true;
     writeFileSync(mf, JSON.stringify(m, null, 2));
     await bound(['resume', 'first-task'], A());
@@ -502,11 +503,12 @@ describe('chat-first tasks', () => {
     const [a, b] = r.json.tasks;
     assert.equal(a.slug, 'first-task');
     assert.equal(a.title, 'First task');
-    assert.equal(a.workflow, 'small');
-    assert.equal(a.branch, 'small/first-task');
-    assert.deepEqual(a.stages[0], { id: 'ticket', name: 'Ticket', status: 'in_progress', artifact: 'ticket.md' });
+    assert.equal(a.type, 'feat');
+    assert.equal(a.branch, 'feat/first-task');
+    assert.deepEqual(a.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
+    assert.deepEqual(a.answers, {});
     assert.deepEqual(a.files.map((f) => f.name), ['manifest.json']);
-    assert.ok(b.stages.every((st) => st.status === 'done'), 'the finished task is listed');
+    assert.ok(b.steps.every((st) => st.status === 'done'), 'the finished task is listed');
     // The same Task shape as GET /api/tasks, which lists only unfinished tasks.
     const open = (await api(ui, 'GET', '/api/tasks')).json.tasks;
     assert.deepEqual(open.find((t) => t.dir === A()), a);
@@ -826,10 +828,8 @@ describe('leftover processes after Stop (Trust plan, E)', {
 const samePath = (a, b) =>
   process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 
-describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 captures)', () => {
-  // Teams Phase 1, D: the 0.9.0 `jira` field is now `ticket: { tracker, status } | null` (this repo's tracker is jira).
-  const jira = (status) => ({ tracker: 'jira', status });
-  let id;
+describe('chat reliability: reminders, trust, commands (2026-11-05 captures)', () => {
+    let id;
   let since;
 
   // Another server in this process may have pointed the (process-wide) log at its own repo; point it back.
@@ -845,7 +845,7 @@ describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 capture
     assert.ok(info, 'the informational event is forwarded');
     assert.equal(info.data.notices.length, 1);
     assert.equal(info.data.notices[0].kind, 'reminder');
-    assert.match(info.data.notices[0].text, /^Shipline reminder: the "Plan" stage isn't done yet/);
+    assert.match(info.data.notices[0].text, /^Shipline reminder: /);
     assert.ok(!ev.events.slice(since).some((e) => e.type === 'banner' && ['fail-open', 'lost-task'].includes(e.data.kind)));
   });
 
@@ -881,46 +881,12 @@ describe('chat reliability: reminders, trust, Jira, commands (2026-11-05 capture
     assert.deepEqual(names(unknown), names(plain), 'an unknown chat adds nothing');
   });
 
-  test('GET /api/chats/<id> reports the Jira ticket status from system/init.mcp_servers (the captured needs-auth), and keeps it after the chat ends', async () => {
+  test('GET /api/chats/<id> reports no ticket or Jira status any more (the tracker notice is gone)', async () => {
     const r = await api(ui, 'GET', `/api/chats/${id}`);
     assert.equal(r.status, 200, r.text);
-    assert.ok(!('jira' in r.json), 'the 0.9.0 field is gone');
-    assert.deepEqual(r.json.ticket, jira('needs-auth'));
+    assert.ok(!('ticket' in r.json) && !('jira' in r.json));
     await stopChat(ui, ev, id);
-    assert.deepEqual((await api(ui, 'GET', `/api/chats/${id}`)).json.ticket, jira('needs-auth'));
-  });
-
-  test('ticket is null before system/init, then Jira is each of connected / failed / missing', async () => {
-    fake.unrelease();
-    fake.script('reliability');
-    const mark = ev.mark();
-    const pending = await startChat(ui, ev, 'Add a CSV export', { waitInit: false });
-    try {
-      const before = await api(ui, 'GET', `/api/chats/${pending}`);
-      assert.equal(before.status, 200, before.text);
-      assert.equal(before.json.ticket, null);
-      fake.release();
-      await ev.waitFor(isEventType(pending, 'result'), 10_000, mark);
-      assert.deepEqual((await api(ui, 'GET', `/api/chats/${pending}`)).json.ticket, jira('needs-auth'));
-    } finally {
-      await stopChat(ui, ev, pending);
-    }
-    const cases = [
-      ['connected', [{ name: 'shipline_ui', status: 'connected' }, { name: 'claude.ai Atlassian', status: 'connected', source: 'claudeai' }]],
-      ['failed', [{ name: 'claude.ai Atlassian', status: 'failed', source: 'claudeai' }]],
-      ['missing', [{ name: 'shipline_ui', status: 'connected' }]],
-    ];
-    for (const [want, servers] of cases) {
-      fake.script('reliability', { FAKE_CLAUDE_MCP_SERVERS: JSON.stringify(servers) });
-      const m = ev.mark();
-      const cid = await startChat(ui, ev);
-      try {
-        await ev.waitFor(isEventType(cid, 'result'), 10_000, m);
-        assert.deepEqual((await api(ui, 'GET', `/api/chats/${cid}`)).json.ticket, jira(want));
-      } finally {
-        await stopChat(ui, ev, cid);
-      }
-    }
+    assert.ok(!('ticket' in (await api(ui, 'GET', `/api/chats/${id}`)).json));
   });
 });
 
@@ -1655,5 +1621,198 @@ describe('interrupt and the queue (C1.5, C1.9)', () => {
       assert.equal((await sendMessage(id, 'direct')).json.error.code, 'busy');
       assert.equal((await put(id, 'x', { id: 7 })).json.error.code, 'queue-sent', 'nothing queued under that id');
     });
+  });
+});
+
+// Parallel chats (3.0.0, part 3): the first chat in a project uses the checkout, every chat started while another is
+// active gets its own git worktree (worktrees.mjs) with its own repo context, lock and session entries.
+describe('parallel chats in worktrees', () => {
+  let wdir;
+  let wui;
+  let wev;
+  const stdinFile = () => path.join(fake.scratch, 'worktree-stdin.jsonl');
+  const stdinTexts = () =>
+    existsSync(stdinFile())
+      ? readFileSync(stdinFile(), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l).message.content.map((b) => b.text || '').join(''))
+      : [];
+
+  before(async () => {
+    wdir = makeRepo({ commitInit: true });
+    wui = await startUi(wdir);
+    wev = await openEvents(wui);
+  });
+
+  after(async () => {
+    if (wev) wev.close();
+    if (wui) await wui.close();
+    removeDir(`${wdir}.worktrees`);
+    removeDir(wdir);
+  });
+
+  const wSessionOf = (id) => readSessions(wdir).find((c) => c.id === id);
+  // The server-wide routes share their paths with the per-repo ones (api() would prefix them with the repo).
+  const global = async (p) => {
+    process.env.SHIPLINE_HOME = wui.home;
+    const r = await fetch(`${wui.base}${p}`, { headers: { cookie: wui.cookie } });
+    return { status: r.status, json: await r.json() };
+  };
+  const post = (message) => api(wui, 'POST', '/api/chats', { body: { message } });
+
+  test('the first chat runs in the checkout; the second, while it runs, gets a worktree and its own repoId', async () => {
+    rmSync(stdinFile(), { force: true });
+    fake.script('hang', { FAKE_CLAUDE_STDIN_OUT: stdinFile() });
+    const first = await post('First chat');
+    assert.equal(first.status, 200, first.text);
+    assert.deepEqual(Object.keys(first.json).sort(), ['id', 'repoId']);
+    assert.equal(first.json.repoId, wui.repoId, 'the first chat does not get a worktree');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+
+    const info = await api(wui, 'GET', '/api/chats/new-info');
+    assert.equal(info.status, 200, info.text);
+    assert.equal(info.json.activeChats, 1);
+    assert.equal(info.json.worktreeWillBeCreated, true);
+    assert.equal(info.json.base, 'main');
+
+    const second = await post('Second chat: add a CSV export');
+    assert.equal(second.status, 200, second.text);
+    assert.notEqual(second.json.repoId, wui.repoId);
+    await wev.waitFor((e) => isEventType(second.json.id, 'system', 'init')(e) && e.data.repoId === second.json.repoId, 10_000);
+
+    const wt = (await api(wui, 'GET', '/api/projects')).json.find((p) => p.id === second.json.repoId);
+    assert.equal(wt.worktreeOf, wui.repoId);
+    assert.equal(wt.root, path.join(`${wdir}.worktrees`, path.basename(wt.root)));
+    assert.match(path.basename(wt.root), /^chat-[0-9a-f]{6}$/);
+    assert.match(wt.branch, /^chat\/[0-9a-f]{6}$/);
+    assert.equal(wt.state, 'ok');
+
+    // The chat's claude runs in the worktree, with its own lock; the first chat's lock is untouched.
+    const runs = fake.runs();
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].cwd, wdir);
+    assert.equal(runs[1].cwd, wt.root);
+    assert.equal(readLockFile(wdir).session_id, first.json.id);
+    assert.ok(readdirSync(uiDir(wdir)).some((f) => /^lock-[0-9a-f]{12}\.json$/.test(f)), 'a lock of its own');
+
+    // The note is in front of the first message; the user's text follows unchanged, and is the chat's title.
+    const texts = stdinTexts();
+    assert.equal(texts[0], 'First chat');
+    assert.match(texts[1], /^\(Shipline: this chat runs in a fresh git worktree at .+ on branch chat\/[0-9a-f]{6}; .*install dependencies before running commands\.\)\n\nSecond chat: add a CSV export$/);
+    assert.ok(texts[1].includes(wt.root));
+    const entry = wSessionOf(second.json.id);
+    assert.equal(entry.title, 'Second chat: add a CSV export');
+    assert.equal(entry.worktree_id, second.json.repoId);
+    assert.equal(wSessionOf(first.json.id).worktree_id, undefined);
+
+    // Each chat belongs to one project; both count toward the main project (mainRepoId).
+    const chats = (await global('/api/chats')).json;
+    const c1 = chats.find((c) => c.id === first.json.id);
+    const c2 = chats.find((c) => c.id === second.json.id);
+    assert.equal(chats.filter((c) => c.id === second.json.id).length, 1, 'listed once, not under the main project too');
+    assert.equal(c1.repoId, wui.repoId);
+    assert.equal(c1.mainRepoId, wui.repoId);
+    assert.equal(c1.worktree, undefined);
+    assert.equal(c2.repoId, second.json.repoId);
+    assert.equal(c2.mainRepoId, wui.repoId);
+    assert.equal(c2.worktree.path, wt.root);
+    assert.equal((await global(`/api/chats/${second.json.id}/repo`)).json.repoId, second.json.repoId);
+    // Each project's own chat list holds its own chats (the session index is shared by the worktrees).
+    const mainList = (await api(wui, 'GET', '/api/chats')).json.chats.map((c) => c.id);
+    assert.deepEqual(mainList, [first.json.id]);
+    const wtList = (await api(wui, 'GET', `/api/repos/${second.json.repoId}/chats`)).json.chats.map((c) => c.id);
+    assert.deepEqual(wtList, [second.json.id]);
+
+    // The list for Health, and removal refused while the chat is active.
+    const list = (await api(wui, 'GET', '/api/worktrees')).json;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].chatId, second.json.id);
+    assert.equal(list[0].chatStatus, 'active');
+    const refused = await api(wui, 'DELETE', `/api/worktrees/${second.json.repoId}`, { body: {} });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json.error.code, 'chat-active');
+    assert.ok(existsSync(wt.root));
+
+    // The overview and health lists don't show the worktree as a project of its own.
+    const overview = (await api(wui, 'GET', '/api/overview')).json;
+    assert.ok(!overview.projects.some((p) => p.id === second.json.repoId));
+    assert.ok(!(await global('/api/health')).json.projects.some((p) => p.id === second.json.repoId));
+
+    // Stop the worktree chat and remove its worktree in the same call.
+    const stop = await api(wui, 'POST', `/api/repos/${second.json.repoId}/chats/${second.json.id}/stop`, { body: { removeWorktree: true } });
+    assert.equal(stop.status, 200, stop.text);
+    assert.deepEqual(stop.json, { ok: true, worktree: { removed: true } });
+    assert.ok(!existsSync(wt.root));
+    assert.ok(!git(wdir, 'branch', '--format=%(refname:short)').split('\n').includes(wt.branch));
+    assert.ok(!(await api(wui, 'GET', '/api/projects')).json.some((p) => p.id === second.json.repoId));
+    // The chat is still listed, under the main project, as one whose worktree is gone.
+    const after = (await global('/api/chats')).json.find((c) => c.id === second.json.id);
+    assert.equal(after.repoId, wui.repoId);
+    assert.equal(after.worktreeRemoved, true);
+    const cont = await api(wui, 'POST', `/api/chats/${second.json.id}/continue`);
+    assert.equal(cont.status, 409);
+    assert.equal(cont.json.error.code, 'worktree-removed');
+    // The first chat was never touched.
+    assert.equal(readLockFile(wdir).session_id, first.json.id);
+    await stopChat(wui, wev, first.json.id);
+  });
+
+  test('ending a worktree chat with uncommitted changes keeps the worktree unless forced', async () => {
+    fake.script('hang');
+    const first = await post('One');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+    const second = await post('Two');
+    assert.equal(second.status, 200, second.text);
+    const wt = (await api(wui, 'GET', '/api/projects')).json.find((p) => p.id === second.json.repoId);
+    writeFileSync(path.join(wt.root, 'wip.txt'), 'work in progress\n');
+    const stopPath = `/api/repos/${second.json.repoId}/chats/${second.json.id}/stop`;
+    const kept = await api(wui, 'POST', stopPath, { body: { removeWorktree: true } });
+    assert.equal(kept.status, 200, kept.text);
+    assert.deepEqual(kept.json.worktree, { removed: false, reason: '1 uncommitted file' });
+    assert.ok(existsSync(wt.root));
+    const del = await api(wui, 'DELETE', `/api/worktrees/${second.json.repoId}`, { body: { force: true } });
+    assert.equal(del.status, 200, del.text);
+    assert.deepEqual(del.json, { removed: true });
+    assert.ok(!existsSync(wt.root));
+    assert.equal((await api(wui, 'GET', '/api/worktrees')).json.length, 0);
+    await stopChat(wui, wev, first.json.id);
+  });
+
+  test('a chat in the main checkout can stop without removeWorktree: the response has no worktree key', async () => {
+    fake.script('hang');
+    const first = await post('Plain');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+    const stop = await api(wui, 'POST', `/api/chats/${first.json.id}/stop`);
+    assert.deepEqual(stop.json, { ok: true });
+    const asked = await api(wui, 'POST', `/api/chats/${first.json.id}/stop`, { body: { removeWorktree: true } });
+    assert.deepEqual(asked.json.worktree.removed, false, 'a chat in the main checkout has no worktree to remove');
+  });
+
+  test('without Shipline committed on main the second chat is refused with 409 worktree-no-shipline', async () => {
+    const bare = makeRepo({ commitInit: false });
+    const u = await startUi(bare);
+    const e = await openEvents(u);
+    try {
+      fake.script('hang');
+      const first = await api(u, 'POST', '/api/chats', { body: { message: 'a' } });
+      assert.equal(first.status, 200, first.text);
+      await e.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+      const second = await api(u, 'POST', '/api/chats', { body: { message: 'b' } });
+      assert.equal(second.status, 409, second.text);
+      assert.equal(second.json.error.code, 'worktree-no-shipline');
+      assert.match(second.json.error.message, /Commit Shipline to main first/);
+      assert.equal(second.json.error.details.chatId, first.json.id);
+      assert.equal(fake.runs().length, 1, 'no chat was started');
+      assert.ok(!existsSync(`${bare}.worktrees`));
+      const info = await api(u, 'GET', '/api/chats/new-info');
+      assert.equal(info.json.worktreeWillBeCreated, false);
+      assert.equal(info.json.blocked, 'no-shipline');
+      await stopChat(u, e, first.json.id);
+    } finally {
+      e.close();
+      await u.close();
+      removeDir(bare);
+    }
   });
 });

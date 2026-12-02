@@ -202,7 +202,7 @@ export function AppSidebar({
                     isActive={active === 'chat' && c.id === selectedChatId}
                     onClick={() => go({ chat: c.id })}
                   >
-                    <ChatRow chat={c} project={byId.get(c.repoId)} onSidebar />
+                    <ChatRow chat={c} project={byId.get(c.mainRepoId ?? c.repoId)} onSidebar />
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}

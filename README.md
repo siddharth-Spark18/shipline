@@ -1,8 +1,9 @@
 # Shipline
 
-Shipline installs one shared, guardrailed workflow into a git repo so that everyone using Claude Code there
-works the same way: pick a workflow, move through stages, save an artifact for each stage, and let hooks
-stop the steps that shouldn't happen yet (editing source before the plan is done, committing before verify).
+Shipline installs one standard, guided path into a git repo so that everyone using Claude Code there works the same
+way: understand, explore, plan, build, test, verify, self-review, commit and PR, and PR follow-up. Every step scales to
+the size of the task, Claude skips a step only when it says why, and the only hard enforcement is the guardrails
+(pushing to `main`, printing credentials and the like).
 
 [MIT license](LICENSE) · [Changelog](packages/cli/CHANGELOG.md)
 
@@ -14,13 +15,12 @@ You need Node 22+, git and [Claude Code](https://docs.claude.com/en/docs/claude-
 **1. Install it in a repo.** From the repo's root:
 
 ```bash
-npx @forgeyard/shipline init            # opens the setup wizard in your browser
-npx @forgeyard/shipline init --terminal # or answer the same questions in the terminal
-npx @forgeyard/shipline init --yes      # or install the defaults without questions
+npx @forgeyard/shipline init
 ```
 
-It shows what it will write, then ends with a checklist of next steps. Commit what it added so teammates get the
-same flow. Want to try it first? [`examples/todo-node`](examples/todo-node) is a tiny project made for this.
+`init` asks nothing. It detects your test, lint and build commands, installs the defaults, prints what it wrote and
+what to do next (`--dry-run` previews it first). Commit what it added so teammates get the same flow. Want to try it
+first? [`examples/todo-node`](examples/todo-node) is a tiny project made for this.
 
 **2. Open Claude Code in the repo and ask for a change:**
 
@@ -29,33 +29,36 @@ claude
 > Add a way to delete a todo
 ```
 
-Claude picks a workflow (Feature, Bugfix, Hotfix or Small change), says which, and works through its stages:
+Claude starts a task, picks its type (`feat`, `fix`, `chore`, `docs` or `refactor`) and works through the steps,
+recording where it is:
 
 ```
-[-] ticket (No tracker)
-[x] feasibility
-[x] questions
+[x] understand
+[x] explore
 [>] plan
-[ ] implement
+[ ] build
+[ ] test
 [ ] verify
+[ ] review
 [ ] pr
+[ ] followup
 ```
 
-It stops to ask you at the gates ("Advance?" / "Not yet"), can't edit source until the plan is done, runs your
-test, lint and build commands at Verify, and ends the PR description with a summary of the stages and checks.
+It reads the ticket if you name one, asks its open questions in chat, asks you to approve the plan, runs your test,
+lint and build commands, gives you a step-by-step test plan, and always asks "Ready to commit and raise the PR?"
+before it commits. A small change still goes through the path, with a one-line plan instead of an approval.
 
-**3. Tailor it.** Run `/shipline-setup` in Claude Code to fit the default rules to your repo. To add or change a
-workflow, describe your process to `/shipline-workflow-designer` (or use **Describe a workflow** in Setup).
+**3. Tailor it.** Run `/shipline-setup` in Claude Code to fit the per-step rules (`.claude/skills/shipline-workflow/rules.md`)
+and the commands to your repo, or edit that file by hand.
 
 ## What it stops
 
-Hooks run on every Claude Code session in the repo, with or without a task:
+Hooks run on every Claude Code session in the repo, with or without a task, and enforce only the guardrails:
+force-pushing or pushing to `main`, `curl ... | sh`, printing or reading `.env` and other credentials, deploys and
+migrations, package installs, and edits to Claude's own config (some are refused, some ask you first). No hook ever
+blocks a step order: the nine steps are a guide, and the progress shows in the UI.
 
-- **Stage blocks:** editing source before Plan is done, `git commit` / `gh pr create` before Verify is done.
-- **Guardrails:** force-pushing or pushing to `main`, `curl ... | sh`, printing or reading `.env` and other
-  credentials, deploys and migrations, and edits to Claude's own config (some are refused, some ask you first).
-
-Each is configurable (`deny`, `ask` or `off`). Hooks stop mistakes, not a determined user: see
+Each rail is configurable (`deny`, `ask` or `off`). Hooks stop mistakes, not a determined user: see
 [Guardrails](docs/guardrails.md) for the details and limits.
 
 ## The browser UI
@@ -64,19 +67,23 @@ Each is configurable (`deny`, `ask` or `off`). Hooks stop mistakes, not a determ
 npx @forgeyard/shipline ui
 ```
 
-A local page (only on `127.0.0.1`) to chat with Claude in the repo, answer its gates and permission prompts, watch
-each task's stages and changed files, and edit the setup (workflows, rules, guardrails, agents and skills). In a repo
-without Shipline it opens the setup wizard instead. It runs your own `claude` and never sees your credentials.
+A local page (only on `127.0.0.1`) to chat with Claude in the repo (a calm, document-like chat with tool activity folded
+into quiet lines, and your open Jira tickets to pick from when Jira is connected), answer its questions and permission
+prompts, watch each task's steps, answers, documents and changed files in a floating task card that grows into a wide
+review panel (plans and diffs open there by themselves when they wait for you), run several chats in one repo at once
+(each extra chat gets its own git worktree), and edit the setup (commands, guardrails, agents and skills). The UI is
+built to WCAG 2.1 AA ([accessibility](docs/accessibility.md)). In a
+repo without Shipline it opens an install screen with one Install button instead. It runs your own `claude` and never sees your credentials.
 
 There is one UI server for every repo on the machine: run `ui` in a second repo and it opens there instead of starting
 another. The sidebar lists every chat across your repos, shows when one is waiting for you, **All projects**
 gives a combined view and **Health** shows what needs attention. See [Daily use](docs/usage.md#the-browser-ui).
 
-![Setup: workflows](docs/images/setup.png)
+![Setup](docs/images/setup.png)
 
 ## Use it from your phone
 
-Away from your desk while a chat waits at a gate? Open the same UI on your phone and answer it there. It goes over
+Away from your desk while a chat waits for your answer? Open the same UI on your phone and answer it there. It goes over
 your own [Tailscale](https://tailscale.com) network: nothing is public and there is no relay.
 
 1. Install Tailscale on the computer and the phone, signed in to the same account. In the Tailscale admin console,
@@ -101,9 +108,9 @@ reached" are in [Phone access](docs/phone-access.md).
 
 | Command | What it does |
 | --- | --- |
-| `init` | Sets Shipline up in a repo. `--terminal`, `--yes`, `--dry-run`, `--dir <path>` |
+| `init` | Sets Shipline up in a repo, asking nothing. `--dry-run`, `--yes` (accepted, does nothing), `--dir <path>` |
 | `ui` | Opens the local web UI, one server for every repo (a second run hands over to it). `--remote` (phone access), `--port <n>`, `--no-open`, `--dir <path>` |
-| `upgrade` | Updates the installed files to this version. `--yes`, `--dry-run`, `--force`; `--all` for every registered repo |
+| `upgrade` | Updates the installed files to this version (from 2.x it also migrates to the standard path). `--yes`, `--dry-run`, `--force`; `--all` for every registered repo |
 | `uninstall` | Removes what `init` installed. `--yes`, `--dry-run`, `--purge` |
 | `prune` | Removes the task data of repos that no longer exist. `--dry-run`, `--yes` |
 | `relink` | Gives a moved repo the task data of its old path. `--from <old path>`, `--dry-run`, `--dir <path>` |
@@ -112,10 +119,10 @@ Run `npx @forgeyard/shipline <command> --help` for details, and `npx @forgeyard/
 
 ## FAQ
 
-**What does it add to my repo?** With the defaults (`init --yes`, four workflows): 43 files, about 280 KB.
-- `.shipline/` holds `config.yml`, the workflows, one rules file per stage and the hook scripts. The scripts are
-  plain Node with no dependencies.
-- `.claude/` holds the agents, the skills and the hook entries in `settings.json`.
+**What does it add to my repo?** With the defaults (`init`): 18 files, about 200 KB.
+- `.shipline/` holds `config.yml` and the hook scripts. The scripts are plain Node with no dependencies.
+- `.claude/` holds the agents, the two skills (the standard path with its `rules.md`, and `/shipline-setup`) and the hook
+  entries in `settings.json`.
 - `CLAUDE.md` gets one marked block.
 
 They're committed so everyone who clones the repo gets the same rules and hooks, with no install step and no
@@ -127,27 +134,24 @@ network call when a hook runs. Your tasks and their documents live in `~/.shipli
 | What | When | Tokens |
 | --- | --- | --- |
 | The `CLAUDE.md` block, plus the skill and agent descriptions | Every request | ~750 |
-| The workflow reminder from the prompt hook | Each message you send | ~100–150 |
-| The workflow skill | Once per task | ~2,800 |
-| One stage's rules | Once per stage | ~150–300 |
+| The standard-path reminder from the prompt hook | Each message you send | ~50 |
+| The standard-path skill | Once per task | ~2,000 |
+| One step's rules (a section of `rules.md`) | Once per step | ~150–300 |
 
-Guardrails and stage checks run as hooks, outside the model, so they cost no tokens.
+Guardrails run as hooks, outside the model, so they cost no tokens.
 
 **Does it slow Claude down?** Barely. The tool-call hook is a short Node process: about 55 ms per call on a recent
 Mac, small next to a model response.
 
-**Can Claude get around it?** Once a task has started, not by itself:
-- The hooks refuse the blocked tool calls.
-- Stages only move forward through `stage.mjs`, which checks each stage's document, your commands and your answers.
-- Claude can't edit task progress or approve its own gates.
+**Can Claude get around it?** Not the guardrails, by itself:
+- The hooks refuse or ask about the guarded tool calls, with or without a task.
+- Claude can't edit a task's progress or recorded answers; they change only through `stage.mjs` and your own answers.
 
 Two things it doesn't do:
-- **It doesn't force a task to start.** Starting a workflow is a step Claude is asked to take, not one it's made to.
-  If you tell Claude to skip the workflow, no task starts and only the guardrails apply. The pull-request check is
-  the backstop: a PR without the Shipline summary fails (unless it has the skip label).
+- **It doesn't force a task to start, or enforce a step order.** Following the standard path is something Claude is asked
+  to do, not something it's made to. If you tell Claude to skip it, no task starts and only the guardrails apply.
 - **It isn't a sandbox.** Hooks stop mistakes, not a determined user, and anything done outside Claude Code isn't
-  checked. For hard limits, add Claude Code's sandbox and managed settings, and use the pull-request check with
-  branch protection.
+  checked. For hard limits, add Claude Code's sandbox and managed settings.
 
 See [Guardrails](docs/guardrails.md).
 
@@ -160,9 +164,9 @@ also run on Node 18.
 ## Documentation
 
 - [Install, upgrade and uninstall](docs/install.md): requirements, every `init` option, what gets written
-- [Daily use](docs/usage.md): workflows and stages, enforcement, `stage.mjs`, the browser UI
-- [Configuration reference](docs/configuration.md): `config.yml`, workflow files, checks, confirmations
-- [Guardrails and the pull-request check](docs/guardrails.md): every rail, protected paths, the CI check
+- [Daily use](docs/usage.md): the standard path, `stage.mjs`, the browser UI
+- [Configuration reference](docs/configuration.md): `config.yml` and `rules.md`
+- [Guardrails](docs/guardrails.md): every rail and protected paths
 - [Use it from your phone](docs/phone-access.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [Contributing](CONTRIBUTING.md)

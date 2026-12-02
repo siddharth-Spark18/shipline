@@ -297,15 +297,14 @@ describe('a broken config.yml', () => {
     assert.match(ls.json.systemMessage, /line 2/, 'the parse error is named');
   });
 
-  test('with a task: the stage rules still apply, and the warning comes first in the message', () => {
+  test('with a task: the guardrails still apply, and the warning comes first in the message', () => {
     writeConfig(configText);
     const s = 'hard-task';
-    const r0 = stage(dir, ['start', '--workflow', 'feature', '--title', 'Broken cfg'], s);
+    const r0 = stage(dir, ['start', '--title', 'Broken cfg'], s);
     assert.equal(r0.code, 0, r0.stderr);
     writeConfig(BROKEN);
     const edit = call('Edit', { file_path: path.join(dir, 'src', 'a.js'), old_string: '1', new_string: '2' }, s);
-    assert.equal(decision(edit), 'deny', 'the plan stage (block) is not done');
-    assert.match(reason(edit), /needs the "Plan" stage to be done first/);
+    assert.equal(decision(edit), null, 'a step order never blocks an edit');
     assert.match(edit.json.systemMessage, WARNING);
     const cat = bash('cat .env', s);
     assert.equal(decision(cat), 'deny');
@@ -322,14 +321,20 @@ describe('a broken config.yml', () => {
   });
 });
 
-// 1.0 plan, item 22: for a Small change Claude announces it and starts; other workflows still ask once.
+// The prompt hook's one reminder of the standard path.
 describe('prompt-submit', () => {
-  test('with no active workflow, the context says Small change starts without waiting; the others ask once', () => {
+  test('says to follow the standard path for a task, and that questions and chatter are not tasks', () => {
     const r = hook(dir, 'prompt-submit.mjs', { session_id: 'hard-prompt', cwd: dir, hook_event_name: 'UserPromptSubmit', prompt: 'Fix the typo in the README' });
     assert.equal(r.code, 0, r.stderr);
-    const ctx = r.json.hookSpecificOutput.additionalContext;
-    assert.match(ctx, /For a Small change \(a typo, a rename, a config or copy tweak, a one-file fix with an obvious cause\) announce it and start right away, without waiting for an OK\./);
-    assert.match(ctx, /For any other workflow, ask the developer once to confirm or switch\./);
-    assert.ok(!/ask the developer to confirm or switch, then use/.test(ctx), 'the old "always ask" wording is gone');
+    assert.equal(r.json.hookSpecificOutput.additionalContext, 'If this is a task, follow the Shipline standard path (the shipline-workflow skill). Quick questions and chatter are not tasks.');
+  });
+
+  test('names the active task and its current step', () => {
+    const s = 'hard-prompt-task';
+    assert.equal(stage(dir, ['start', '--title', 'Prompted'], s).code, 0);
+    const r = hook(dir, 'prompt-submit.mjs', { session_id: s, cwd: dir, hook_event_name: 'UserPromptSubmit', prompt: 'carry on' });
+    assert.match(r.json.hookSpecificOutput.additionalContext, /^Shipline: active task prompted \(feat\), current step "understand"\. If this is a task, follow/);
+    const slash = hook(dir, 'prompt-submit.mjs', { session_id: s, cwd: dir, hook_event_name: 'UserPromptSubmit', prompt: '/status' });
+    assert.equal(slash.stdout, '');
   });
 });

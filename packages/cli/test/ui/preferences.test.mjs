@@ -25,16 +25,16 @@ describe('/api/preferences', () => {
     rmSync(file, { force: true });
     const r = await api(ui, 'GET', '/api/preferences');
     assert.equal(r.status, 200);
-    assert.deepEqual(r.json, { palette: 'mocha' });
+    assert.deepEqual(r.json, { palette: 'mocha', editor: 'vscode' });
     assert.throws(() => readFileSync(file, 'utf8'), { code: 'ENOENT' });
   });
 
   test('a corrupt file or an unknown palette reads as mocha, and reading leaves the file alone', async () => {
     writeFileSync(file, '{ not json');
-    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'mocha' });
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'mocha', editor: 'vscode' });
     assert.equal(readFileSync(file, 'utf8'), '{ not json');
     writeFileSync(file, JSON.stringify({ version: 1, palette: 'neon' }));
-    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'mocha' });
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'mocha', editor: 'vscode' });
   });
 
   test('POST saves the palette, answers it, broadcasts it and GET returns it', async () => {
@@ -44,13 +44,13 @@ describe('/api/preferences', () => {
       const since = events.mark();
       const r = await api(ui, 'POST', '/api/preferences', { body: { palette: 'sage' } });
       assert.equal(r.status, 200);
-      assert.deepEqual(r.json, { palette: 'sage' });
+      assert.deepEqual(r.json, { palette: 'sage', editor: 'vscode' });
       const ev = await events.waitFor((e) => e.type === 'preferences', 3000, since);
-      assert.deepEqual(ev.data, { palette: 'sage' });
+      assert.deepEqual(ev.data, { palette: 'sage', editor: 'vscode' });
     } finally {
       events.close();
     }
-    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'sage' });
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'sage', editor: 'vscode' });
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).palette, 'sage');
   });
 
@@ -62,7 +62,7 @@ describe('/api/preferences', () => {
       assert.equal(r.json.error.code, 'bad-request');
       assert.match(r.json.error.message, /classic, graphite, ink, sage, mocha/);
     }
-    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'ink' });
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'ink', editor: 'vscode' });
   });
 
   test('other keys in the file are kept on write', async () => {
@@ -73,5 +73,44 @@ describe('/api/preferences', () => {
     assert.equal(saved.palette, 'ink');
     assert.equal(saved.density, 'compact');
     assert.equal(saved.version, 1);
+  });
+});
+
+describe('the editor preference', () => {
+  test('defaults to vscode; an unknown stored value reads as the default', async () => {
+    rmSync(file, { force: true });
+    assert.equal((await api(ui, 'GET', '/api/preferences')).json.editor, 'vscode');
+    writeFileSync(file, JSON.stringify({ version: 1, palette: 'ink', editor: 'emacs' }));
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'ink', editor: 'vscode' });
+  });
+
+  test('POST { editor } saves it alone, keeps the palette, answers both and broadcasts them', async () => {
+    writeFileSync(file, JSON.stringify({ version: 1, palette: 'sage' }));
+    const events = await openEvents(ui);
+    try {
+      const since = events.mark();
+      for (const editor of ['cursor', 'windsurf', 'vscode-insiders', 'vscode']) {
+        const r = await api(ui, 'POST', '/api/preferences', { body: { editor } });
+        assert.equal(r.status, 200);
+        assert.deepEqual(r.json, { palette: 'sage', editor });
+        assert.equal(JSON.parse(readFileSync(file, 'utf8')).editor, editor);
+      }
+      const ev = await events.waitFor((e) => e.type === 'preferences' && e.data.editor === 'vscode-insiders', 3000, since);
+      assert.deepEqual(ev.data, { palette: 'sage', editor: 'vscode-insiders' });
+    } finally {
+      events.close();
+    }
+  });
+
+  test('palette and editor can be sent together; an unknown editor is a 400 that changes nothing', async () => {
+    writeFileSync(file, JSON.stringify({ version: 1, palette: 'sage', editor: 'cursor' }));
+    const ok = await api(ui, 'POST', '/api/preferences', { body: { palette: 'ink', editor: 'windsurf' } });
+    assert.deepEqual(ok.json, { palette: 'ink', editor: 'windsurf' });
+    for (const body of [{ editor: 'emacs' }, { editor: 3 }, { palette: 'classic', editor: 'emacs' }]) {
+      const r = await api(ui, 'POST', '/api/preferences', { body });
+      assert.equal(r.status, 400);
+      assert.match(r.json.error.message, /editor must be one of vscode, cursor, windsurf, vscode-insiders/);
+    }
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'ink', editor: 'windsurf' });
   });
 });

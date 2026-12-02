@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ShieldQuestionIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { ChoiceRows, type ChoiceOption } from '@/components/choice-rows';
 import { Input } from '@/components/ui/input';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
@@ -185,15 +186,13 @@ export function PermissionSummary({ prompt }: { prompt: PromptEvent }) {
   );
 }
 
-const OPTION = 'h-auto min-h-8 w-full justify-start gap-2 py-1.5 text-left';
-const OPTION_BIG = 'h-auto min-h-12 w-full justify-start gap-2 py-2 text-left text-base';
-
 /**
- * The answers to one permission prompt, in the same order on the card and in the dock: Allow once (1), Allow for this
- * chat (2), Always allow in this repo (3), Deny (4, with an optional message for Claude). Options 2 and 3 show the exact
- * rule they would remember, and are left out when there is none (or, for 2, when this Claude Code cannot do it).
- * Keys, while this block has focus: 1-4, Enter = allow once, Esc = the deny message field; in the field Enter denies
- * and Esc goes back.
+ * The answers to one permission prompt, in the same order on the card and in the dock, as compact choice rows (a radio
+ * group): Allow once (1), Allow for this chat (2), Always allow in this repo (3), Deny (4, with an optional message for
+ * Claude). Options 2 and 3 show the exact rule they would remember in mono, and are left out when there is none (or, for 2,
+ * when this Claude Code cannot do it). Keys, while the rows have focus: arrows move, Enter or the row's number chooses.
+ * Esc opens the deny message only while the Deny row itself is focused, so a stray Esc never denies; in the message field
+ * Enter denies and Esc goes back to the rows.
  */
 export function PermissionActions({
   prompt,
@@ -212,94 +211,87 @@ export function PermissionActions({
   const rule = prompt.rule ?? null;
   const chatOk = prompt.allowForChat === true && rule !== null;
   const repoOk = rule !== null;
-  const className = mobile ? OPTION_BIG : OPTION;
   const size = mobile ? 'lg' : 'default';
 
   useEffect(() => {
     if (denying) field.current?.focus();
   }, [denying]);
 
-  const allowOnce = () => void answer({ decision: 'allow' });
-  const allowChat = () => void answer({ decision: 'allow_chat' });
-  const allowRepo = () => void answer({ decision: 'allow_repo' });
   const deny = () =>
     void answer({ decision: 'deny', ...(reason.trim() ? { message: reason } : {}) });
 
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.target instanceof HTMLInputElement) {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        if (!pending) deny();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        setDenying(false);
-        box.current?.focus({ preventScroll: true });
-      }
-      return;
-    }
-    if (pending) return;
-    if (e.key === '1') allowOnce();
-    else if (e.key === '2' && chatOk) allowChat();
-    else if (e.key === '3' && repoOk) allowRepo();
-    else if (e.key === '4' || e.key === 'Escape') setDenying(true);
-    // Enter on a focused button presses that button; on the block itself it is the first option.
-    else if (e.key === 'Enter' && e.target === box.current) allowOnce();
-    else return;
-    e.preventDefault();
-  };
+  const options: ChoiceOption[] = [
+    { value: 'allow', label: 'Allow once', description: 'Just this call', hint: 1 },
+    ...(chatOk && rule
+      ? [
+          {
+            value: 'allow_chat',
+            label: 'Allow for this chat',
+            description: 'Until this chat ends',
+            rule,
+            hint: 2,
+          },
+        ]
+      : []),
+    ...(repoOk && rule
+      ? [
+          {
+            value: 'allow_repo',
+            label: 'Always allow in this repo',
+            description: 'Saved in .claude/settings.local.json',
+            rule,
+            hint: 3,
+          },
+        ]
+      : []),
+    {
+      value: 'deny',
+      label: 'Deny',
+      description: 'Tell Claude no, with an optional reason',
+      hint: 4,
+    },
+  ];
 
-  const number = (n: number) => (
-    <span className="font-mono text-xs text-muted-foreground" aria-hidden>
-      {n}
-    </span>
-  );
-  const ruleText = (r: string) => (
-    <code className="ml-auto min-w-0 truncate font-mono text-xs text-muted-foreground" title={r}>
-      {r}
-    </code>
-  );
+  const choose = (v: string) => {
+    if (pending) return;
+    if (v === 'allow' || v === 'allow_chat' || v === 'allow_repo') void answer({ decision: v });
+    else setDenying(true);
+  };
 
   return (
     <div
       ref={box}
       tabIndex={-1}
       data-permission-actions=""
-      onKeyDown={onKeyDown}
-      className="flex flex-col gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      className="flex flex-col gap-2 rounded-md outline-none"
     >
-      <Button size={size} className={className} disabled={pending} onClick={allowOnce}>
-        {number(1)}
-        Allow once
-      </Button>
-      {chatOk && rule && (
-        <Button
-          size={size}
-          variant="outline"
-          className={className}
-          disabled={pending}
-          onClick={allowChat}
+      <ChoiceRows
+        label="Your answer"
+        options={options}
+        onChoose={choose}
+        // Esc is the Deny row's own: anywhere else it is left alone (the page may collapse the panel).
+        onEscape={(v) => {
+          if (v !== 'deny') return false;
+          choose('deny');
+        }}
+        big={mobile}
+      />
+      {denying && (
+        <div
+          className="flex items-center gap-2"
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (!pending) deny();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              setDenying(false);
+              box.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus();
+            }
+          }}
         >
-          {number(2)}
-          Allow for this chat
-          {ruleText(rule)}
-        </Button>
-      )}
-      {repoOk && rule && (
-        <Button
-          size={size}
-          variant="outline"
-          className={className}
-          disabled={pending}
-          onClick={allowRepo}
-        >
-          {number(3)}
-          Always allow in this repo
-          {ruleText(rule)}
-        </Button>
-      )}
-      {denying ? (
-        <div className="flex items-center gap-2">
           <Input
             ref={field}
             value={reason}
@@ -319,17 +311,6 @@ export function PermissionActions({
             Deny
           </Button>
         </div>
-      ) : (
-        <Button
-          size={size}
-          variant="outline"
-          className={className}
-          disabled={pending}
-          onClick={() => setDenying(true)}
-        >
-          {number(4)}
-          Deny
-        </Button>
       )}
     </div>
   );

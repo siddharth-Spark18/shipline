@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, FIXTURES, git, homeFor, makeRepo, removeDir, run, runInitAll, storeOf, tmpDir } from './helpers.mjs';
+import { BIN, FIXTURES, git, homeFor, makeRepo, removeDir, run, runInit, storeOf, tmpDir } from './helpers.mjs';
 import { HOOK_NODE } from './helpers.mjs';
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -49,9 +49,9 @@ function bareRepo(prepare) {
   return dir;
 }
 
-// The full install (every workflow and agent), so uninstall has everything to remove.
+// The default install, so uninstall has everything to remove.
 function initAndCommit(dir) {
-  const r = runInitAll(dir);
+  const r = runInit(dir);
   assert.equal(r.code, 0, r.stderr);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'shipline init');
@@ -74,9 +74,10 @@ describe('a fresh init', () => {
 
     const r = uninstall(dir, '--yes');
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /Will remove\n {2}- \.shipline\/ \(config, workflows, rules and hooks\)/);
+    assert.match(r.stdout, /Will remove\n {2}- \.shipline\/ \(config and hooks, and any 2\.x workflows and rules\)/);
     assert.match(r.stdout, /^ {2}- \.claude\/agents\/planner\.md$/m);
     assert.match(r.stdout, /^ {2}- \.claude\/skills\/shipline-workflow\/ \(left empty\)$/m);
+    assert.match(r.stdout, /^ {2}- \.claude\/skills\/shipline-workflow\/rules\.md$/m);
     assert.match(r.stdout, /~ CLAUDE\.md: remove the Shipline block \(the file is then empty and is deleted\)/);
     assert.match(r.stdout, /~ \.claude\/settings\.json: remove \d+ Shipline hook entries and rules \(the file is then empty and is deleted\)/);
     assert.match(r.stdout, /Removed\. Commit the deletion so teammates no longer get Shipline\./);
@@ -110,7 +111,7 @@ describe('the team\'s own files', () => {
       writeFile(d, '.claude/skills/deploy/SKILL.md', '# Deploy\n');
     });
     initAndCommit(dir);
-    assert.deepEqual(readJson(path.join(dir, '.shipline/bin/VERSION')).excluded, ['.claude/agents/planner.md']);
+    assert.deepEqual(readJson(path.join(dir, '.shipline/bin/VERSION')).excluded, ['.claude/agents/planner.md', '.claude/agents/wireframe-proposer.md']);
     const r = uninstall(dir, '--yes');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /Kept \(your own, recorded in VERSION\.excluded\)\n {2}= \.claude\/agents\/planner\.md/);
@@ -300,21 +301,20 @@ describe('an install without a usable VERSION record', () => {
   });
 });
 
-// 1.0 plan, item 7: the preview's "Kept" list names only excluded paths that exist. `init --yes` records the
-// standalone reviewer (and, with no UI, wireframe-proposer) as excluded without ever writing them.
+// The preview's "Kept" list names only excluded paths that exist. `init` records wireframe-proposer (with no UI) as
+// excluded without ever writing it.
 describe('the Kept list', () => {
   test('excluded files that were never installed are not listed; an own file that exists is', () => {
     const dir = bareRepo((d) => writeFile(d, '.claude/agents/planner.md', '# Our planner\n'));
     const r0 = run(process.execPath, [BIN, 'init', '--dir', dir, '--yes'], { cwd: dir });
     assert.equal(r0.code, 0, r0.stderr);
     const excluded = readJson(path.join(dir, '.shipline/bin/VERSION')).excluded;
-    assert.ok(excluded.includes('.claude/agents/reviewer.md') && excluded.includes('.claude/agents/planner.md'), excluded.join(', '));
-    assert.ok(!exists(dir, '.claude/agents/reviewer.md'));
+    assert.ok(excluded.includes('.claude/agents/wireframe-proposer.md') && excluded.includes('.claude/agents/planner.md'), excluded.join(', '));
+    assert.ok(!exists(dir, '.claude/agents/wireframe-proposer.md'));
     const r = uninstall(dir, '--dry-run');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /Kept \(your own, recorded in VERSION\.excluded\)\n {2}= \.claude\/agents\/planner\.md\n/);
-    assert.ok(!r.stdout.includes('reviewer.md'), r.stdout);
-    assert.ok(!r.stdout.includes('wireframe-proposer.md'), r.stdout);
+        assert.ok(!r.stdout.includes('wireframe-proposer.md'), r.stdout);
   });
 
   test('no excluded file exists: no Kept section at all', () => {
@@ -331,9 +331,9 @@ describe('the Kept list', () => {
 // and the file is still what Shipline wrote.
 describe('the CI workflow', () => {
   const CI = '.github/workflows/shipline.yml';
-  const template = () => readFileSync(path.join(FIXTURES, '..', '..', 'templates', 'github', 'shipline.yml'));
+  const template = () => readFileSync(path.join(FIXTURES, 'upgrade-2.2.0', 'shipline-ci.yml'));
 
-  // init with the CI opt-in, as interactive init writes it: the template file plus its hash in VERSION.files.
+  // A 2.x install with the CI opt-in: the file plus its hash in VERSION.files.
   function ciRepo({ record = true, other = false } = {}) {
     const dir = bareRepo(other ? (d) => writeFile(d, '.github/workflows/test.yml', 'name: tests\n') : undefined);
     initAndCommit(dir);
@@ -391,6 +391,56 @@ describe('the CI workflow', () => {
   });
 });
 
+describe('2.x leftovers', () => {
+  const DESIGNER = '.claude/skills/shipline-workflow-designer/SKILL.md';
+  const RESEARCHER = '.claude/agents/researcher.md';
+  const HASHES = JSON.parse(readFileSync(path.join(FIXTURES, '..', '..', 'src', 'known-hashes.json'), 'utf8'));
+  // The unedited 2.2.0 text of a file is the one whose hash is recorded for version 2.2.0 or earlier.
+  const knownHash = (rel) => Object.keys(HASHES[rel])[0];
+
+  test('with no VERSION record, the designer skill and the researcher agent are removed only when they are not edited', () => {
+    const dir = bareRepo();
+    initAndCommit(dir);
+    // We have no copy of the 2.x files, so plant files and register their hashes through a version-less install: edited ones stay.
+    writeFile(dir, DESIGNER, '# the team edited the designer\n');
+    writeFile(dir, RESEARCHER, '# the team edited the researcher\n');
+    rmSync(path.join(dir, '.shipline/bin/VERSION'));
+    const r = uninstall(dir, '--yes');
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!exists(dir, '.shipline'));
+    // The designer folder is a shipline-* skill folder: a version-less install removes it whole; the agent is judged by its hash.
+    assert.ok(exists(dir, RESEARCHER));
+    assert.match(r.stdout, /! \.claude\/agents\/researcher\.md was edited since Shipline wrote it \(it is no longer shipped\); left as it is/);
+    assert.ok(knownHash(RESEARCHER));
+  });
+
+  test('a VERSION that still records them (a repo that was never upgraded): both go', () => {
+    const dir = bareRepo();
+    initAndCommit(dir);
+    writeFile(dir, DESIGNER, '# designer\n');
+    writeFile(dir, RESEARCHER, '# researcher\n');
+    const vf = path.join(dir, '.shipline/bin/VERSION');
+    const v = readJson(vf);
+    v.files[DESIGNER] = sha('# designer\n');
+    v.files[RESEARCHER] = sha('# researcher\n');
+    writeFileSync(vf, JSON.stringify(v, null, 2) + '\n');
+    const r = uninstall(dir, '--yes');
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(!exists(dir, DESIGNER) && !exists(dir, RESEARCHER));
+    assert.ok(!exists(dir, '.claude/skills') || !readdirSync(path.join(dir, '.claude/skills')).includes('shipline-workflow-designer'));
+  });
+
+  test('2.x folders left under .shipline/ (workflows, rules, shipped) go with it', () => {
+    const dir = bareRepo();
+    initAndCommit(dir);
+    writeFile(dir, '.shipline/workflows/feature.yml', 'id: feature\n');
+    writeFile(dir, '.shipline/rules/plan.md', '# plan\n');
+    writeFile(dir, '.shipline/bin/shipped/feature.yml', 'id: feature\n');
+    assert.equal(uninstall(dir, '--yes').code, 0);
+    assert.ok(!exists(dir, '.shipline'));
+  });
+});
+
 describe('side files and shared stores (Plan E)', () => {
   test('removes <file>.shipline-new left by upgrade next to Shipline-owned files, and lists them in the preview', () => {
     const dir = makeRepo({ commitInit: true });
@@ -426,5 +476,5 @@ describe('side files and shared stores (Plan E)', () => {
 });
 
 function stage_start(dir) {
-  return run(HOOK_NODE, [path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'start', '--workflow', 'bugfix', '--title', 'T', '--session', 's1'], { cwd: dir }).code;
+  return run(HOOK_NODE, [path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'T', '--session', 's1'], { cwd: dir }).code;
 }

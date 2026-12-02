@@ -1,12 +1,11 @@
-// PreToolUse hook: enforces per-stage block patterns for the active task.
-// First, for every session (with or without a task): denies edits to the store's progress and approval files
-// and Bash commands that reach them, run record-answer.mjs, or pass --confirmed/--force to stage.mjs.
+// PreToolUse hook: the guardrails, and nothing else. It never reads a task's progress to allow or deny anything.
+// First, for every session (with or without a task): denies edits to the store's progress and answer files
+// (state, approvals and each task's manifest.json) and Bash commands that reach them or run record-answer.mjs.
 // Next, also for every session: the guardrails. Rails (force-push or push to the default branch, curl | sh, printing
-// or reading credentials, deploys, migrations, edits to agent config) and protected_paths, from config.yml. A rail
-// set to `deny` stops the call; `ask` (and protected paths) shows Claude Code's own permission prompt.
-// Then, with an active task: stage block patterns (regexes, tool/path blocks and named actions). No active task =>
-// nothing more, except one warning per session when the current git branch belongs to an unfinished task this
-// session isn't tracking. The strictest decision wins: deny over ask over a stage warning.
+// or reading credentials, deploys, migrations, package installs, edits to agent config) and protected_paths, from
+// config.yml. A rail set to `deny` stops the call; `ask` (and protected paths) shows Claude Code's own permission prompt.
+// Without an active task it warns once per session when the current git branch belongs to an unfinished task this
+// session isn't tracking. The strictest decision wins: deny over ask.
 // Every deny/ask is also written to state/<session>.decision.json (for `stage.mjs explain`). With
 // SHIPLINE_NONINTERACTIVE=1 an ask is returned as a deny (nobody is there to answer).
 // A config.yml that can't be read => the rails use their built-in defaults, and every call says so.
@@ -15,10 +14,10 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  findRoot, loadConfig, loadWorkflow, readSession, readManifest, readStdinJson, stateDir, storeDir, shiplineHome,
-  isInside, stageEnforcement, findStage, isDone, globToRegExp, listOpenTasks, currentBranch, safeId, out, failOpen,
-  parseCommand, makeMatchCtx, matchAction, matchRail, matchInstallPackages, bashWriteTargets, isCredentialPath, resolveTarget, repoRelative,
-  globMatches, globNamesCredential, credentialTier, matchRailTier, defaultConfig, activeSidePass, touchOwner, writeJson, decisionPath, currentStage, failFirstLevel, isTestPath, railReason, RAIL_IDS, ACTIONS,
+  findRoot, loadConfig, readSession, readStdinJson, stateDir, storeDir, shiplineHome, isInside, listOpenTasks,
+  currentBranch, safeId, out, failOpen, parseCommand, makeMatchCtx, matchRailTier, matchInstallPackages, bashWriteTargets,
+  resolveTarget, repoRelative, globMatches, globNamesCredential, credentialTier, defaultConfig, touchOwner, writeJson,
+  decisionPath, railReason, RAIL_IDS,
 } from './lib.mjs';
 
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
@@ -43,7 +42,7 @@ function quit() {
 const rec = { root: null, sessionId: null, tool: '', target: '' };
 const NON_INTERACTIVE = () => process.env.SHIPLINE_NONINTERACTIVE === '1';
 
-// meta: { kind: 'stage' | 'rail' | 'protected' | 'store', id }. Never throws.
+// meta: { kind: 'rail' | 'protected' | 'store', id }. Never throws.
 function recordDecision(decision, reason, meta) {
   try {
     if (!rec.root || !rec.sessionId || !meta) return;
@@ -76,7 +75,8 @@ function realish(p) {
   }
 }
 
-// True when a file tool's path is one of the store's progress files: state/, approvals/ or tasks/<slug>/manifest.json.
+// True when a file tool's path is one of the store's progress files: state/, approvals/ or tasks/<slug>/manifest.json
+// (a task's steps and recorded answers).
 function isProtectedStorePath(store, file) {
   const bases = [path.resolve(store), realish(store)];
   const files = [path.resolve(file), realish(file)];
@@ -91,10 +91,9 @@ function isProtectedStorePath(store, file) {
   return false;
 }
 
-// Does this Bash command text reach the store's progress files, run the recorder, or pass the removed flags?
+// Does this Bash command text reach the store's progress files or run the recorder?
 function bashReachesProgress(command, store) {
   if (/record-answer\.mjs/.test(command)) return true;
-  if (/stage\.mjs[^;&|\n]*--(?:confirmed|force)\b/.test(command)) return true;
   const flat = command.replace(/\\/g, '/');
   const storeFwd = store.replace(/\\/g, '/');
   const mentionsStore = [command, flat].some(
@@ -186,10 +185,6 @@ function railDecisions(input, root, cfg) {
   return { deny: denies[0] || null, ask: asks[0] || null };  // each { text, kind, id }
 }
 
-function anchored(src) {
-  return new RegExp(`^(?:${src})$`);
-}
-
 // A session with no task: warn once if the branch belongs to an unfinished task. Never denies, and
 // any error here ends the hook quietly (exit 0).
 function warnIfLostTask(root, sessionId) {
@@ -205,14 +200,14 @@ function warnIfLostTask(root, sessionId) {
     emit({
       systemMessage:
         `Shipline: branch ${branch} belongs to unfinished task ${task.dir}, but this session isn't tracking it, ` +
-        `so its stage rules are not enforced. Run: node .shipline/bin/stage.mjs resume ${task.dir}`,
+        `so its progress isn't shown. Run: node .shipline/bin/stage.mjs resume ${task.dir}`,
     });
   } catch {
     // Swallow: the lost-task warning must never block a call.
   }
 }
 
-// A rail's ask, kept until the stage blocks have had their say. Outside the try, so an error after the rails decided
+// A rail's ask, kept until the whole decision is made. Outside the try, so an error after the rails decided
 // (for example a store that can't be read for the session) still shows it.
 let pendingAsk = null; // { text, kind, id }
 try {
@@ -261,8 +256,7 @@ try {
     }
   }
 
-  // The guardrails come next, for every session and every stage: a deny ends the call here; an ask is kept and
-  // shown once the stage blocks (which can still deny) have had their say.
+  // The guardrails come next, for every session: a deny ends the call here; an ask is shown once the rest is done.
   if (root && cfg0) {
     const d = railDecisions(input, root, cfg0);
     if (d.deny) {
@@ -282,99 +276,8 @@ try {
     if (root && input.session_id) warnIfLostTask(root, input.session_id);
     quit();
   }
-
   touchOwner(session.task_dir, input.session_id);
-  const manifest = readManifest(root, session.task_dir);
-  if (!manifest) finishAsk();
-  if (manifest.abandoned) finishAsk(); // an abandoned task enforces nothing
-  const wf = loadWorkflow(root, session.workflow);
-
-  const tool = String(input.tool_name || '');
-  const ti = input.tool_input || {};
-  const isFileTool = FILE_TOOLS.has(tool);
-  let rel = null;
-  if (isFileTool) {
-    const p = ti.file_path || ti.notebook_path;
-    if (typeof p === 'string' && p) {
-      rel = path.relative(root, path.resolve(input.cwd || root, p)).split(path.sep).join('/');
-    }
-    // Files outside the repo are not ours to gate; task artifacts live in the store, outside the repo.
-    if (rel === null || rel.startsWith('..') || path.isAbsolute(rel)) finishAsk();
-  }
-  const command = tool === 'Bash' && typeof ti.command === 'string' ? ti.command : null;
-  if (!isFileTool && command === null) finishAsk();
-
-  const vars = (s) => String(s).replaceAll('{task_dir}', session.task_dir);
-  const denies = [];
-  const warns = [];
-  let stageHit = null;
-  const parts = command !== null ? parseCommand(command) : [];
-  const actx = makeMatchCtx(root, input.cwd || root, cfg0);
-
-  // Reproduce with fail-first on: the failing test has to be written there, so test files pass every tools block.
-  const cur = currentStage(manifest);
-  // A side pass lets named files through the stage blocks (rails and protected paths still apply).
-  const side = activeSidePass(session);
-  const testsAllowed = Boolean(cur) && failFirstLevel(cfg0, cur.id, wf.id) !== 'off';
-  // Does a tools block stop a write to this repo-relative path?
-  const pathBlocked = (b, p) => {
-    if (testsAllowed && isTestPath(p)) return false;
-    if (side && side.files.includes(p)) return false;
-    // {artifact_root} no longer exists (tasks live outside the repo), so old workflows' entries never match.
-    const allow = (Array.isArray(b.allow_paths) ? b.allow_paths : [])
-      .filter((g) => !String(g).includes('{artifact_root}'))
-      .map((g) => globToRegExp(vars(g)));
-    return !allow.some((re) => re.test(p));
-  };
-  let bashTargetsCache = null;
-  const bashTargets = () => (bashTargetsCache ??= bashWriteTargets(parts, actx).filter((t) => !path.isAbsolute(t)));
-
-  for (const stage of wf.stages) {
-    const mode = stageEnforcement(stage);
-    if (mode === 'guide' || !Array.isArray(stage.blocks)) continue;
-    const ms = findStage(manifest.stages, stage.id);
-    if (!ms || isDone(ms.status)) continue;
-
-    for (const b of stage.blocks) {
-      if (!b) continue;
-      let hit = false;
-      let bashPath = null;
-      if (isFileTool && b.tools && anchored(b.tools).test(tool)) {
-        hit = pathBlocked(b, rel);
-      } else if (command !== null && b.bash) {
-        hit = new RegExp(b.bash).test(command);
-      } else if (command !== null && Array.isArray(b.actions)) {
-        const named = b.actions.filter((a) => ACTIONS.includes(a));
-        hit = parts.some((part) => named.some((a) => matchAction(part, a, actx)));
-      }
-      // A Bash command that writes a repo file is checked like a Write to it (a separate branch: a block with
-      // both `tools` and `bash`/`actions` still works). Writes outside the repo are not ours to gate.
-      if (!hit && command !== null && b.tools && anchored(b.tools).test('Write')) {
-        bashPath = bashTargets().find((t) => pathBlocked(b, t)) ?? null;
-        hit = bashPath !== null;
-      }
-      if (!hit) continue;
-      const what = isFileTool ? `${tool} on ${rel}` : bashPath !== null ? `writing ${bashPath} from Bash` : `"${command.slice(0, 80)}"`;
-      if (mode === 'block' && !stageHit) stageHit = { kind: 'stage', id: stage.id };
-      const msg =
-        `Shipline (${wf.name || wf.id} workflow, task ${manifest.task.slug}): ${what} needs the "${stage.name || stage.id}" stage to be done first. ` +
-        `Finish it, then record it with: node .shipline/bin/stage.mjs advance.`;
-      (mode === 'block' ? denies : warns).push(msg);
-      break;
-    }
-  }
-
-  if (denies.length) {
-    deny(denies[0] + ' Do not work around this; tell the developer what is missing.', stageHit);
-  } else if (pendingAsk) {
-    ask(pendingAsk.text, pendingAsk);
-  } else if (warns.length) {
-    emit({
-      systemMessage: `Shipline reminder: ${warns[0]}`,
-      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Reminder: ${warns[0]}` },
-    });
-  }
-  quit();
+  finishAsk();
 } catch (e) {
   if (pendingAsk) {
     const note = `Shipline: ignoring a problem and continuing without enforcement. ${e && e.message ? e.message : e}`;

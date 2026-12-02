@@ -34,14 +34,13 @@ function packFiles() {
 describe('package.json', () => {
   test('name, version, bin and files', () => {
     assert.equal(pkg.name, '@forgeyard/shipline');
-    assert.equal(pkg.version, '2.2.0');
+    assert.equal(pkg.version, '3.0.0');
     assert.deepEqual(pkg.bin, { shipline: 'bin/shipline.mjs' });
     // npm adds LICENSE on its own but not CHANGELOG.md; both are listed (1.0 plan, item 1-2).
     for (const f of ['bin', 'src', 'templates', 'ui-dist', 'CHANGELOG.md', 'LICENSE']) assert.ok(pkg.files.includes(f), f);
     assert.ok(!pkg.files.includes('test'));
-    // Prepublish plan: the one runtime dependency is @inquirer/prompts (interactive init).
-    assert.deepEqual(Object.keys(pkg.dependencies || {}), ['@inquirer/prompts'], 'the only dependency is @inquirer/prompts');
-    assert.match(pkg.dependencies['@inquirer/prompts'], /^\^8\./);
+    // 3.0.0: init asks nothing, so the package has no runtime dependencies.
+    assert.deepEqual(Object.keys(pkg.dependencies || {}), [], 'no runtime dependencies');
     assert.ok(!pkg.devDependencies || Object.keys(pkg.devDependencies).length === 0, 'no devDependencies');
     assert.ok(!pkg.optionalDependencies && !pkg.peerDependencies);
   });
@@ -80,17 +79,16 @@ describe('npm pack --dry-run', () => {
       'templates/shipline/bin/lib.mjs',
       'templates/shipline/bin/guard.mjs',
       'templates/shipline/config.yml',
-      'templates/shipline/workflows/feature.yml',
-      'templates/shipline/workflows/small.yml',
       'src/uninstall.mjs',
-      'src/init-prompts.mjs',
       'templates/claude/skills/shipline-workflow/SKILL.md',
+      'templates/claude/skills/shipline-workflow/rules.md',
       'LICENSE',
       'CHANGELOG.md',
     ]) {
       assert.ok(files.includes(f), f);
     }
     assert.ok(!files.includes('templates/shipline/gitignore'), 'the gitignore template is gone');
+    assert.ok(!files.some((f) => /templates\/shipline\/(workflows|rules)\/|ci-check|workflow-check|templates\/github\/|workflow-designer|researcher\.md|init-prompts/.test(f)), 'what 3.0 removed is not shipped');
     assert.ok(!files.some((f) => f.startsWith('test/') || f.startsWith('scripts/')), files.filter((f) => /^(test|scripts)\//.test(f)).join(', '));
     assert.ok(!files.some((f) => f.startsWith('examples/') || f.includes('todo-node')), 'the example app is not in the package');
   });
@@ -132,7 +130,7 @@ describe('npm pack --dry-run', () => {
     assert.ok(packFiles().includes('README.md'), 'npm always includes README.md');
     const text = readFileSync(path.join(CLI_ROOT, 'README.md'), 'utf8');
     assert.match(text, /npx @forgeyard\/shipline init/);
-    for (const want of ['--terminal', '--yes', '`init`', '`ui`', '`upgrade`', '`uninstall`']) assert.ok(text.includes(want), want);
+    for (const want of ['--yes', '`init`', '`ui`', '`upgrade`', '`uninstall`']) assert.ok(text.includes(want), want);
     assert.ok(!/\]\(\.{0,2}\//.test(text), 'no relative ](./ or ](../ or ](/ links');
     const links = [...text.matchAll(/\]\(([^)\s]+)/g)].map((m) => m[1]);
     assert.ok(links.length >= 4, links.join(', '));
@@ -166,7 +164,7 @@ describe('the bin', () => {
     for (const c of ['init', 'upgrade', 'uninstall', 'ui']) assert.match(r.stdout, new RegExp(`^ {2}${c} `, 'm'), c);
     assert.ok(!UNSCOPED.test(r.stdout));
     const usage = {
-      init: /npx @forgeyard\/shipline init \[--dir <path>\] \[--yes\] \[--dry-run\]/,
+      init: /npx @forgeyard\/shipline init \[--dir <path>\] \[--dry-run\]/,
       uninstall: /npx @forgeyard\/shipline uninstall \[--dir <path>\] \[--yes\] \[--dry-run\] \[--purge\]/,
       upgrade: /npx @forgeyard\/shipline upgrade \[--dir <path> \| --all\] \[--yes\] \[--dry-run\] \[--force\]/,
       ui: /npx @forgeyard\/shipline ui \[--dir <path>\] \[--port <n>\] \[--no-open\]/,
@@ -189,6 +187,7 @@ describe('the bin', () => {
 
 describe('known-hashes.json', () => {
   const KNOWN = require('../src/known-hashes.json');
+  const REMOVED_PATHS = ['.github/workflows/shipline.yml', '.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs', '.shipline/bin/shipped/feature.yml', '.claude/agents/researcher.md', '.claude/skills/shipline-workflow-designer/SKILL.md'];
 
   test('records every current template hash (hash-templates.mjs was run for this version)', () => {
     const missing = Object.entries(templateHashes()).filter(([p, h]) => !(KNOWN[p] && KNOWN[p][h])).map(([p]) => p);
@@ -210,72 +209,40 @@ describe('known-hashes.json', () => {
         assert.match(h, /^[0-9a-f]{64}$/, p);
         assert.match(v, /^\d+\.\d+\.\d+$/, p);
       }
-      assert.ok(!/^\.shipline\/(config\.yml|workflows\/|rules\/)/.test(p), `${p} is team-owned and must not be listed`);
+      assert.ok(!/^\.shipline\/(config\.yml|rules\/)/.test(p) && !/^\.shipline\/workflows\//.test(p), `${p} is team-owned and must not be listed`);
     }
   });
 
-  // 1.0 plan, item 3: the upgrade history starts over at 1.0.0. Setup polish plan, item 9: 1.1.0 adds its hashes
-  // (only the shipline-setup skill changed) and keeps every 1.0.0 one, so upgrade from 1.0.0 refreshes unedited files.
-  // 1.3.0 adds lib.mjs (more stacks in the deploy, migrate and release rails and the scope check). 2.0.0 adds the
-  // workflow designer: new files (the skill, workflow-check.mjs, bin/shipped/*) and new hashes for stage.mjs, lib.mjs,
-  // the shipline-setup skill and the CLAUDE.md block. 2.1.0 adds the install_packages rail and fail_first: new hashes
-  // for ci-check.mjs, guard.mjs, lib.mjs, stage.mjs and the shipline-setup skill (the CLAUDE.md block is unchanged). 2.2.0 adds
-  // run-hook.mjs and new hashes for guard.mjs, lib.mjs, stage.mjs, ci-check.mjs, session-start.mjs, prompt-submit.mjs, the
-  // qa-bug-hunter agent, the shipline-workflow skill, the shipped small workflow, the settings part and the CLAUDE.md block.
-  test('keeps one 1.0.0 hash per path that existed in 1.0.0, and records the later changes', () => {
+  // The registry keeps every version's hash, so upgrade recognises an unedited file from any release. Files 3.0 no longer
+  // ships stay listed (upgrade removes them when unedited); the current templates map to this version or an older one.
+  const REMOVED_IN_3 = (p) =>
+    /^\.shipline\/bin\/(shipped\/|ci-check\.mjs$|workflow-check\.mjs$)|^\.claude\/skills\/shipline-workflow-designer\/|^\.claude\/agents\/researcher\.md$|^\.github\/workflows\/shipline\.yml$/.test(p);
+
+  test('every path is a current template or one 3.0 removed; the removed ones keep their old hashes, nothing newer', () => {
     const current = templateHashes();
-    assert.deepEqual(Object.keys(KNOWN).sort(), Object.keys(current).sort());
-    const SKILL = '.claude/skills/shipline-setup/SKILL.md';
-    const LIB = '.shipline/bin/lib.mjs';
-    const NEW_IN_2 = (p) => /^\.shipline\/bin\/(shipped\/|workflow-check\.mjs$)|^\.claude\/skills\/shipline-workflow-designer\//.test(p);
-    const CHANGED_IN_2 = ['CLAUDE.md#shipline'];
-    const CHANGED_IN_22 = ['.claude/agents/qa-bug-hunter.md', '.claude/settings.json#shipline', '.claude/skills/shipline-workflow/SKILL.md', '.shipline/bin/prompt-submit.mjs', '.shipline/bin/session-start.mjs'];
-    const CHANGED_IN_21 = ['.shipline/bin/ci-check.mjs', '.shipline/bin/guard.mjs', '.shipline/bin/stage.mjs'];
     for (const [p, byHash] of Object.entries(KNOWN)) {
-      assert.ok(Object.values(byHash).every((v) => ['1.0.0', '1.1.0', '1.3.0', '2.0.0', '2.1.0', '2.2.0'].includes(v)), p);
-      if (p === '.shipline/bin/run-hook.mjs') {
-        assert.deepEqual(byHash, { [current[p]]: '2.2.0' }, p);
-        continue;
-      }
-      if (p === '.shipline/bin/shipped/small.yml') {
-        // 2.0.0 shipped it; 2.2.0 dropped the agents from its stages.
-        assert.equal(Object.keys(byHash).length, 2, p);
-        assert.equal(byHash[current[p]], '2.2.0', p);
-        assert.ok(Object.values(byHash).includes('2.0.0'), p);
-        continue;
-      }
-      if (NEW_IN_2(p)) {
-        assert.deepEqual(byHash, { [current[p]]: '2.0.0' }, p);
-        continue;
-      }
-      assert.equal(Object.values(byHash).filter((v) => v === '1.0.0').length, 1, `${p}: its 1.0.0 entry`);
-      if (p !== SKILL && p !== LIB && !CHANGED_IN_2.includes(p) && !CHANGED_IN_21.includes(p) && !CHANGED_IN_22.includes(p)) assert.deepEqual(byHash, { [current[p]]: '1.0.0' }, p);
+      assert.ok(p in current || REMOVED_IN_3(p), `${p} is neither a current template nor a path 3.0 removed`);
+      if (REMOVED_IN_3(p)) assert.ok(!Object.values(byHash).includes('3.0.0'), `${p}: removed in 3.0, so no 3.0.0 hash`);
     }
-    assert.equal(Object.keys(KNOWN['CLAUDE.md#shipline']).length, 3);
-    assert.equal(KNOWN['CLAUDE.md#shipline'][current['CLAUDE.md#shipline']], '2.2.0');
-    assert.ok(Object.values(KNOWN['CLAUDE.md#shipline']).includes('2.0.0'));
-    for (const p of CHANGED_IN_22) {
-      assert.equal(Object.keys(KNOWN[p]).length, 2, p);
-      assert.equal(KNOWN[p][current[p]], '2.2.0', p);
+    for (const p of REMOVED_PATHS) assert.ok(KNOWN[p], `${p} keeps its hashes so upgrade can tell it is unedited`);
+  });
+
+  test('every current template has exactly one hash for this version, and the old ones are kept', () => {
+    const current = templateHashes();
+    for (const [p, h] of Object.entries(current)) {
+      const byHash = KNOWN[p];
+      assert.ok(byHash && byHash[h], p);
+      const mine = Object.entries(byHash).filter(([, v]) => v === PACKAGE_VERSION);
+      // An unchanged template keeps the version that first shipped it; a changed or new one is recorded as this version.
+      assert.ok(mine.length <= 1, `${p}: more than one ${PACKAGE_VERSION} hash`);
+      assert.match(byHash[h], /^\d+\.\d+\.\d+$/);
     }
-    assert.equal(Object.keys(KNOWN['.shipline/bin/ci-check.mjs']).length, 3);
-    assert.equal(KNOWN['.shipline/bin/ci-check.mjs'][current['.shipline/bin/ci-check.mjs']], '2.2.0');
-    assert.ok(Object.values(KNOWN['.shipline/bin/ci-check.mjs']).includes('2.1.0'));
-    assert.equal(Object.keys(KNOWN['.shipline/bin/guard.mjs']).length, 3);
-    assert.equal(KNOWN['.shipline/bin/guard.mjs'][current['.shipline/bin/guard.mjs']], '2.2.0');
-    assert.equal(Object.keys(KNOWN['.shipline/bin/stage.mjs']).length, 4);
-    assert.equal(KNOWN['.shipline/bin/stage.mjs'][current['.shipline/bin/stage.mjs']], '2.2.0');
-    assert.equal(Object.keys(KNOWN[LIB]).length, 5);
-    assert.equal(KNOWN[LIB][current[LIB]], '2.2.0');
-    assert.ok(Object.values(KNOWN[LIB]).includes('1.3.0'));
-    assert.ok(Object.values(KNOWN[LIB]).includes('2.0.0'));
-    assert.deepEqual(KNOWN[SKILL], {
-      dada383a26cf8d85288156129d53c3b684455bea529fa78c314c299667cc3c39: '1.0.0',
-      '50d2c0c64a6aaddc3ccf5e592e89ea98f03ef644042325732ab2083e73763430': '1.1.0',
-      ...Object.fromEntries(Object.entries(KNOWN[SKILL]).filter(([, v]) => v === '2.0.0')),
-      [current[SKILL]]: '2.1.0',
-    });
-    assert.equal(current[SKILL], sha256(readFileSync(path.join(CLI_ROOT, 'templates', 'claude', 'skills', 'shipline-setup', 'SKILL.md'))));
+    // The templates 3.0 rewrote or added are recorded as 3.0.0 with their 2.2.0 text kept where there was one.
+    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/guard.mjs', '.claude/skills/shipline-workflow/SKILL.md', 'CLAUDE.md#shipline']) {
+      assert.equal(KNOWN[p][current[p]], PACKAGE_VERSION, p);
+      assert.ok(Object.values(KNOWN[p]).includes('2.2.0'), `${p} keeps its 2.2.0 hash`);
+    }
+    assert.deepEqual(KNOWN['.claude/skills/shipline-workflow/rules.md'], { [current['.claude/skills/shipline-workflow/rules.md']]: PACKAGE_VERSION });
   });
 
   test('every Shipline file a fresh init writes (and its CLAUDE.md block and settings part) is known', () => {
@@ -285,33 +252,30 @@ describe('known-hashes.json', () => {
       assert.equal(v.package, PACKAGE_VERSION);
       let checked = 0;
       for (const [p, h] of Object.entries(v.files)) {
-        if (!KNOWN[p]) continue; // files known-hashes.json doesn't track (none expected beyond the team-owned ones)
-        const since22 = /^\.shipline\/bin\/(stage|lib|guard|run-hook|ci-check|session-start|prompt-submit)\.mjs$|^\.shipline\/bin\/shipped\/small\.yml$|^\.claude\/skills\/shipline-workflow\/SKILL\.md$|^\.claude\/agents\/qa-bug-hunter\.md$|^\.claude\/settings\.json#shipline$|^CLAUDE\.md#shipline$/.test(p);
-        const since21 = /^\.shipline\/bin\/(stage|lib|guard|ci-check)\.mjs$|^\.claude\/skills\/shipline-setup\//.test(p);
-        const since2 = /^\.shipline\/bin\/(shipped\/|workflow-check\.mjs$)|^\.claude\/skills\/shipline-workflow-designer\/|^CLAUDE\.md#shipline$/.test(p);
-        assert.equal(KNOWN[p][h], since22 ? '2.2.0' : since21 ? '2.1.0' : since2 ? '2.0.0' : '1.0.0', p);
+        assert.ok(KNOWN[p] && KNOWN[p][h], p);
         if (!p.includes('#')) assert.equal(sha256(readFileSync(path.join(dir, p))), h, p);
         checked++;
       }
       assert.ok(checked >= 10, `checked ${checked} files`);
-      assert.equal(KNOWN['CLAUDE.md#shipline'][v.files['CLAUDE.md#shipline']], '2.2.0');
-      assert.equal(KNOWN['.claude/settings.json#shipline'][v.files['.claude/settings.json#shipline']], '2.2.0');
+      assert.ok(!Object.keys(v.files).some(REMOVED_IN_3), 'a fresh install records nothing 3.0 removed');
     } finally {
       removeDir(dir);
     }
   });
 });
 
+// known-stub-rules.mjs: one hash per rules file Shipline 2.x shipped, used by the upgrade to tell an unedited file from an edited one.
 // 1.0 plan, item 3: known-stub-rules.mjs keeps only the 1.0 stubs, one per shipped rules file.
 describe('known-stub-rules.mjs', () => {
-  test('one hash per shipped rules file: the LF-normalised 1.0 template', async () => {
+  test('one hash for each of the 21 rules files 2.x shipped; the copies kept as fixtures match', async () => {
     const { KNOWN_STUB_RULES } = await import('../src/known-stub-rules.mjs');
-    const dir = path.join(CLI_ROOT, 'templates', 'shipline', 'rules');
-    // The ten rules files of the 2.0.0 workflows (spike, refactor, docs, deps, release) have no stub history.
-    const NEW_IN_2 = ['question', 'research', 'outline', 'write', 'review', 'assess', 'upgrade', 'prepare', 'publish', 'refactor_plan'].map((n) => `${n}.md`);
-    const shipped = readdirSync(dir).filter((f) => f.endsWith('.md') && !NEW_IN_2.includes(f)).sort();
-    assert.deepEqual(Object.keys(KNOWN_STUB_RULES).sort(), shipped);
-    for (const f of shipped) {
+    assert.equal(Object.keys(KNOWN_STUB_RULES).length, 21);
+    for (const hashes of Object.values(KNOWN_STUB_RULES)) {
+      assert.equal(hashes.length, 1);
+      assert.match(hashes[0], /^[0-9a-f]{64}$/);
+    }
+    const dir = path.join(CLI_ROOT, 'test', 'fixtures', 'upgrade-2.2.0', 'rules');
+    for (const f of readdirSync(dir)) {
       assert.deepEqual(KNOWN_STUB_RULES[f], [sha256(readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n'))], f);
     }
   });
@@ -424,7 +388,8 @@ describe('LICENSE and CHANGELOG.md', () => {
     const log = readFileSync(path.join(CLI_ROOT, 'CHANGELOG.md'), 'utf8');
     assert.match(log, /Keep a Changelog/);
     assert.ok(log.includes(`## [${PACKAGE_VERSION}] - `), `## [${PACKAGE_VERSION}]`);
-    assert.equal(PACKAGE_VERSION, '2.2.0');
+    assert.equal(PACKAGE_VERSION, '3.0.0');
+    assert.ok(log.indexOf('## [3.0.0] - ') < log.indexOf('## [2.2.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.2.0] - ') < log.indexOf('## [2.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.1.0] - ') < log.indexOf('## [2.0.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.0.0] - ') < log.indexOf('## [1.0.0] - '), 'newest first, 1.0.0 kept');

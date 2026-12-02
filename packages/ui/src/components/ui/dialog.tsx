@@ -138,3 +138,24 @@ export {
   DialogTitle,
   DialogTrigger,
 };
+
+/**
+ * While a Radix modal (a dialog, a sheet, a menu) is open, everything outside it is hidden from assistive technology with
+ * `aria-hidden`, but stays in the Tab order. This makes it `inert` too, so it can't be focused or clicked, and a screen
+ * reader and axe see a consistent page. Call once at the app root.
+ */
+export function installModalInert(): () => void {
+  const sync = (el: Element) => {
+    if (el.getAttribute('data-aria-hidden') === 'true') el.setAttribute('inert', '');
+    else el.removeAttribute('inert');
+  };
+  const observer = new MutationObserver((records) => {
+    for (const r of records) if (r.target instanceof Element) sync(r.target);
+  });
+  observer.observe(document.body, {
+    attributes: true,
+    attributeFilter: ['data-aria-hidden'],
+    subtree: true,
+  });
+  return () => observer.disconnect();
+}

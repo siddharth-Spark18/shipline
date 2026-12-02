@@ -3,15 +3,18 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline/promises';
 import {
-  CI_WORKFLOW, CLAUDE_MD_KEY, SETTINGS_KEY, VERSION_FILE, ownedTemplateFiles, removeClaudeMdBlock, removeShiplineFromSettings, sha256,
+  CI_WORKFLOW, CLAUDE_MD_KEY, LEGACY_CLAUDE_FILES, SETTINGS_KEY, VERSION_FILE, ownedTemplateFiles, removeClaudeMdBlock,
+  removeShiplineFromSettings, sha256,
 } from './hashes.mjs';
 import { parseSettings } from './init.mjs';
 import { listProjects, unregisterQuietly } from './registry.mjs';
 import { isInside, peekStore } from './store.mjs';
 import { pidAlive, readLock } from './ui/sessions.mjs';
 
+const KNOWN = createRequire(import.meta.url)('./known-hashes.json');
 const readText = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
 const posix = (p) => p.split(path.sep).join('/');
 
@@ -125,6 +128,16 @@ export async function runUninstall({ target, yes = false, dryRun = false, purge 
     if (sha256(readFileSync(ciAbs)) === version.hashes[CI_WORKFLOW]) files.push(CI_WORKFLOW);
     else notes.push(`${CI_WORKFLOW} was edited since Shipline wrote it; left as it is`);
   }
+  // Files a 2.x install had and 3.0 doesn't ship (the workflow designer skill, the researcher agent): a repo that was
+  // never upgraded still records them in VERSION; one that was upgraded may have kept an edited copy. They go when they are
+  // still what Shipline wrote, and stay when the team edited them.
+  for (const rel of LEGACY_CLAUDE_FILES) {
+    const abs = path.join(root, rel);
+    if (files.includes(rel) || excluded.has(rel) || !existsSync(abs) || !lstatSync(abs).isFile()) continue;
+    const h = sha256(readFileSync(abs));
+    if ((version && version.hashes[rel] === h) || Object.prototype.hasOwnProperty.call(KNOWN[rel] || {}, h)) files.push(rel);
+    else notes.push(`${rel} was edited since Shipline wrote it (it is no longer shipped); left as it is`);
+  }
   const skillsDir = path.join(root, '.claude', 'skills');
   if (existsSync(skillsDir)) {
     for (const e of readdirSync(skillsDir, { withFileTypes: true })) {
@@ -186,7 +199,7 @@ export async function runUninstall({ target, yes = false, dryRun = false, purge 
   const out = [`Shipline uninstall for ${root}`];
   if (!version) out.push('  (no .shipline/bin/VERSION: using Shipline\'s template inventory)');
   out.push('', 'Will remove');
-  out.push('  - .shipline/ (config, workflows, rules and hooks)');
+  out.push('  - .shipline/ (config and hooks, and any 2.x workflows and rules)');
   for (const f of files) out.push(`  - ${f}`);
   for (const d of emptyDirs) out.push(`  - ${d} (left empty)`);
   if (claudeNext !== null) out.push(`  ~ CLAUDE.md: remove the Shipline block${claudeNext === '' ? ' (the file is then empty and is deleted)' : ''}`);

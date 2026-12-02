@@ -96,10 +96,10 @@ describe('SHIPLINE_HOME', () => {
     const b = keep(makeRepo({ commitInit: true }));
     const home = keep(tmpDir('shipline-shared-home-'));
     for (const d of [a, b]) {
-      const r = run(HOOK_NODE, [path.join(d, '.shipline', 'bin', 'stage.mjs'), 'start', '--workflow', 'feature', '--title', 'Same name', '--session', 's1'], { cwd: d, env: { SHIPLINE_HOME: home } });
+      const r = run(HOOK_NODE, [path.join(d, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'Same name', '--session', 's1'], { cwd: d, env: { SHIPLINE_HOME: home } });
       assert.equal(r.code, 0, r.stderr);
       const want = path.join(home, 'projects', storeKey(realpathSync(d)), 'tasks', 'same-name');
-      assert.ok(r.stdout.includes(`Started Feature task in ${want}`), r.stdout);
+      assert.ok(r.stdout.includes(`Started feat task in ${want}`), r.stdout);
       assert.ok(existsSync(path.join(want, 'manifest.json')));
     }
     assert.equal(readdirSync(path.join(home, 'projects')).length, 2);
@@ -134,7 +134,7 @@ describe('repo.json collision guard', () => {
 
     const repo = keep(makeRepo({ commitInit: true }));
     plantCollision(repo);
-    const s = stage(repo, ['start', '--workflow', 'feature', '--title', 'X'], 's1');
+    const s = stage(repo, ['start', '--title', 'X'], 's1');
     assert.equal(s.code, 1);
     assert.match(s.stderr, /Shipline store collision/);
     // 1.0 removed the move of task data into the store, so upgrade never opens it.
@@ -169,30 +169,28 @@ describe('an unwritable store', () => {
       assert.ok(json.systemMessage.includes(`Shipline can't write its task store at ${path.join(home, 'projects', storeKey(realpathSync(repo)))}`), `${script}: ${r.stdout}`);
       assert.ok(!r.stdout.includes('"deny"'));
     }
-    const s = run(HOOK_NODE, [path.join(repo, '.shipline', 'bin', 'stage.mjs'), 'start', '--workflow', 'feature', '--title', 'X', '--session', 's1'], { cwd: repo, env: { SHIPLINE_HOME: home } });
+    const s = run(HOOK_NODE, [path.join(repo, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'X', '--session', 's1'], { cwd: repo, env: { SHIPLINE_HOME: home } });
     assert.equal(s.code, 1);
     assert.match(s.stderr, /Shipline can't write its task store at /);
   });
 });
 
 describe('success criterion 2: a fresh install leaves the repo clean', () => {
-  test('init (committed), then a Feature task through two stages: git status is empty and the task is in the store', () => {
+  test('init (committed), then a task through two steps: git status is empty and the task is in the store', () => {
     const repo = keep(makeRepo({ commitInit: true }));
     assert.equal(git(repo, 'status', '--porcelain', '--untracked-files=all', '--ignored'), '');
     const tasks = path.join(storeOf(repo), 'tasks');
-    const start = stage(repo, ['start', '--workflow', 'feature', '--title', 'Add export', '--ticket', 'll-12'], 's1');
+    const start = stage(repo, ['start', '--title', 'Add export', '--ticket', 'll-12'], 's1');
     assert.equal(start.code, 0, start.stderr);
     const taskDir = path.join(tasks, 'LL-12-add-export');
-    assert.ok(start.stdout.includes(`Started Feature task in ${taskDir}`), start.stdout);
-    // Stage 1 (ticket) is skipped on start with tracker: none (the default); stage 2 (feasibility): write the artifact
-    // where stage.mjs says, then advance.
-    assert.ok(start.stdout.includes(`Artifact to produce: ${taskDir}/feasibility.md`), start.stdout);
-    writeFileSync(path.join(taskDir, 'feasibility.md'), '## Risks\nNone: a contained, additive change behind a flag.\n');
-    const adv = stage(repo, ['advance'], 's1');
+    assert.ok(start.stdout.includes(`Started feat task in ${taskDir}`), start.stdout);
+    assert.ok(start.stdout.includes(`Document: ${taskDir}/brief.md`), start.stdout);
+    writeFileSync(path.join(taskDir, 'brief.md'), '# Brief\nAdd an export.\n');
+    const adv = stage(repo, ['step', 'explore'], 's1');
     assert.equal(adv.code, 0, adv.stderr);
     const m = JSON.parse(readFileSync(path.join(taskDir, 'manifest.json'), 'utf8'));
-    assert.deepEqual(m.stages.slice(0, 2).map((s) => s.status), ['skipped', 'done']);
-    assert.deepEqual(readdirSync(taskDir).sort(), ['feasibility.md', 'manifest.json', 'owner.json']); // owner.json: who last worked on the task (D3)
+    assert.deepEqual(m.steps.slice(0, 2).map((s) => s.status), ['done', 'current']);
+    assert.deepEqual(readdirSync(taskDir).sort(), ['brief.md', 'manifest.json', 'owner.json']); // owner.json: who last worked on the task
     // Hooks ran too (state and a lost-task check) and wrote only to the store.
     hook(repo, 'session-start.mjs', { session_id: 's2', cwd: repo });
     hook(repo, 'guard.mjs', { session_id: 's2', cwd: repo, tool_name: 'Edit', tool_input: { file_path: path.join(repo, 'src/a.js') } });
@@ -204,16 +202,16 @@ describe('success criterion 2: a fresh install leaves the repo clean', () => {
 
   test('stage.mjs resume accepts a folder name or the absolute store path; status prints the absolute path', () => {
     const repo = keep(makeRepo({ commitInit: true }));
-    assert.equal(stage(repo, ['start', '--workflow', 'bugfix', '--title', 'Fix crash'], 's1').code, 0);
+    assert.equal(stage(repo, ['start', '--title', 'Fix crash'], 's1').code, 0);
     const abs = path.join(storeOf(repo), 'tasks', 'fix-crash');
     const byName = stage(repo, ['resume', 'fix-crash'], 's2');
     assert.equal(byName.code, 0, byName.stderr);
     // s1 worked on the task a moment ago, so resume warns first (D3), then reports.
     assert.ok(byName.stdout.startsWith('Another Claude session (s1)'), byName.stdout);
-    assert.ok(byName.stdout.includes(`Resumed ${abs} (bugfix workflow).`), byName.stdout);
+    assert.ok(byName.stdout.includes(`Resumed ${abs} (feat).`), byName.stdout);
     const byPath = stage(repo, ['resume', `${abs}/`], 's3');
     assert.equal(byPath.code, 0, byPath.stderr);
-    assert.ok(byPath.stdout.includes(`Resumed ${abs} (bugfix workflow).`), byPath.stdout);
+    assert.ok(byPath.stdout.includes(`Resumed ${abs} (feat).`), byPath.stdout);
     assert.equal(JSON.parse(readFileSync(path.join(storeOf(repo), 'state', 's3.json'), 'utf8')).task_dir, abs);
     // The short status names the task; --verbose adds the full store path.
     const st = stage(repo, ['status', '--verbose'], 's3');
@@ -222,13 +220,13 @@ describe('success criterion 2: a fresh install leaves the repo clean', () => {
     const short = stage(repo, ['status'], 's3');
     assert.equal(short.code, 0, short.stderr);
     assert.ok(!short.stdout.includes(abs), short.stdout);
-    assert.match(short.stdout, /^Task fix-crash \(bugfix\) UI work: unknown$/m);
+    assert.match(short.stdout, /^Task fix-crash \(feat\) branch: feat\/fix-crash$/m);
     assert.equal(stage(repo, ['resume', 'nope'], 's4').code, 1);
   });
 
   test('a ticketless task folder is {slug}; the store key is realpath-based', () => {
     const repo = keep(makeRepo({ commitInit: true }));
-    assert.equal(stage(repo, ['start', '--workflow', 'hotfix', '--title', 'Quick One!'], 's1').code, 0);
+    assert.equal(stage(repo, ['start', '--title', 'Quick One!'], 's1').code, 0);
     assert.ok(existsSync(path.join(storeOf(repo), 'tasks', 'quick-one', 'manifest.json')));
     assert.equal(storeOf(repo), path.join(homeFor(repo), 'projects', storeKey(realpathSync(repo))));
   });

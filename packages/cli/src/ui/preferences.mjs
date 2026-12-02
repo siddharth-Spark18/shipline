@@ -1,4 +1,4 @@
-// Server-wide UI preferences: $SHIPLINE_HOME/ui-preferences.json ({ version: 1, palette }), shared by every project
+// Server-wide UI preferences: $SHIPLINE_HOME/ui-preferences.json ({ version: 1, palette, editor }), shared by every project
 // and every browser or paired phone. GET/POST /api/preferences; a change is broadcast as the SSE event `preferences`.
 // Node 20+, no dependencies.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,9 @@ import { HttpError } from './http.mjs';
 
 export const PALETTES = ['classic', 'graphite', 'ink', 'sage', 'mocha'];
 export const DEFAULT_PALETTE = 'mocha';
+// The editor the chat's top-bar "Open in" button opens the repo in, as its URL scheme (<scheme>://file/<repo root>).
+export const EDITORS = ['vscode', 'cursor', 'windsurf', 'vscode-insiders'];
+export const DEFAULT_EDITOR = 'vscode';
 
 export const preferencesFile = () => path.join(shiplineHome(), 'ui-preferences.json');
 
@@ -21,10 +24,13 @@ function readFile() {
   }
 }
 
-// { palette }: an unknown or missing palette reads as the default.
+// { palette, editor }: an unknown or missing value reads as its default.
 export function readPreferences() {
-  const { palette } = readFile();
-  return { palette: PALETTES.includes(palette) ? palette : DEFAULT_PALETTE };
+  const { palette, editor } = readFile();
+  return {
+    palette: PALETTES.includes(palette) ? palette : DEFAULT_PALETTE,
+    editor: EDITORS.includes(editor) ? editor : DEFAULT_EDITOR,
+  };
 }
 
 // Merges `patch` into the file (other keys are kept) and writes it atomically, mode 0600. Throws when it can't write.
@@ -45,20 +51,35 @@ export function routes(app) {
       method: 'POST',
       path: '/api/preferences',
       handler: ({ body }) => {
-        const palette = body && typeof body === 'object' ? body.palette : undefined;
-        if (typeof palette !== 'string' || !PALETTES.includes(palette))
-          throw new HttpError(400, 'bad-request', `palette must be one of ${PALETTES.join(', ')}`);
+        const b = body && typeof body === 'object' ? body : {};
+        const patch = {};
+        if (b.editor !== undefined) {
+          if (typeof b.editor !== 'string' || !EDITORS.includes(b.editor))
+            throw new HttpError(400, 'bad-request', `editor must be one of ${EDITORS.join(', ')}`);
+          patch.editor = b.editor;
+        }
+        // A body with neither key is refused with the palette message, as before the editor existed.
+        if (b.palette !== undefined || patch.editor === undefined) {
+          if (typeof b.palette !== 'string' || !PALETTES.includes(b.palette))
+            throw new HttpError(
+              400,
+              'bad-request',
+              `palette must be one of ${PALETTES.join(', ')}`,
+            );
+          patch.palette = b.palette;
+        }
         try {
-          writePreferences({ palette });
+          writePreferences(patch);
         } catch (e) {
           throw new HttpError(
             500,
             'preferences-write-failed',
-            `Could not save the palette (${e && e.message})`,
+            `Could not save the preferences (${e && e.message})`,
           );
         }
-        app.hub.send('preferences', { palette });
-        return { palette };
+        const saved = readPreferences();
+        app.hub.send('preferences', saved);
+        return saved;
       },
     },
   ];

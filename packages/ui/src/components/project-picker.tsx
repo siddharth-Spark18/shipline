@@ -26,7 +26,10 @@ export function ProjectPicker({
   onlyOk?: boolean;
   label?: string;
 }) {
-  const sorted = [...projects].sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)));
+  // A parallel chat's git worktree is a project of its own, but not one to pick (its chats count toward the main one).
+  const sorted = projects
+    .filter((p) => !p.worktreeOf || p.id === value)
+    .sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)));
   return (
     <div className="flex min-w-0 items-center gap-2">
       <span className="shrink-0 text-sm text-muted-foreground">{label}</span>

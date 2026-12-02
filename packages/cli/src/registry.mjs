@@ -2,7 +2,10 @@
 // `shipline ui` server can serve them all and `upgrade --all` can find them. Registered by `init`, `ui` and
 // `upgrade`, removed by `uninstall`; seeded once from the stores that already exist. Node 22+, no dependencies.
 //
-//   { "version": 1, "projects": [ { "id", "root", "group", "addedAt" } ] }
+//   { "version": 1, "projects": [ { "id", "root", "group", "addedAt", "worktreeOf"?, "chatWorktree"? } ] }
+//
+// `worktreeOf` (the main project's id) and `chatWorktree` ({ chatId, branch, createdAt, copied? }) are set only for
+// the git worktrees the UI makes for parallel chats; old entries don't have them and old readers ignore them.
 //
 // `id` is the first 12 hex characters of sha256 of the repo's real root; `group` is the realpath of
 // `git rev-parse --git-common-dir` (worktrees of one repo share it), or null outside git.
@@ -145,11 +148,28 @@ export function registerProject(root) {
   let entry = fresh;
   update((projects) => {
     const i = projects.findIndex((p) => p.id === fresh.id);
-    if (i >= 0) entry = { ...fresh, addedAt: projects[i].addedAt || fresh.addedAt };
+    if (i >= 0) {
+      const old = projects[i];
+      entry = { ...fresh, addedAt: old.addedAt || fresh.addedAt };
+      if (old.worktreeOf) entry.worktreeOf = old.worktreeOf;
+      if (old.chatWorktree) entry.chatWorktree = old.chatWorktree;
+    }
     const rest = projects.filter((p) => p.id !== fresh.id);
     return [...rest, entry].sort((a, b) => a.root.localeCompare(b.root));
   });
   return entry;
+}
+
+// Adds (or refreshes) the git worktree the UI made for a chat: a project of its own that remembers its main project
+// (`worktreeOf`) and the chat it belongs to (`chatWorktree`). Throws when the registry can't be written.
+export function registerWorktree(root, mainId, chatWorktree) {
+  const fresh = { ...entryFor(root), worktreeOf: mainId, chatWorktree };
+  update((projects) => {
+    const prev = projects.find((p) => p.id === fresh.id);
+    if (prev && prev.addedAt) fresh.addedAt = prev.addedAt;
+    return [...projects.filter((p) => p.id !== fresh.id), fresh].sort((a, b) => a.root.localeCompare(b.root));
+  });
+  return fresh;
 }
 
 // Removes the repo by id or root. Returns whether it was listed. Never touches the store or any file in the repo.

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CLI_ROOT, makeRepo, removeDir } from '../helpers.mjs';
 import { api, openEvents, startUi } from './helpers.mjs';
-import { lockPath, postChat, readLockFile, readSessions, startChat, stopChat, uiDir, useFakeClaude } from './chat-helpers.mjs';
+import { lockPath, postChat, readLockFile, readSessions, startChat, stopChat, uiDir, useFakeClaude, waitUntil } from './chat-helpers.mjs';
 
 let dir;
 let fake;
@@ -45,23 +45,26 @@ after(async () => {
 });
 
 describe('one chat per checkout', () => {
-  test('a second chat in the same server gets 409 chat-active with the active chat id', async () => {
+  test('a second chat in the same server gets a worktree of its own (its own lock); continuing another chat in the checkout is 409 chat-active', async () => {
     fake.script('hang');
     const id = await startChat(ui, ev);
+    let second = null;
     try {
       const r = await postChat(ui, 'another');
-      assert.equal(r.status, 409);
-      assert.equal(r.json.error.code, 'chat-active');
-      assert.equal(r.json.error.details.chatId, id);
-      // Continuing another chat while one is active is refused the same way.
-      const other = readSessions(dir).find((c) => c.id !== id);
+      assert.equal(r.status, 200, r.text);
+      assert.notEqual(r.json.repoId, ui.repoId, 'the second chat runs in a worktree project');
+      second = r.json;
+      await waitUntil(() => fake.runs().length === 2);
+      assert.equal(readLockFile(dir).session_id, id, 'the checkout lock still names the first chat');
+      // Continuing another chat of the checkout while its chat is active is refused (no worktree is made for a resume).
+      const other = readSessions(dir).find((c) => c.id !== id && !c.worktree_id);
       if (other) {
         const c = await api(ui, 'POST', `/api/chats/${other.id}/continue`);
         assert.equal(c.status, 409);
         assert.equal(c.json.error.code, 'chat-active');
       }
-      assert.equal(fake.runs().length, 1, 'only one claude was spawned');
     } finally {
+      if (second) await api(ui, 'POST', `/api/repos/${second.repoId}/chats/${second.id}/stop`, { body: { removeWorktree: true } });
       await stopChat(ui, ev, id);
     }
   });

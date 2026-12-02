@@ -30,7 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" -q '.[].filename')
-          if printf '%s\n' "$files" | grep -qE '^(packages/cli/|packages/ui/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.github/workflows/(cli|publish)\.yml$)'; then
+          if printf '%s\n' "$files" | grep -qE '^(packages/cli/|packages/ui/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|scripts/a11y|\.github/workflows/(cli|publish)\.yml$)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
@@ -38,8 +38,8 @@ jobs:
 
   # Every supported Node line (engines.node >=22): 22 and 24 are maintenance LTS, 26 is the active LTS.
   # The oldest (22) and newest (26) supported Node on Linux, plus Windows on 22 (where path bugs show up). macOS is
-  # left out: the suite is run there locally before every PR. The UI typecheck, format check and UI build run once,
-  # on the Linux Node 22 job.
+  # left out: the suite is run there locally before every PR. The UI typecheck, format check, UI build and the
+  # accessibility check run once, on the Linux Node 22 job.
   test:
     name: test (Node ${{ matrix.node }}, ${{ matrix.os }})
     needs: changes
@@ -72,6 +72,13 @@ jobs:
       # Build plus the 400 KB gzip size check (check-ui.mjs).
       - if: matrix.full
         run: node packages/cli/scripts/build-ui.mjs
+      # The accessibility check (scripts/a11y.mjs): axe-core over every page and state in headless Chromium, WCAG 2.1 AA.
+      # Chromium is installed with the playwright-core already in the lockfile (about 150 MB; add a cache of
+      # ~/.cache/ms-playwright if this ever makes the job slow). The UI is already built above.
+      - if: matrix.full
+        run: pnpm exec playwright-core install --with-deps chromium
+      - if: matrix.full
+        run: pnpm a11y --no-build
 
   # The hook scripts copied into repos promise Node 18 (docs/install.md, the hooks' own "needs Node.js 18" message),
   # while the CLI needs 22. Like a teammate on an old Node: the tests and the CLI run on 22, and every vendored hook

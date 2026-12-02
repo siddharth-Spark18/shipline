@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { FIXTURES } from '../helpers.mjs';
-import { classifyHookMessage, guardDenial, hookSystemMessage, jiraStatus } from '../../src/ui/stream.mjs';
+import { classifyHookMessage, guardDenial, hookSystemMessage, initMcpServers, jiraServer, jiraStatus } from '../../src/ui/stream.mjs';
 
 const REMINDER = 'Shipline reminder: the "Plan" stage isn\'t done yet (warn mode).';
 
@@ -104,7 +104,8 @@ describe('jiraStatus', () => {
     assert.equal(jiraStatus(atl('needs-auth')), 'needs-auth');
     assert.equal(jiraStatus(atl('connected')), 'connected');
     assert.equal(jiraStatus(atl('failed')), 'failed');
-    assert.equal(jiraStatus(atl('pending')), 'failed', 'an unknown status counts as failed');
+    assert.equal(jiraStatus(atl('pending')), 'connected', 'a claude.ai connector still connecting counts as connected');
+    assert.equal(jiraStatus(atl('weird')), 'failed', 'an unknown status counts as failed');
     assert.equal(jiraStatus([{ name: 'shipline_ui', status: 'connected' }]), 'missing');
     assert.equal(jiraStatus([]), 'missing');
     assert.equal(jiraStatus(null), null, 'no system/init yet');
@@ -119,5 +120,50 @@ describe('jiraStatus', () => {
       jiraStatus([{ name: 'JIRA', status: 'needs-auth' }, { name: 'atlassian', status: 'failed' }]),
       'needs-auth',
     );
+  });
+});
+
+describe('jiraServer', () => {
+  test('{ name, status } for the matched server: each status, and missing with no name', () => {
+    const atl = (status) => [{ name: 'shipline_ui', status: 'connected' }, { name: 'claude.ai Atlassian', status, source: 'claudeai' }];
+    assert.deepEqual(jiraServer(atl('connected')), { name: 'claude.ai Atlassian', status: 'connected' });
+    assert.deepEqual(jiraServer(atl('needs-auth')), { name: 'claude.ai Atlassian', status: 'needs-auth' });
+    assert.deepEqual(jiraServer(atl('pending')), { name: 'claude.ai Atlassian', status: 'connected' });
+    assert.deepEqual(
+      jiraServer([{ name: 'jira-a', status: 'failed' }, { name: 'claude.ai Atlassian', status: 'pending' }]),
+      { name: 'claude.ai Atlassian', status: 'connected' },
+    );
+    assert.deepEqual(jiraServer([{ name: 'shipline_ui', status: 'connected' }]), { name: null, status: 'missing' });
+    assert.deepEqual(jiraServer([]), { name: null, status: 'missing' });
+  });
+
+  test('several matches: the first connected one, otherwise the first match', () => {
+    assert.deepEqual(
+      jiraServer([{ name: 'jira-local', status: 'failed' }, { name: 'claude.ai Atlassian', status: 'connected' }, { name: 'jira-2', status: 'connected' }]),
+      { name: 'claude.ai Atlassian', status: 'connected' },
+    );
+    assert.deepEqual(
+      jiraServer([{ name: 'JIRA', status: 'needs-auth' }, { name: 'atlassian', status: 'failed' }]),
+      { name: 'JIRA', status: 'needs-auth' },
+    );
+  });
+
+  test('no list yet is null, and jiraStatus is its status', () => {
+    assert.equal(jiraServer(null), null);
+    assert.equal(jiraServer(undefined), null);
+    assert.equal(jiraServer('x'), null);
+    assert.equal(jiraStatus(null), null);
+    assert.equal(jiraStatus([{ name: 'atlassian', status: 'connected' }]), jiraServer([{ name: 'atlassian', status: 'connected' }]).status);
+  });
+});
+
+describe('initMcpServers', () => {
+  test('the mcp_servers list of a system/init event, else null', () => {
+    const list = [{ name: 'a', status: 'connected' }];
+    assert.deepEqual(initMcpServers({ type: 'system', subtype: 'init', mcp_servers: list }), list);
+    assert.equal(initMcpServers({ type: 'system', subtype: 'init' }), null);
+    assert.equal(initMcpServers({ type: 'system', subtype: 'status', mcp_servers: list }), null);
+    assert.equal(initMcpServers({ type: 'result', mcp_servers: list }), null);
+    assert.equal(initMcpServers(null), null);
   });
 });

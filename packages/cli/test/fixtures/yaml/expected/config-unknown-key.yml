@@ -1,23 +1,19 @@
 # Shipline config. Edit by hand or run /shipline-setup in Claude Code.
 
-# {key} = ticket key (Jira key, or issue-123 for GitHub; dropped when there is no ticket), {slug} = short task name, {type} = workflow id.
+# {key} = ticket key (PROJ-12, or issue-123 for an issue number; dropped when there is no ticket), {slug} = short task name, {type} = the task type Claude picks (feat, fix, chore, docs or refactor).
 branch_pattern: "{type}/{key}-{slug}"
 
-# Where tickets live: none | github | jira. With none (the default) the ticket stage is skipped. Jira is read
-# through the Atlassian MCP when it is connected; GitHub Issues through the `gh` CLI. Shipline ships no tracker
-# code and only reads tickets. Any other value skips the ticket stage too.
-tracker: jira
-
-# Optional. The verify stage runs only the commands you set here. `init` fills them in from the repo's files.
+# Optional. `stage.mjs check` (the Test step) runs only the commands you set here. `init` fills them in from the repo's files.
 commands:
   test: ""
   lint: ""
   build: ""
   typecheck: pnpm tsc
 
-# Set to `done` by /shipline-setup (a top-level key `setup: done`) once the rules have been tailored to this repo.
-# Until then Shipline reminds you that it is using its default rules.
+# Optional. Show only this Jira project's tickets in the UI's New chat list (for example PROJ). Left out, it lists your open tickets from every project.
+# jira_project: PROJ
 
 artifact_root: docs/shipline
 team_owner: platform
 folder_pattern: "{key}-{slug}"
+tracker: jira

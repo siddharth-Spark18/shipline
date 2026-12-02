@@ -61,7 +61,7 @@ describe('status and diagnostics', () => {
     assert.deepEqual(status.json, {
       mode: 'repo',
       uiVersion: pkg,
-      repoVersion: { package: pkg, interface: INTERFACE, files, excluded: [] },
+      repoVersion: { package: pkg, interface: INTERFACE, files, excluded: ['.claude/agents/wireframe-proposer.md'] },
       versionState: 'same',
       root: dir,
       storeDir: storeOf(dir),
@@ -181,10 +181,10 @@ describe('cookie check', () => {
 });
 
 describe('Origin check on POST', () => {
-  const body = { files: [{ kind: 'rules', id: 'plan', text: 'x', baseHash: 'nope' }] };
+  const body = { files: [{ kind: 'config', model: {}, baseHash: 'nope' }] };
 
   test('a POST with no Origin gives 403', async () => {
-    for (const p of ['/api/setup/preview', '/api/setup/save', '/api/setup/workflows']) {
+    for (const p of ['/api/setup/preview', '/api/setup/save', '/api/setup/agents']) {
       const r = await api(ui, 'POST', p, { body, origin: null });
       assert.equal(r.status, 403, p);
       assert.equal(r.json.error.code, 'bad-origin');
@@ -206,12 +206,12 @@ describe('Origin check on POST', () => {
   });
 
   test('a POST with the server\'s own Origin passes the check', async () => {
-    const r = await api(ui, 'POST', '/api/setup/preview', { body: { files: [{ kind: 'rules', id: 'plan', text: 'x', baseHash: null }] } });
+    const r = await api(ui, 'POST', '/api/setup/preview', { body: { files: [{ kind: 'config', model: {}, baseHash: null }] } });
     assert.equal(r.status, 200);
   });
 
   test('a request body over 1 MB gives 413', async () => {
-    const big = JSON.stringify({ files: [{ kind: 'rules', id: 'plan', text: 'x'.repeat(1024 * 1024 + 10), baseHash: null }] });
+    const big = JSON.stringify({ files: [{ kind: 'config', model: { x: 'x'.repeat(1024 * 1024 + 10) }, baseHash: null }] });
     const r = await api(ui, 'POST', '/api/setup/preview', { body: big });
     assert.equal(r.status, 413);
     assert.equal(r.json.error.code, 'too-large');
@@ -247,7 +247,7 @@ describe('dev origin', () => {
   test('SHIPLINE_UI_DEV_ORIGIN is accepted as an Origin', async () => {
     const dev = await startUi(dir, { env: { SHIPLINE_UI_DEV_ORIGIN: 'http://localhost:5173' } });
     try {
-      const body = { files: [{ kind: 'rules', id: 'plan', text: 'x', baseHash: null }] };
+      const body = { files: [{ kind: 'config', model: {}, baseHash: null }] };
       assert.equal((await api(dev, 'POST', '/api/setup/preview', { body, origin: 'http://localhost:5173' })).status, 200);
       assert.equal((await api(dev, 'POST', '/api/setup/preview', { body, origin: 'http://localhost:5174' })).status, 403);
     } finally {

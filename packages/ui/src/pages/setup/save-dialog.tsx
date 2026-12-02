@@ -15,20 +15,16 @@ import {
   statusFromDiff,
   type ChangeEntry,
 } from '@/components/changes-view';
-import type { ImpactEntry, PreviewFile, PreviewResponse, ValidationIssue } from '@/lib/types';
+import type { PreviewFile, PreviewResponse, ValidationIssue } from '@/lib/types';
 
 export function fileLabel(f: { kind: string; id?: string }): string {
   switch (f.kind) {
     case 'config':
       return 'config.yml';
-    case 'workflow':
-      return `workflows/${f.id}.yml`;
     case 'agent':
       return `.claude/agents/${f.id}.md`;
-    case 'ci':
-      return '.github/workflows/shipline.yml';
     default:
-      return `rules/${f.id}.md`;
+      return f.kind;
   }
 }
 
@@ -36,25 +32,6 @@ export const isError = (i: ValidationIssue) => i.severity !== 'warning';
 
 export function previewHasErrors(preview: PreviewResponse | undefined): boolean {
   return !!preview?.files.some((f) => f.errors.some(isError));
-}
-
-function taskName(t: ImpactEntry['task']): string {
-  if (typeof t === 'string') return t;
-  return t.slug ?? t.dir ?? t.title ?? 'task';
-}
-
-function impactText(e: ImpactEntry): string {
-  const parts: string[] = [];
-  if (e.reordered) parts.push('keeps old order');
-  if (e.added.length)
-    parts.push(
-      `will not get ${e.added.length === 1 ? 'stage' : 'stages'} ${e.added.map((s) => `\`${s}\``).join(', ')}`,
-    );
-  if (e.removed.length)
-    parts.push(
-      `keeps ${e.removed.length === 1 ? 'stage' : 'stages'} ${e.removed.map((s) => `\`${s}\``).join(', ')}`,
-    );
-  return `${taskName(e.task)}: ${parts.join('; ') || 'keeps its stage list'}`;
 }
 
 function Issues({ issues }: { issues: ValidationIssue[] }) {
@@ -123,24 +100,13 @@ export interface SaveDialogProps {
   saveIssues: ValidationIssue[];
   /** A 409 `changed` / `exists` response: the files on disk are not the ones that were loaded. */
   conflict: boolean;
-  removedStages: { workflow: string; stage: string }[];
   onSave: () => void;
   onReload: () => void;
-  /** Reviewing a workflow draft from /shipline-workflow-designer instead of the page's own edits. */
-  draft?: {
-    /** The workflow file (or a rules file the draft carries) changed since the draft was made. */
-    stale: boolean;
-    staleRules: string[];
-    /** Save again, replacing what changed on disk. Shown instead of Save while the draft is stale. */
-    onOverwrite: () => void;
-    onDiscard: () => void;
-    discarding: boolean;
-  };
 }
 
-/** Shows the diff, removed comments, open-task impact and errors before anything is written. */
+/** Shows the diff, removed comments and errors before anything is written. */
 export function SaveDialog(props: SaveDialogProps) {
-  const { preview, readOnly, draft } = props;
+  const { preview, readOnly } = props;
   const blocked =
     readOnly ||
     props.previewLoading ||
@@ -154,11 +120,9 @@ export function SaveDialog(props: SaveDialogProps) {
       {/* One column that may shrink below its content: long diff lines scroll inside the diff, not widen the dialog. */}
       <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>{draft ? 'Review workflow draft' : 'Review changes'}</DialogTitle>
+          <DialogTitle>Review changes</DialogTitle>
           <DialogDescription>
-            {draft
-              ? 'Claude drafted this. Nothing is written to the repo until you save. Shipline never commits for you.'
-              : 'Nothing is written until you save. Shipline never commits for you.'}
+            Nothing is written until you save. Shipline never commits for you.
           </DialogDescription>
         </DialogHeader>
 
@@ -173,46 +137,11 @@ export function SaveDialog(props: SaveDialogProps) {
                 </AlertDescription>
               </Alert>
             )}
-            {draft?.stale && (
-              <Alert variant="destructive">
-                <AlertTitle>This workflow changed since the draft was made</AlertTitle>
-                <AlertDescription>
-                  Saving the draft replaces the current file
-                  {draft.staleRules.length > 0
-                    ? `, and the rules for ${draft.staleRules.join(', ')}`
-                    : ''}
-                  . The diff below shows what would change. Overwrite, or Cancel and decide later.
-                </AlertDescription>
-              </Alert>
-            )}
             {props.previewLoading && (
               <p className="text-sm text-muted-foreground">Preparing preview...</p>
             )}
             {props.previewError && (
               <p className="text-sm text-destructive">{props.previewError.message}</p>
-            )}
-
-            {preview && preview.impact.length > 0 && (
-              <Alert>
-                <AlertTitle>Open tasks that keep the old stage list</AlertTitle>
-                <AlertDescription>
-                  <ul className="mt-1 list-disc pl-4">
-                    {preview.impact.map((e, i) => (
-                      <li key={i}>{impactText(e)}</li>
-                    ))}
-                  </ul>
-                  <p className="mt-1">
-                    Shipline never edits a manifest. These tasks continue with their own list.
-                  </p>
-                </AlertDescription>
-              </Alert>
-            )}
-
-            {props.removedStages.length > 0 && (
-              <p className="text-sm text-muted-foreground">
-                Removed stages leave their rules files in place:{' '}
-                {props.removedStages.map((r) => `${r.stage} (${r.workflow})`).join(', ')}.
-              </p>
             )}
 
             {preview && <FileNotes files={preview.files} />}
@@ -245,28 +174,12 @@ export function SaveDialog(props: SaveDialogProps) {
         </ScrollArea>
 
         <DialogFooter>
-          {draft && (
-            <Button
-              variant="outline"
-              className="sm:mr-auto"
-              disabled={draft.discarding || props.saving}
-              onClick={draft.onDiscard}
-            >
-              {draft.discarding ? 'Discarding...' : 'Discard draft'}
-            </Button>
-          )}
           <Button variant="outline" onClick={() => props.onOpenChange(false)}>
             Cancel
           </Button>
-          {draft?.stale ? (
-            <Button variant="destructive" disabled={blocked} onClick={draft.onOverwrite}>
-              {props.saving ? 'Saving...' : 'Overwrite'}
-            </Button>
-          ) : (
-            <Button disabled={blocked} onClick={props.onSave}>
-              {props.saving ? 'Saving...' : 'Save'}
-            </Button>
-          )}
+          <Button disabled={blocked} onClick={props.onSave}>
+            {props.saving ? 'Saving...' : 'Save'}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

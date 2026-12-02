@@ -1,6 +1,5 @@
 import type {
   AccessIssue,
-  AddWorkflowRequest,
   AgentsChange,
   AgentsPreviewResponse,
   ApiErrorEnvelope,
@@ -8,12 +7,13 @@ import type {
   ChatCommand,
   ChatControls,
   ChatEarlier,
-  CiChange,
   ClaimBody,
-  CiPreviewResponse,
   ChatDetail,
   ChatListItem,
   ChatsResponse,
+  NewChatInfo,
+  WorktreeResult,
+  WorktreeRow,
   HealthData,
   Diagnostics,
   FileMode,
@@ -21,8 +21,6 @@ import type {
   ImageData,
   InstallBase,
   InstallInfo,
-  InstallPreview,
-  InstallSelection,
   PairResponse,
   PreviewResponse,
   PickedControls,
@@ -33,13 +31,13 @@ import type {
   SaveResponse,
   SetControlsResponse,
   SetupData,
+  TicketsData,
   Overview,
   Preferences,
   Project,
+  PullRequest,
   Status,
   TasksData,
-  WorkflowAction,
-  WorkflowDraftInfo,
 } from '@/lib/types';
 
 /** The server's error envelope, raised as an exception. */
@@ -165,7 +163,8 @@ export const api = {
   removeProject: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/projects/${encodeURIComponent(id)}`),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
-  setPreferences: (body: Preferences) => request<Preferences>('POST', '/api/preferences', body),
+  setPreferences: (body: Partial<Preferences>) =>
+    request<Preferences>('POST', '/api/preferences', body),
   remote: () => request<RemoteInfo>('GET', '/api/remote'),
   setRemote: (enabled: boolean) => request<RemoteInfo>('POST', '/api/remote', { enabled }),
   createPairing: () => request<PairResponse>('POST', '/api/remote/pair'),
@@ -178,51 +177,21 @@ export const api = {
   previewSetup: (req: SaveRequest) =>
     repoRequest<PreviewResponse>('POST', '/api/setup/preview', req),
   saveSetup: (req: SaveRequest) => repoRequest<SaveResponse>('POST', '/api/setup/save', req),
-  markSetupDone: () => repoRequest<{ ok: true }>('POST', '/api/setup/mark-done'),
-  /** Workflow drafts left by /shipline-workflow-designer, awaiting review. */
-  drafts: () => repoRequest<WorkflowDraftInfo[]>('GET', '/api/setup/drafts'),
-  previewDraft: (workflowId: string) =>
-    repoRequest<PreviewResponse>(
-      'POST',
-      `/api/setup/drafts/${encodeURIComponent(workflowId)}/preview`,
-    ),
-  /** 409 `draft-stale` unless `overwrite` is true and the workflow changed since the draft was made. */
-  saveDraft: (workflowId: string, overwrite: boolean) =>
-    repoRequest<SaveResponse>('POST', `/api/setup/drafts/${encodeURIComponent(workflowId)}/save`, {
-      overwrite,
-    }),
-  discardDraft: (workflowId: string) =>
-    repoRequest<{ ok: true }>(
-      'POST',
-      `/api/setup/drafts/${encodeURIComponent(workflowId)}/discard`,
-    ),
-  workflowAction: (req: WorkflowAction) =>
-    repoRequest<{ ok: true }>('POST', '/api/setup/workflows', req),
-  createWorkflow: (id: string, name: string) =>
-    repoRequest<{ ok: true }>('POST', '/api/setup/workflows', { action: 'create', id, name }),
   agentsPreview: (req: AgentsChange) =>
     repoRequest<AgentsPreviewResponse>('POST', '/api/setup/agents?preview=1', req),
   agentsApply: (req: AgentsChange) => repoRequest<unknown>('POST', '/api/setup/agents', req),
-  addWorkflowPreview: (req: AddWorkflowRequest) =>
-    repoRequest<AgentsPreviewResponse & { paths: string[] }>(
-      'POST',
-      '/api/setup/add-workflow?preview=1',
-      req,
-    ),
-  addWorkflow: (req: AddWorkflowRequest) =>
-    repoRequest<unknown>('POST', '/api/setup/add-workflow', req),
   installInfo: () => repoRequest<InstallInfo>('GET', '/api/install/info'),
-  installPreview: (selection: InstallSelection) =>
-    repoRequest<InstallPreview>('POST', '/api/install/preview', { selection }),
-  install: (selection: InstallSelection, base: InstallBase) =>
-    repoRequest<{ installed: true; nextSteps: string[] }>('POST', '/api/install', {
-      selection,
-      base,
-    }),
-  ciPreview: (req: CiChange) =>
-    repoRequest<CiPreviewResponse>('POST', '/api/setup/ci?preview=1', req),
-  ciApply: (req: CiChange) => repoRequest<unknown>('POST', '/api/setup/ci', req),
+  install: (base: InstallBase) =>
+    repoRequest<{ installed: true; nextSteps: string[] }>('POST', '/api/install', { base }),
   tasks: () => repoRequest<TasksData>('GET', '/api/tasks'),
+  /** Your open Jira tickets (the cached list; a stale one starts a background fetch). */
+  tickets: () => repoRequest<TicketsData>('GET', '/api/tickets'),
+  /** What is known about the tickets (the Jira site, mostly), without starting a fetch. */
+  ticketsPeek: () => repoRequest<TicketsData>('GET', '/api/tickets?peek=1'),
+  /** Starts a fetch whatever the list's age. */
+  refreshTickets: () => repoRequest<TicketsData>('POST', '/api/tickets/refresh'),
+  /** The pull request of the repo's current branch, or null. */
+  pr: () => repoRequest<PullRequest | null>('GET', '/api/pr'),
   file: (path: string, mode: FileMode) =>
     repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),
@@ -258,8 +227,9 @@ export const api = {
       'DELETE',
       `/api/chats/${encodeURIComponent(id)}/queue${queueId !== undefined ? `?id=${queueId}` : ''}`,
     ),
+  /** `repoId` is the project the chat runs in: the worktree's when another chat was active. */
   createChat: (message: string, images: ImageData[] = []) =>
-    repoRequest<{ id: string }>('POST', '/api/chats', {
+    repoRequest<{ id: string; repoId: string }>('POST', '/api/chats', {
       message,
       ...(images.length > 0 ? { images } : {}),
     }),
@@ -291,8 +261,24 @@ export const api = {
       'POST',
       `/api/chats/${encodeURIComponent(id)}/shell/${encodeURIComponent(runId)}/stop`,
     ),
-  stopChat: (id: string) =>
-    repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/stop`),
+  /** `removeWorktree` ends the chat and removes its worktree too (refused when it isn't safe, unless `force`). */
+  stopChat: (id: string, opts?: { removeWorktree?: boolean; force?: boolean }) =>
+    repoRequest<{ ok: true; worktree?: WorktreeResult }>(
+      'POST',
+      `/api/chats/${encodeURIComponent(id)}/stop`,
+      opts,
+    ),
+  /** How many chats run here and whether the next one gets a worktree. */
+  newInfo: () => repoRequest<NewChatInfo>('GET', '/api/chats/new-info'),
+  worktrees: () => request<WorktreeRow[]>('GET', '/api/worktrees'),
+  removeWorktree: (repoId: string, force = false) =>
+    request<WorktreeResult>(
+      'DELETE',
+      `/api/worktrees/${encodeURIComponent(repoId)}`,
+      force ? { force: true } : {},
+    ),
+  /** The URL of a file's bytes (task wireframes and images), for an iframe or an img. */
+  rawFileUrl: (path: string) => repoPath(`/api/file?path=${encodeURIComponent(path)}&raw=1`),
   interruptChat: (id: string) =>
     repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/interrupt`),
   killChat: (id: string) =>

@@ -1,27 +1,9 @@
-// Plan item 16: the guard's lost-task warning and visible warn reminders (Goals 2 and 3), on a real temp repo.
-// Phase 1: tasks and state live in the store ($SHIPLINE_HOME/projects/<encoded>/), task paths are absolute,
-// and {artifact_root} allow_paths entries never match (the guard filters them out).
+// The guard's lost-task warning, and that a step order never blocks anything, on a real temp repo.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, stage, storeOf } from './helpers.mjs';
-
-const WARN_WORKFLOW = `id: spike
-name: Spike
-stages:
-  - id: explore
-    name: Explore
-    artifact: notes.md
-    enforcement: warn
-    blocks:
-      - tools: 'Edit|Write'
-        allow_paths: ["{artifact_root}/**"]
-      - bash: '\\bgit\\s+commit\\b'
-  - id: build
-    name: Build
-    enforcement: guide
-`;
 
 let dir;
 let task; // { dir, branch } of the feature task started by session s1 (dir is the absolute store path)
@@ -37,19 +19,18 @@ const edit = (session, file = 'src/a.js') => ({
 
 const lostMessage = (branch, taskDir) =>
   `Shipline: branch ${branch} belongs to unfinished task ${taskDir}, but this session isn't tracking it, ` +
-  `so its stage rules are not enforced. Run: node .shipline/bin/stage.mjs resume ${taskDir}`;
+  `so its progress isn't shown. Run: node .shipline/bin/stage.mjs resume ${taskDir}`;
 
 before(() => {
   dir = makeRepo({ commitInit: true });
-  writeFileSync(path.join(dir, '.shipline', 'workflows', 'spike.yml'), WARN_WORKFLOW);
-  const r = stage(dir, ['start', '--workflow', 'feature', '--title', 'Add export'], 's1');
+  const r = stage(dir, ['start', '--title', 'Add export'], 's1');
   assert.equal(r.code, 0, r.stderr);
   const taskDir = path.join(storeOf(dir), 'tasks', 'add-export');
-  assert.ok(r.stdout.includes(`Started Feature task in ${taskDir}`), r.stdout);
+  assert.ok(r.stdout.includes(`Started feat task in ${taskDir}`), r.stdout);
   const manifest = JSON.parse(readFileSync(path.join(taskDir, 'manifest.json'), 'utf8'));
   task = { dir: taskDir, branch: manifest.task.branch };
   assert.ok(!existsSync(path.join(dir, 'docs')), 'nothing is written to the repo');
-  assert.equal(task.branch, 'feature/add-export');
+  assert.equal(task.branch, 'feat/add-export');
   // stage.mjs only suggests the branch; it doesn't create it.
   git(dir, 'switch', '-q', '-c', task.branch);
 });
@@ -96,7 +77,8 @@ describe('lost-task warning', () => {
     const file = path.join(task.dir, 'manifest.json');
     const original = readFileSync(file, 'utf8');
     const m = JSON.parse(original);
-    for (const s of m.stages) s.status = 'done';
+    for (const s of m.steps) s.status = 'done';
+    m.complete = true;
     writeFileSync(file, JSON.stringify(m));
     try {
       const r = hook(dir, 'guard.mjs', edit('s4'));
@@ -126,57 +108,17 @@ describe('lost-task warning', () => {
   });
 });
 
-describe('enforcement output', () => {
-  test('a block stage denies with the unchanged output and the "Shipline (" prefix', () => {
-    // Feature: the plan stage (block) isn't done, so a source edit is held back.
+describe('no step order is enforced', () => {
+  test('a source edit and a commit in the first step are not denied', () => {
     const r = hook(dir, 'guard.mjs', edit('s1'));
     assert.equal(r.code, 0);
-    assert.deepEqual(Object.keys(r.json), ['hookSpecificOutput']);
-    const h = r.json.hookSpecificOutput;
-    assert.equal(h.hookEventName, 'PreToolUse');
-    assert.equal(h.permissionDecision, 'deny');
-    assert.ok(h.permissionDecisionReason.startsWith('Shipline ('), h.permissionDecisionReason);
-    assert.equal(
-      h.permissionDecisionReason,
-      'Shipline (Feature workflow, task add-export): Edit on src/a.js needs the "Plan" stage to be done first. ' +
-        'Finish it, then record it with: node .shipline/bin/stage.mjs advance. Do not work around this; tell the developer what is missing.',
-    );
-  });
-
-  test('an artifact write (in the store, outside the repo) is allowed in a block stage', () => {
-    const r = hook(dir, 'guard.mjs', edit('s1', `${task.dir}/plan.md`));
     assert.equal(r.stdout, '');
+    const c = hook(dir, 'guard.mjs', { session_id: 's1', cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m wip' } });
+    assert.equal(c.stdout, '');
   });
 
-  test('a warn stage outputs both systemMessage and additionalContext', () => {
-    const r0 = stage(dir, ['start', '--workflow', 'spike', '--title', 'Try it'], 'w1');
-    assert.equal(r0.code, 0, r0.stderr);
-    const r = hook(dir, 'guard.mjs', edit('w1'));
-    assert.equal(r.code, 0);
-    const msg =
-      'Shipline (Spike workflow, task try-it): Edit on src/a.js needs the "Explore" stage to be done first. ' +
-      'Finish it, then record it with: node .shipline/bin/stage.mjs advance.';
-    assert.deepEqual(r.json, {
-      systemMessage: `Shipline reminder: ${msg}`,
-      hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `Reminder: ${msg}` },
-    });
-
-    const bash = hook(dir, 'guard.mjs', { session_id: 'w1', cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m wip' } });
-    assert.ok(bash.json.systemMessage.startsWith('Shipline reminder: Shipline (Spike workflow'));
-    assert.ok(bash.json.hookSpecificOutput.additionalContext.startsWith('Reminder: '));
-    assert.equal(bash.json.hookSpecificOutput.permissionDecision, undefined);
-  });
-
-  test('an old {artifact_root} allow_paths entry never matches: an in-repo docs/shipline write is still held back', () => {
-    // spike.yml's explore stage allows only "{artifact_root}/**"; the guard drops that entry.
-    const r = hook(dir, 'guard.mjs', edit('w1', 'docs/shipline/try-it/notes.md'));
-    assert.equal(r.code, 0);
-    assert.ok(r.json.systemMessage.startsWith('Shipline reminder: Shipline (Spike workflow'), r.stdout);
-    assert.match(r.json.systemMessage, /Edit on docs\/shipline\/try-it\/notes\.md/);
-  });
-
-  test('a call the warn rule does not match prints nothing', () => {
-    const r = hook(dir, 'guard.mjs', { session_id: 'w1', cwd: dir, tool_name: 'Bash', tool_input: { command: 'ls' } });
+  test('an artifact write (in the store, outside the repo) is allowed', () => {
+    const r = hook(dir, 'guard.mjs', edit('s1', `${task.dir}/plan.md`));
     assert.equal(r.stdout, '');
   });
 });

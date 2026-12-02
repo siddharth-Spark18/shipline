@@ -1,9 +1,10 @@
-import { StageTrail } from '@/components/stage-dots';
+import { GitBranchIcon } from 'lucide-react';
+import { StepTrail } from '@/components/stage-dots';
 import type { ChatListItem, Project, WaitingReason } from '@/lib/types';
 
 export const WAITING_LABEL: Record<WaitingReason, string> = {
   permission: 'Permission needed',
-  question: 'Question or confirmation waiting',
+  question: 'Question waiting',
   error: 'Stopped with an error',
 };
 
@@ -20,7 +21,7 @@ export function projectLabel(p: Pick<Project, 'name' | 'groupName'> | undefined)
 }
 
 /**
- * What one chat shows in the flat list: title and waiting dot, then its project, workflow and stage dots. The sidebar
+ * What one chat shows in the flat list: title and waiting dot, then its project, task type and step dots. The sidebar
  * wraps it in a menu button, the phone's Chats tab in a 64px row.
  */
 export function ChatRow({
@@ -51,9 +52,20 @@ export function ChatRow({
       >
         <span className="min-w-0 flex-1 truncate">
           {projectLabel(project)}
-          {chat.task ? ` · ${chat.task.workflow}` : ''}
+          {chat.worktree?.branch ? ` · ${chat.worktree.branch}` : ''}
+          {chat.task?.type ? ` · ${chat.task.type}` : ''}
         </span>
-        {chat.task && <StageTrail stages={chat.task.stages} />}
+        {chat.worktree && (
+          <span
+            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-current/30 px-1 text-[10px] leading-4"
+            title={`Runs in its own git worktree: ${chat.worktree.path}`}
+          >
+            <GitBranchIcon className="size-2.5" aria-hidden />
+            worktree
+          </span>
+        )}
+        {chat.worktreeRemoved && <span className="shrink-0">worktree removed</span>}
+        {chat.task && chat.task.steps.length > 0 && <StepTrail steps={chat.task.steps} />}
       </div>
     </div>
   );

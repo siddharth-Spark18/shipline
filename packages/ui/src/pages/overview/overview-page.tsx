@@ -15,7 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { StageTrail } from '@/components/stage-dots';
+import { StepTrail } from '@/components/stage-dots';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import { useOverview } from '@/lib/queries';
@@ -54,9 +54,9 @@ const Empty = ({ children }: { children: ReactNode }) => (
 const rowClass =
   'flex min-h-12 w-full min-w-0 items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left text-sm hover:bg-muted active:bg-muted';
 
-/** The current stage of a task: the first one that isn't done or skipped. */
-const currentStage = (stages: Overview['tasks'][number]['stages']) =>
-  stages.find((s) => s.status === 'in_progress') ?? stages.find((s) => s.status === 'pending');
+/** The step a task is at. */
+const currentStep = (steps: Overview['tasks'][number]['steps']) =>
+  steps.find((s) => s.status === 'current') ?? steps.find((s) => s.status === 'pending');
 
 interface Group {
   key: string;
@@ -117,9 +117,6 @@ function ProjectCard({
       </div>
       <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
         {state && <span className={cn(p.state !== 'install' && 'text-destructive')}>{state}</span>}
-        {p.state === 'ok' && !p.setupDone && (
-          <span className="text-notice-reminder">Setup not done</span>
-        )}
         {p.state === 'ok' && (
           <span>
             {p.unfinished} unfinished {p.unfinished === 1 ? 'task' : 'tasks'}
@@ -257,7 +254,7 @@ export function OverviewPage({
                   </h3>
                   <ul className="flex flex-col gap-2">
                     {(tasksByProject.get(p.id) ?? []).map((t) => {
-                      const stage = currentStage(t.stages);
+                      const step = currentStep(t.steps);
                       return (
                         <li key={t.dir}>
                           <button
@@ -268,11 +265,11 @@ export function OverviewPage({
                             <div className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="truncate font-medium">{t.title || t.slug}</span>
                               <span className="truncate text-xs text-muted-foreground">
-                                {t.workflow}
-                                {stage ? ` · ${stage.name}` : ''}
+                                {t.type ?? 'task'}
+                                {step ? ` · ${step.name}` : ''}
                               </span>
                             </div>
-                            <StageTrail stages={t.stages} />
+                            <StepTrail steps={t.steps} />
                           </button>
                         </li>
                       );

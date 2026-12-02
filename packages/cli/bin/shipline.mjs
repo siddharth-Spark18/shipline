@@ -38,21 +38,18 @@ The target folder is the current directory, or the one given with --dir <path>.`
 const DIR = '  --dir <path>   Target folder (default: the current directory)';
 const COMMANDS = {
   init: {
-    flags: { '--yes': 'yes', '-y': 'yes', '--dry-run': 'dryRun', '--terminal': 'terminal' },
-    help: `Usage: ${NPX} init [--dir <path>] [--yes] [--dry-run] [--terminal]
+    flags: { '--yes': 'yes', '-y': 'yes', '--dry-run': 'dryRun' },
+    help: `Usage: ${NPX} init [--dir <path>] [--dry-run]
 
-Vendors .shipline/, .claude/ files, hooks and a CLAUDE.md section into a repo.
+Vendors .shipline/, .claude/ files, hooks and a CLAUDE.md section into a repo. It asks nothing: it detects the
+test, lint and build commands, installs the defaults (the wireframe-proposer agent only when a UI is detected),
+prints what it wrote and the next step. It aborts with nothing written if any file name collides.
 
 Options:
 ${DIR}
-  -y, --yes      Install the defaults without asking (keeps your own agent files on a name clash)
-  --dry-run      Show what would be created; without a terminal it shows what --yes would install
-  --terminal     Ask the questions here instead of opening the setup wizard in the browser
-  -h, --help     Show this help
-
-In a terminal init opens the setup wizard in your browser. With --terminal it asks the same questions
-here, shows a review of what it will write, and asks before writing. It aborts with nothing written if any
-other file name collides.`,
+  --dry-run      Show what would be created, without writing anything
+  -y, --yes      Accepted and does nothing (init never asks; kept for scripts)
+  -h, --help     Show this help`,
   },
   upgrade: {
     flags: { '--yes': 'yes', '-y': 'yes', '--dry-run': 'dryRun', '--force': 'force', '--all': 'all' },
@@ -189,7 +186,7 @@ if (cmd === 'help') {
   await launchUi(parseUiArgs(rest), VERSION);
 } else if (known) {
   const o = parseArgs(cmd, rest);
-  if (cmd === 'init') process.exitCode = await runInit({ target: o.target, dryRun: Boolean(o.dryRun), yes: Boolean(o.yes), terminal: Boolean(o.terminal) });
+  if (cmd === 'init') process.exitCode = await runInit({ target: o.target, dryRun: Boolean(o.dryRun) });
   else if (cmd === 'upgrade' && o.all) {
     if (o.dirGiven) usageError('--all cannot be used with --dir (see shipline upgrade --help)');
     process.exitCode = await runUpgradeAll({ yes: Boolean(o.yes), dryRun: Boolean(o.dryRun), force: Boolean(o.force) });

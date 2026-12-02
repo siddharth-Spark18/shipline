@@ -1,53 +1,38 @@
-import { useQuery } from '@tanstack/react-query';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Markdown } from '@/components/markdown';
-import { api } from '@/lib/api';
-import { queryKeys } from '@/lib/events';
+import type { ReactNode } from 'react';
+import { cn } from 'cn';
+import { reviewPanel } from '@/lib/review-panel';
 
 export interface FileTarget {
   path: string;
 }
 
-function FileBody({ target }: { target: FileTarget }) {
-  const { data, error, isPending } = useQuery({
-    queryKey: queryKeys.file(target.path, 'content'),
-    queryFn: () => api.file(target.path, 'content'),
-  });
-
-  if (isPending) return <p className="text-sm text-muted-foreground">Loading...</p>;
-  if (error) return <p className="text-sm text-destructive">{error.message}</p>;
-  if (!('content' in data))
-    return <p className="text-sm text-muted-foreground">Binary file, not shown.</p>;
-  if (/\.(md|markdown)$/i.test(data.path)) return <Markdown>{data.content}</Markdown>;
-  return <pre className="font-mono text-xs whitespace-pre-wrap">{data.content}</pre>;
-}
-
-/** Read-only viewer for an artifact (markdown rendered, or plain text), in a dialog. Diffs live in ChangesView. */
-export function FileViewer({
-  target,
-  onClose,
+/**
+ * A file path that opens in the review panel (on its diff when the file changed). It replaces the old read-only dialog:
+ * documents, diffs and files all open in the panel now (see components/review-panel.tsx).
+ */
+export function FileLink({
+  path,
+  line,
+  className,
+  children,
 }: {
-  target: FileTarget | null;
-  onClose: () => void;
+  /** Repo-relative path. */
+  path: string;
+  line?: number;
+  className?: string;
+  children?: ReactNode;
 }) {
   return (
-    <Dialog open={target !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle className="font-mono text-sm break-all">{target?.path}</DialogTitle>
-          <DialogDescription>Read-only view</DialogDescription>
-        </DialogHeader>
-        <ScrollArea className="max-h-[70vh]">
-          <div className="pr-3">{target && <FileBody target={target} />}</div>
-        </ScrollArea>
-      </DialogContent>
-    </Dialog>
+    <button
+      type="button"
+      className={cn(
+        'rounded font-mono underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        className,
+      )}
+      title={`Open ${path} in the review panel`}
+      onClick={() => reviewPanel.open({ kind: 'file', path, line })}
+    >
+      {children ?? path}
+    </button>
   );
 }

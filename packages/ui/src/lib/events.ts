@@ -68,6 +68,10 @@ export const queryKeys = {
   /** The flat chat list across every project. (`chats` above is one project's own list.) */
   allChats: ['all-chats'] as const,
   health: ['health'] as const,
+  /** Chat worktrees (Health). */
+  worktrees: ['worktrees'] as const,
+  /** What the new-chat screen says about worktrees. */
+  newInfo: ['new-info'] as const,
   /** One project's diagnostics, for its Health row. */
   diagnostics: (repoId: string) => ['diagnostics', repoId] as const,
   /** One project's status, for its Health row. */
@@ -157,6 +161,9 @@ export function connectEvents(queryClient: QueryClient): () => void {
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
       // The health dot follows registration, state and waiting changes.
       void queryClient.invalidateQueries({ queryKey: queryKeys.health });
+      // Chats starting and ending change what the new-chat screen says, and Health's worktree list.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.newInfo });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worktrees });
     });
 
     // The palette was changed (by this browser, another tab or a phone).

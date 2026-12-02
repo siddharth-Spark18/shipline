@@ -621,7 +621,15 @@ export function createChats(app) {
 
   // Takes the lock and spawns claude. `message` (and `images`) is the first user message for a new chat.
   // `claudeVersion` is only for the log.
-  async function begin({ id, resume, message, images, claudeVersion, sendQueued: withQueue }) {
+  async function begin({
+    id,
+    resume,
+    message,
+    title,
+    images,
+    claudeVersion,
+    sendQueued: withQueue,
+  }) {
     if (active)
       throw new HttpError(409, 'chat-active', 'A chat is already active here.', {
         chatId: active.id,
@@ -718,12 +726,17 @@ export function createChats(app) {
     else
       addChat(root, {
         id,
-        title: (message.replace(/\r\n|\r|\n/g, ' ').trim() || 'Image').slice(0, TITLE_LIMIT),
+        title: ((title ?? message).replace(/\r\n|\r|\n/g, ' ').trim() || 'Image').slice(
+          0,
+          TITLE_LIMIT,
+        ),
         created: now,
         last_active: now,
         task_dir: null,
         task_dirs: [],
         status: 'active',
+        // Set when this context is a chat worktree: the shared session list tells its chats apart by it.
+        ...(app.worktreeOf ? { worktree_id: app.id } : {}),
         ...(Object.keys(chat.picked).length ? { controls: { ...chat.picked } } : {}),
       });
     const known = getChat(root, id);
@@ -871,8 +884,16 @@ export function createChats(app) {
     },
 
     // New chat; the UI makes the session uuid.
-    start({ message, images, claudeVersion }) {
-      return begin({ id: crypto.randomUUID(), resume: false, message, images, claudeVersion });
+    // `id` (a uuid) and `title` are given for a worktree chat, whose message starts with a note.
+    start({ message, images, claudeVersion, id, title }) {
+      return begin({
+        id: id || crypto.randomUUID(),
+        resume: false,
+        message,
+        title,
+        images,
+        claudeVersion,
+      });
     },
 
     // Existing chat, same uuid, --resume.

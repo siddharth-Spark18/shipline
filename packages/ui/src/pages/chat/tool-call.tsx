@@ -1,6 +1,9 @@
 import { ChevronRightIcon, WrenchIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { FileLink } from '@/components/file-viewer';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { useRepoRoot } from '@/lib/queries';
+import { repoRelativePath } from '@/lib/review-panel';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { parseQuestions } from '@/pages/chat/question-card';
 import { inputSummary, type ToolItem } from '@/pages/chat/timeline';
@@ -76,8 +79,26 @@ export function ToolCall({ item }: { item: ToolItem }) {
   return <PlainToolCall item={item} />;
 }
 
+const FILE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'Read', 'NotebookEdit']);
+
+/** The repo path an Edit, Write or Read call works on (the review panel opens it), or null. */
+function filePathOf(item: ToolItem, root: string | null): string | null {
+  if (!FILE_TOOLS.has(item.name) || typeof item.input !== 'object' || item.input === null)
+    return null;
+  const i = item.input as Record<string, unknown>;
+  const p =
+    typeof i.file_path === 'string'
+      ? i.file_path
+      : typeof i.notebook_path === 'string'
+        ? i.notebook_path
+        : '';
+  return p ? repoRelativePath(p, root) : null;
+}
+
 function PlainToolCall({ item }: { item: ToolItem }) {
   const mobile = useIsMobile();
+  const root = useRepoRoot();
+  const filePath = filePathOf(item, root);
   const summary = inputSummary(item.name, item.input);
   const badges = (
     <>
@@ -107,41 +128,52 @@ function PlainToolCall({ item }: { item: ToolItem }) {
   const detail = mobile ? detailOf(item) : '';
   return (
     <Collapsible className="group rounded-md">
-      <CollapsibleTrigger
-        className={
-          mobile
-            ? 'flex min-h-11 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted/50'
-            : 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-muted/50'
-        }
-      >
-        <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
-        {mobile ? (
-          <>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="flex min-w-0 items-center gap-1.5">
-                <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="font-medium">{item.name}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                  {summary}
+      <div className="flex items-center gap-1">
+        <CollapsibleTrigger
+          className={
+            mobile
+              ? 'flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted/50'
+              : 'flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-muted/50'
+          }
+        >
+          <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
+          {mobile ? (
+            <>
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="font-medium">{item.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                    {summary}
+                  </span>
                 </span>
+                {detail && (
+                  <span className="truncate pl-5 text-xs text-muted-foreground">{detail}</span>
+                )}
               </span>
-              {detail && (
-                <span className="truncate pl-5 text-xs text-muted-foreground">{detail}</span>
-              )}
-            </span>
-            {badges}
-          </>
-        ) : (
-          <>
-            <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="font-medium">{item.name}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-              {summary}
-            </span>
-            {badges}
-          </>
+              {badges}
+            </>
+          ) : (
+            <>
+              <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="font-medium">{item.name}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                {summary}
+              </span>
+              {badges}
+            </>
+          )}
+        </CollapsibleTrigger>
+        {filePath && (
+          <FileLink
+            path={filePath}
+            className="inline-flex min-h-6 shrink-0 items-center px-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <span aria-hidden>Open</span>
+            <span className="sr-only">Open {filePath} in the review panel</span>
+          </FileLink>
         )}
-      </CollapsibleTrigger>
+      </div>
       <CollapsibleContent className="flex flex-col gap-2 px-2 py-2">
         <div>
           <p className="mb-1 text-xs font-medium text-muted-foreground">Input</p>

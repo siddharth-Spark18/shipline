@@ -16,6 +16,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { DiffView } from '@/components/diff-view';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
+import { reviewPanel } from '@/lib/review-panel';
 import type { Change, ChangeStatus, DiffHunk } from '@/lib/types';
 
 /** A change, optionally with its diff already in hand (the Setup save preview); otherwise it is loaded when expanded. */
@@ -141,16 +142,35 @@ function FileRow({
   entry,
   depth,
   defaultExpanded,
+  onOpenFile,
 }: {
   entry: ChangeEntry;
   depth: number;
   defaultExpanded: boolean;
+  onOpenFile?: (path: string) => void;
 }) {
   const s = STATUS[entry.status];
   const name =
     entry.status === 'renamed' && entry.oldPath
       ? `${baseName(entry.oldPath)} → ${baseName(entry.path)}`
       : baseName(entry.path);
+  // In the review card a row opens the file's diff in the panel instead of expanding inline.
+  if (onOpenFile) {
+    return (
+      <button
+        type="button"
+        className="group flex w-full min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-left text-sm hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        style={{ paddingLeft: `${depth * 0.875 + 0.25}rem` }}
+        title={`Open the diff of ${entry.path}`}
+        onClick={() => onOpenFile(entry.path)}
+      >
+        <s.Icon className={cn('size-4 shrink-0', s.className)} aria-hidden />
+        <span className="min-w-0 flex-1 truncate font-mono text-xs">{name}</span>
+        <span className={cn('shrink-0 text-xs font-medium', s.className)}>{s.label}</span>
+        <Counts entry={entry} />
+      </button>
+    );
+  }
   return (
     <Collapsible defaultOpen={defaultExpanded} className="min-w-0">
       <CollapsibleTrigger
@@ -177,10 +197,12 @@ function FolderRow({
   node,
   depth,
   defaultExpanded,
+  onOpenFile,
 }: {
   node: FolderNode;
   depth: number;
   defaultExpanded: boolean;
+  onOpenFile?: (path: string) => void;
 }) {
   const [open, setOpen] = useState(true);
   return (
@@ -198,7 +220,12 @@ function FolderRow({
         <span className="truncate font-mono text-xs">{node.name}</span>
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <TreeChildren node={node} depth={depth + 1} defaultExpanded={defaultExpanded} />
+        <TreeChildren
+          node={node}
+          depth={depth + 1}
+          defaultExpanded={defaultExpanded}
+          onOpenFile={onOpenFile}
+        />
       </CollapsibleContent>
     </Collapsible>
   );
@@ -208,18 +235,32 @@ function TreeChildren({
   node,
   depth,
   defaultExpanded,
+  onOpenFile,
 }: {
   node: FolderNode;
   depth: number;
   defaultExpanded: boolean;
+  onOpenFile?: (path: string) => void;
 }) {
   return (
     <>
       {node.folders.map((f) => (
-        <FolderRow key={f.name} node={f} depth={depth} defaultExpanded={defaultExpanded} />
+        <FolderRow
+          key={f.name}
+          node={f}
+          depth={depth}
+          defaultExpanded={defaultExpanded}
+          onOpenFile={onOpenFile}
+        />
       ))}
       {node.files.map((e) => (
-        <FileRow key={e.path} entry={e} depth={depth} defaultExpanded={defaultExpanded} />
+        <FileRow
+          key={e.path}
+          entry={e}
+          depth={depth}
+          defaultExpanded={defaultExpanded}
+          onOpenFile={onOpenFile}
+        />
       ))}
     </>
   );
@@ -234,17 +275,25 @@ export function ChangesView({
   changes,
   defaultExpanded = false,
   className,
+  onOpenFile,
 }: {
   changes: ChangeEntry[];
   /** Open every file's diff at first (the save preview). */
   defaultExpanded?: boolean;
   className?: string;
+  /** A row opens that file in the review panel instead of expanding its diff inline. */
+  onOpenFile?: (path: string) => void;
 }) {
   const tree = useMemo(() => buildTree(changes), [changes]);
   if (changes.length === 0) return <p className="text-sm text-muted-foreground">No changes</p>;
   return (
     <div className={cn('flex min-w-0 flex-col', className)}>
-      <TreeChildren node={tree} depth={0} defaultExpanded={defaultExpanded} />
+      <TreeChildren
+        node={tree}
+        depth={0}
+        defaultExpanded={defaultExpanded}
+        onOpenFile={onOpenFile}
+      />
     </div>
   );
 }
@@ -304,7 +353,12 @@ export function ChangesSummary({
       <p className="px-1 text-xs text-muted-foreground">
         {changes.length} uncommitted {changes.length === 1 ? 'file' : 'files'}
       </p>
-      {open && <ChangesView changes={changes} />}
+      {open && (
+        <ChangesView
+          changes={changes}
+          onOpenFile={(path) => reviewPanel.open({ kind: 'changes', path })}
+        />
+      )}
     </div>
   );
 }

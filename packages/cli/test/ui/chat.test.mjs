@@ -4,7 +4,7 @@
 // test/fixtures/fake-claude.mjs; never the real claude.
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CLI_ROOT, git, hook, makeRepo, removeDir, stage, storeOf } from '../helpers.mjs';
@@ -1621,5 +1621,198 @@ describe('interrupt and the queue (C1.5, C1.9)', () => {
       assert.equal((await sendMessage(id, 'direct')).json.error.code, 'busy');
       assert.equal((await put(id, 'x', { id: 7 })).json.error.code, 'queue-sent', 'nothing queued under that id');
     });
+  });
+});
+
+// Parallel chats (3.0.0, part 3): the first chat in a project uses the checkout, every chat started while another is
+// active gets its own git worktree (worktrees.mjs) with its own repo context, lock and session entries.
+describe('parallel chats in worktrees', () => {
+  let wdir;
+  let wui;
+  let wev;
+  const stdinFile = () => path.join(fake.scratch, 'worktree-stdin.jsonl');
+  const stdinTexts = () =>
+    existsSync(stdinFile())
+      ? readFileSync(stdinFile(), 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => JSON.parse(l).message.content.map((b) => b.text || '').join(''))
+      : [];
+
+  before(async () => {
+    wdir = makeRepo({ commitInit: true });
+    wui = await startUi(wdir);
+    wev = await openEvents(wui);
+  });
+
+  after(async () => {
+    if (wev) wev.close();
+    if (wui) await wui.close();
+    removeDir(`${wdir}.worktrees`);
+    removeDir(wdir);
+  });
+
+  const wSessionOf = (id) => readSessions(wdir).find((c) => c.id === id);
+  // The server-wide routes share their paths with the per-repo ones (api() would prefix them with the repo).
+  const global = async (p) => {
+    process.env.SHIPLINE_HOME = wui.home;
+    const r = await fetch(`${wui.base}${p}`, { headers: { cookie: wui.cookie } });
+    return { status: r.status, json: await r.json() };
+  };
+  const post = (message) => api(wui, 'POST', '/api/chats', { body: { message } });
+
+  test('the first chat runs in the checkout; the second, while it runs, gets a worktree and its own repoId', async () => {
+    rmSync(stdinFile(), { force: true });
+    fake.script('hang', { FAKE_CLAUDE_STDIN_OUT: stdinFile() });
+    const first = await post('First chat');
+    assert.equal(first.status, 200, first.text);
+    assert.deepEqual(Object.keys(first.json).sort(), ['id', 'repoId']);
+    assert.equal(first.json.repoId, wui.repoId, 'the first chat does not get a worktree');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+
+    const info = await api(wui, 'GET', '/api/chats/new-info');
+    assert.equal(info.status, 200, info.text);
+    assert.equal(info.json.activeChats, 1);
+    assert.equal(info.json.worktreeWillBeCreated, true);
+    assert.equal(info.json.base, 'main');
+
+    const second = await post('Second chat: add a CSV export');
+    assert.equal(second.status, 200, second.text);
+    assert.notEqual(second.json.repoId, wui.repoId);
+    await wev.waitFor((e) => isEventType(second.json.id, 'system', 'init')(e) && e.data.repoId === second.json.repoId, 10_000);
+
+    const wt = (await api(wui, 'GET', '/api/projects')).json.find((p) => p.id === second.json.repoId);
+    assert.equal(wt.worktreeOf, wui.repoId);
+    assert.equal(wt.root, path.join(`${wdir}.worktrees`, path.basename(wt.root)));
+    assert.match(path.basename(wt.root), /^chat-[0-9a-f]{6}$/);
+    assert.match(wt.branch, /^chat\/[0-9a-f]{6}$/);
+    assert.equal(wt.state, 'ok');
+
+    // The chat's claude runs in the worktree, with its own lock; the first chat's lock is untouched.
+    const runs = fake.runs();
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0].cwd, wdir);
+    assert.equal(runs[1].cwd, wt.root);
+    assert.equal(readLockFile(wdir).session_id, first.json.id);
+    assert.ok(readdirSync(uiDir(wdir)).some((f) => /^lock-[0-9a-f]{12}\.json$/.test(f)), 'a lock of its own');
+
+    // The note is in front of the first message; the user's text follows unchanged, and is the chat's title.
+    const texts = stdinTexts();
+    assert.equal(texts[0], 'First chat');
+    assert.match(texts[1], /^\(Shipline: this chat runs in a fresh git worktree at .+ on branch chat\/[0-9a-f]{6}; .*install dependencies before running commands\.\)\n\nSecond chat: add a CSV export$/);
+    assert.ok(texts[1].includes(wt.root));
+    const entry = wSessionOf(second.json.id);
+    assert.equal(entry.title, 'Second chat: add a CSV export');
+    assert.equal(entry.worktree_id, second.json.repoId);
+    assert.equal(wSessionOf(first.json.id).worktree_id, undefined);
+
+    // Each chat belongs to one project; both count toward the main project (mainRepoId).
+    const chats = (await global('/api/chats')).json;
+    const c1 = chats.find((c) => c.id === first.json.id);
+    const c2 = chats.find((c) => c.id === second.json.id);
+    assert.equal(chats.filter((c) => c.id === second.json.id).length, 1, 'listed once, not under the main project too');
+    assert.equal(c1.repoId, wui.repoId);
+    assert.equal(c1.mainRepoId, wui.repoId);
+    assert.equal(c1.worktree, undefined);
+    assert.equal(c2.repoId, second.json.repoId);
+    assert.equal(c2.mainRepoId, wui.repoId);
+    assert.equal(c2.worktree.path, wt.root);
+    assert.equal((await global(`/api/chats/${second.json.id}/repo`)).json.repoId, second.json.repoId);
+    // Each project's own chat list holds its own chats (the session index is shared by the worktrees).
+    const mainList = (await api(wui, 'GET', '/api/chats')).json.chats.map((c) => c.id);
+    assert.deepEqual(mainList, [first.json.id]);
+    const wtList = (await api(wui, 'GET', `/api/repos/${second.json.repoId}/chats`)).json.chats.map((c) => c.id);
+    assert.deepEqual(wtList, [second.json.id]);
+
+    // The list for Health, and removal refused while the chat is active.
+    const list = (await api(wui, 'GET', '/api/worktrees')).json;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].chatId, second.json.id);
+    assert.equal(list[0].chatStatus, 'active');
+    const refused = await api(wui, 'DELETE', `/api/worktrees/${second.json.repoId}`, { body: {} });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json.error.code, 'chat-active');
+    assert.ok(existsSync(wt.root));
+
+    // The overview and health lists don't show the worktree as a project of its own.
+    const overview = (await api(wui, 'GET', '/api/overview')).json;
+    assert.ok(!overview.projects.some((p) => p.id === second.json.repoId));
+    assert.ok(!(await global('/api/health')).json.projects.some((p) => p.id === second.json.repoId));
+
+    // Stop the worktree chat and remove its worktree in the same call.
+    const stop = await api(wui, 'POST', `/api/repos/${second.json.repoId}/chats/${second.json.id}/stop`, { body: { removeWorktree: true } });
+    assert.equal(stop.status, 200, stop.text);
+    assert.deepEqual(stop.json, { ok: true, worktree: { removed: true } });
+    assert.ok(!existsSync(wt.root));
+    assert.ok(!git(wdir, 'branch', '--format=%(refname:short)').split('\n').includes(wt.branch));
+    assert.ok(!(await api(wui, 'GET', '/api/projects')).json.some((p) => p.id === second.json.repoId));
+    // The chat is still listed, under the main project, as one whose worktree is gone.
+    const after = (await global('/api/chats')).json.find((c) => c.id === second.json.id);
+    assert.equal(after.repoId, wui.repoId);
+    assert.equal(after.worktreeRemoved, true);
+    const cont = await api(wui, 'POST', `/api/chats/${second.json.id}/continue`);
+    assert.equal(cont.status, 409);
+    assert.equal(cont.json.error.code, 'worktree-removed');
+    // The first chat was never touched.
+    assert.equal(readLockFile(wdir).session_id, first.json.id);
+    await stopChat(wui, wev, first.json.id);
+  });
+
+  test('ending a worktree chat with uncommitted changes keeps the worktree unless forced', async () => {
+    fake.script('hang');
+    const first = await post('One');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+    const second = await post('Two');
+    assert.equal(second.status, 200, second.text);
+    const wt = (await api(wui, 'GET', '/api/projects')).json.find((p) => p.id === second.json.repoId);
+    writeFileSync(path.join(wt.root, 'wip.txt'), 'work in progress\n');
+    const stopPath = `/api/repos/${second.json.repoId}/chats/${second.json.id}/stop`;
+    const kept = await api(wui, 'POST', stopPath, { body: { removeWorktree: true } });
+    assert.equal(kept.status, 200, kept.text);
+    assert.deepEqual(kept.json.worktree, { removed: false, reason: '1 uncommitted file' });
+    assert.ok(existsSync(wt.root));
+    const del = await api(wui, 'DELETE', `/api/worktrees/${second.json.repoId}`, { body: { force: true } });
+    assert.equal(del.status, 200, del.text);
+    assert.deepEqual(del.json, { removed: true });
+    assert.ok(!existsSync(wt.root));
+    assert.equal((await api(wui, 'GET', '/api/worktrees')).json.length, 0);
+    await stopChat(wui, wev, first.json.id);
+  });
+
+  test('a chat in the main checkout can stop without removeWorktree: the response has no worktree key', async () => {
+    fake.script('hang');
+    const first = await post('Plain');
+    await wev.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+    const stop = await api(wui, 'POST', `/api/chats/${first.json.id}/stop`);
+    assert.deepEqual(stop.json, { ok: true });
+    const asked = await api(wui, 'POST', `/api/chats/${first.json.id}/stop`, { body: { removeWorktree: true } });
+    assert.deepEqual(asked.json.worktree.removed, false, 'a chat in the main checkout has no worktree to remove');
+  });
+
+  test('without Shipline committed on main the second chat is refused with 409 worktree-no-shipline', async () => {
+    const bare = makeRepo({ commitInit: false });
+    const u = await startUi(bare);
+    const e = await openEvents(u);
+    try {
+      fake.script('hang');
+      const first = await api(u, 'POST', '/api/chats', { body: { message: 'a' } });
+      assert.equal(first.status, 200, first.text);
+      await e.waitFor(isEventType(first.json.id, 'system', 'init'), 10_000);
+      const second = await api(u, 'POST', '/api/chats', { body: { message: 'b' } });
+      assert.equal(second.status, 409, second.text);
+      assert.equal(second.json.error.code, 'worktree-no-shipline');
+      assert.match(second.json.error.message, /Commit Shipline to main first/);
+      assert.equal(second.json.error.details.chatId, first.json.id);
+      assert.equal(fake.runs().length, 1, 'no chat was started');
+      assert.ok(!existsSync(`${bare}.worktrees`));
+      const info = await api(u, 'GET', '/api/chats/new-info');
+      assert.equal(info.json.worktreeWillBeCreated, false);
+      assert.equal(info.json.blocked, 'no-shipline');
+      await stopChat(u, e, first.json.id);
+    } finally {
+      e.close();
+      await u.close();
+      removeDir(bare);
+    }
   });
 });

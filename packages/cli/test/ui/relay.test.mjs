@@ -265,7 +265,7 @@ describe('POST /api/relay', () => {
     const pending = relayPost(ui, secret, { tool_name: 'Bash', input: { command: 'npm test' }, tool_use_id: 'toolu_a' });
     const p = await ev.waitFor(isPrompt, WAIT_MS, since);
     // allowForChat and rule (C1.7): whether "Allow for this chat" is offered, and the rule options 2 and 3 would remember.
-    assert.deepEqual(Object.keys(p.data).sort(), ['allowForChat', 'chatId', 'expiresAt', 'id', 'input', 'repoId', 'rule', 'tool']);
+    assert.deepEqual(Object.keys(p.data).sort(), ['allowForChat', 'chatId', 'expiresAt', 'fixed', 'id', 'input', 'repoId', 'rule', 'tool']);
     assert.equal(p.data.allowForChat, ALLOW_FOR_CHAT_SUPPORTED);
     assert.equal(p.data.rule, 'Bash(npm test:*)');
     assert.equal(p.data.chatId, id);
@@ -422,6 +422,25 @@ describe('round trips through claude and the relay', () => {
       assert.equal(answer.updatedInput.questions.length, 2);
     } finally {
       await stopChat(ui, ev, id);
+    }
+  });
+
+  test('an AskUserQuestion carries `fixed`: "plan" and "commit" for Shipline\'s two fixed questions (by exact text), null for any other', async () => {
+    const expected = { 'a11y-plan-approval': 'plan', 'a11y-commit-approval': 'commit', 'relay-ask': null };
+    for (const [script, fixed] of Object.entries(expected)) {
+      fake.script(script);
+      fake.unrelease();
+      const since = ev.mark();
+      const id = await startChat(ui, ev);
+      try {
+        fake.release(); // a11y-plan-approval waits for it before asking
+        const p = await ev.waitFor(isPrompt, 10_000, since);
+        assert.equal(p.data.fixed, fixed, script);
+        await api(ui, 'POST', `/api/prompts/${p.data.id}`, { body: { decision: 'allow', answers: {} } });
+        await ev.waitFor(isEventType(id, 'result'), 10_000, since);
+      } finally {
+        await stopChat(ui, ev, id);
+      }
     }
   });
 

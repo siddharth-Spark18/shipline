@@ -19,6 +19,7 @@ import { removeServerRecord, serverFile, writeServerRecord } from './server-reco
 import { stopEverything as stopAllShells } from './shell.mjs';
 import { createHub } from './sse.mjs';
 import { storeDir } from '../store.mjs';
+import { routes as worktreeRoutes } from './worktrees.mjs';
 
 const UI_DIST = fileURLToPath(new URL('../../ui-dist/', import.meta.url));
 const UI_VERSION = JSON.parse(
@@ -263,7 +264,7 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
         throw new HttpError(404, 'not-found', 'Not found');
       }
       const body =
-        req.method === 'POST' || req.method === 'PUT'
+        req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE'
           ? parseJsonBody(await readBody(req, { max: route.maxBody }))
           : undefined;
       const result = await withLogger(logger, () =>
@@ -296,6 +297,7 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   app.projects = createProjects(app);
   app.table = [
     ...app.projects.routes(),
+    ...worktreeRoutes(app),
     ...remoteRoutes(app),
     {
       method: 'GET',

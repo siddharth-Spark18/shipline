@@ -1,0 +1,12 @@
+# NOT A REAL CAPTURE. Hand-made stand-in, read by test/fixtures/fake-claude.mjs (see its header).
+# Claude starts a task, then asks the fixed plan question (the text lib.mjs FIXED_QUESTIONS.plan has); the review panel
+# opens on plan.md. It waits for $FAKE_CLAUDE_RELEASE first, so a driver can write the task's documents before the
+# question appears (scripts/a11y.mjs does).
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Bash","Edit","Write","AskUserQuestion"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
+@stage-start Add CSV export
+{"type": "assistant", "session_id": "{{SESSION_ID}}", "message": {"id": "msg_plan_text", "role": "assistant", "content": [{"type": "text", "text": "The plan is written to `plan.md` in the task folder."}]}}
+@wait-release
+{"type": "assistant", "session_id": "{{SESSION_ID}}", "message": {"id": "msg_plan_ask", "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_plan_1", "name": "AskUserQuestion", "input": {"questions": [{"question": "Approve this plan and start building?", "header": "Shipline", "multiSelect": false, "options": [{"label": "Approve", "description": "Start building"}, {"label": "Not yet", "description": "Keep planning"}]}]}}]}}
+@approve {"tool_name": "AskUserQuestion", "input": {"questions": [{"question": "Approve this plan and start building?", "header": "Shipline", "multiSelect": false, "options": [{"label": "Approve", "description": "Start building"}, {"label": "Not yet", "description": "Keep planning"}]}]}, "tool_use_id": "toolu_plan_1"}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":100,"num_turns":1,"result":"Done.","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { cn } from 'cn';
 import {
   ArrowLeftIcon,
+  BellIcon,
   CodeIcon,
   GitBranchIcon,
   GitPullRequestIcon,
@@ -150,7 +151,10 @@ function MoreMenu({
           </DropdownMenuItem>
         )}
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger>Notification settings</DropdownMenuSubTrigger>
+          <DropdownMenuSubTrigger>
+            <BellIcon />
+            Notification settings
+          </DropdownMenuSubTrigger>
           <DropdownMenuSubContent className="w-72">
             <NotificationMenuItems />
           </DropdownMenuSubContent>

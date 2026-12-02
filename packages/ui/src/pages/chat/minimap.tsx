@@ -70,7 +70,10 @@ export function Minimap({
     const box = boxRef.current;
     if (!box) return;
     const top = offsetIn(box, id);
-    if (top !== null) box.scrollTo({ top: Math.max(0, top - 16), behavior: 'smooth' });
+    if (top !== null) {
+      const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      box.scrollTo({ top: Math.max(0, top - 16), behavior: calm ? 'auto' : 'smooth' });
+    }
   };
 
   return (

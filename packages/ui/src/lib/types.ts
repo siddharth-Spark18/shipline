@@ -64,6 +64,8 @@ export interface Project {
   message: string | null;
   /** A hint for a project that is served, e.g. a worktree whose hooks are older than the shared task store. */
   note?: string | null;
+  /** The main project's id when this project is the git worktree of a parallel chat (hidden from pickers and cards). */
+  worktreeOf?: string | null;
 }
 
 export type WaitingReason = 'permission' | 'question' | 'error';
@@ -83,6 +85,45 @@ export interface ChatListItem {
     steps: { id: string; name: string; status: StepStatus }[];
   } | null;
   waiting: WaitingReason | null;
+  /** The project the chat counts toward: `repoId` for a chat in the checkout, the main project for a worktree chat. */
+  mainRepoId?: string;
+  /** A chat that runs in its own git worktree: the folder and its branch. */
+  worktree?: { path: string; branch: string | null };
+  /** The chat's worktree was removed: it is listed as ended and can't be resumed. */
+  worktreeRemoved?: boolean;
+}
+
+/** GET /api/chats/new-info: what the new-chat screen says about worktrees. */
+export interface NewChatInfo {
+  /** Chats running in this project (the checkout and its worktrees). */
+  activeChats: number;
+  /** A chat is active in this checkout, so the next one gets its own worktree. */
+  worktreeWillBeCreated: boolean;
+  /** Why a worktree can't be made: no Shipline on the base branch, a bare repo, or no git. */
+  blocked?: 'no-shipline' | 'bare' | 'no-git' | null;
+  /** The ref a worktree would start from (origin/main). */
+  base: string;
+  /** Names of the untracked .env files that would be copied. */
+  copies: string[];
+}
+
+/** One row of GET /api/worktrees (Health). */
+export interface WorktreeRow {
+  repoId: string;
+  mainRepoId: string | null;
+  path: string;
+  branch: string | null;
+  chatId: string | null;
+  chatStatus: 'active' | 'ended';
+  diskBytes: number;
+  safe: boolean;
+  reason?: string;
+}
+
+/** The stop and remove answers: whether the worktree went, and why not (or what was kept). */
+export interface WorktreeResult {
+  removed: boolean;
+  reason?: string;
 }
 
 /** GET /api/overview: the All projects view. Every item carries the repo it belongs to. */
@@ -457,7 +498,7 @@ export type FileMode = 'content' | 'diff';
 
 export type FileResponse =
   | { path: string; content: string }
-  | { path: string; hunks: DiffHunk[] }
+  | { path: string; hunks: DiffHunk[]; /** Cut at 3000 lines. */ truncated?: boolean }
   | { path: string; binary: true };
 
 // --- Diagnostics ---
@@ -672,6 +713,10 @@ export interface ChatSummary {
   busy?: boolean;
   /** ISO time the running turn started; null when no turn runs. */
   busySince?: string | null;
+  /** The project id of the git worktree this chat runs in (set for worktree chats). */
+  worktree_id?: string;
+  /** This chat's worktree was removed. */
+  worktreeRemoved?: boolean;
 }
 
 export interface ChatsResponse {
@@ -738,6 +783,8 @@ export interface PromptEvent extends Partial<RepoTagged> {
   allowForChat?: boolean;
   /** What options 2 and 3 would remember (`Bash(git status:*)`, `Edit`); null when there is nothing to remember. */
   rule?: string | null;
+  /** 'plan' or 'commit' when this is one of Shipline's two fixed questions (the server compares the text). */
+  fixed?: 'plan' | 'commit' | null;
 }
 
 export interface PromptResolvedEvent extends Partial<RepoTagged> {

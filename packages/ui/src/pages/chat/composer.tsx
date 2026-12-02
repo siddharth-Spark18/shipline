@@ -79,6 +79,7 @@ export function Composer({
   placeholder,
   hint,
   fill,
+  focusNonce,
   attached = false,
   interrupting = false,
   onInterrupt,
@@ -95,8 +96,10 @@ export function Composer({
   placeholder?: string;
   /** Shown under the box, e.g. "Claude is working...". */
   hint?: string;
-  /** Puts this text in the box (an edit of the queued message); a new `nonce` puts it again. */
-  fill?: { text: string; nonce: number };
+  /** Puts this text in the box (an edit of the queued message); a new `nonce` puts it again. `append` keeps what is typed. */
+  fill?: { text: string; nonce: number; append?: boolean };
+  /** A new value moves focus into the box without touching its text ("Not yet" on the plan approval). */
+  focusNonce?: number;
   /** A prompt card is attached to the top edge. */
   attached?: boolean;
   /** An interrupt request is in flight. */
@@ -122,10 +125,16 @@ export function Composer({
   const nonce = fill?.nonce;
   useEffect(() => {
     if (!fill || nonce === undefined) return;
-    setText(fill.text);
+    setText((prev) =>
+      fill.append && prev.trim() ? `${prev.replace(/\s+$/, '')}\n\n${fill.text}` : fill.text,
+    );
     field.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nonce]);
+
+  useEffect(() => {
+    if (focusNonce !== undefined) field.current?.focus();
+  }, [focusNonce]);
 
   // Autogrow on a phone (the desktop box is a fixed two rows).
   useEffect(() => {

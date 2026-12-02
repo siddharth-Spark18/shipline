@@ -1,4 +1,5 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Field, FormCard } from '@/components/field';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -106,18 +107,18 @@ function LinesField({
   onChange: (lines: string[]) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      <Textarea
-        id={id}
-        className="min-h-20 font-mono text-xs"
-        defaultValue={value.join('\n')}
-        placeholder={placeholder}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value.split('\n').filter((l) => l.trim() !== ''))}
-      />
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
-    </div>
+    <Field id={id} label={label} help={hint}>
+      {(p) => (
+        <Textarea
+          {...p}
+          className="min-h-20 font-mono text-xs"
+          defaultValue={value.join('\n')}
+          placeholder={placeholder}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value.split('\n').filter((l) => l.trim() !== ''))}
+        />
+      )}
+    </Field>
   );
 }
 
@@ -154,7 +155,7 @@ export function GuardrailsSection({
 
   return (
     <div className="flex flex-col gap-4">
-      <h2 className="text-sm font-medium">Guardrails</h2>
+      <h2 className="text-base font-semibold">Guardrails</h2>
       <Alert>
         <AlertTitle>Defence in depth</AlertTitle>
         <AlertDescription>
@@ -172,12 +173,10 @@ export function GuardrailsSection({
         </AlertDescription>
       </Alert>
 
-      <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">Rails</h3>
-        <p className="text-xs text-muted-foreground">
-          Deny refuses the call. Ask shows Claude Code&apos;s own permission prompt. Off turns the
-          rail off. They apply in every step, with or without a task.
-        </p>
+      <FormCard
+        title="Rails"
+        description="Deny refuses the call. Ask shows Claude Code's own permission prompt. Off turns the rail off. They apply in every step, with or without a task."
+      >
         <ul className="divide-y rounded-md border">
           {RAILS.map((r) => {
             const raw = model.rails?.[r.id];
@@ -211,47 +210,51 @@ export function GuardrailsSection({
             );
           })}
         </ul>
-      </div>
+      </FormCard>
 
-      <LinesField
-        id="gr-protected"
-        label="Protected paths (globs, one per line)"
-        hint="Editing these asks first, in any step. Relative to the repo root."
-        value={model.protected_paths ?? []}
-        placeholder="migrations/**"
-        disabled={readOnly}
-        onChange={(lines) => onChange({ ...model, protected_paths: lines })}
-      />
+      <FormCard title="Protected paths and extra commands">
+        <LinesField
+          id="gr-protected"
+          label="Protected paths (globs, one per line)"
+          hint="Editing these asks first, in any step. Relative to the repo root."
+          value={model.protected_paths ?? []}
+          placeholder="migrations/**"
+          disabled={readOnly}
+          onChange={(lines) => onChange({ ...model, protected_paths: lines })}
+        />
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <LinesField
-          id="gr-deploy"
-          label="Extra deploy commands"
-          hint="Plain prefixes, one per line, for example make ship."
-          value={model.rails_commands?.deploy ?? []}
-          disabled={readOnly}
-          onChange={(lines) => setCommands('deploy', lines)}
-        />
-        <LinesField
-          id="gr-migrate"
-          label="Extra migration commands"
-          hint="Plain prefixes, one per line."
-          value={model.rails_commands?.migrate ?? []}
-          disabled={readOnly}
-          onChange={(lines) => setCommands('migrate', lines)}
-        />
-        <LinesField
-          id="gr-install"
-          label="Extra install commands"
-          hint="Plain prefixes, one per line, for example make deps."
-          value={model.rails_commands?.install_packages ?? []}
-          disabled={readOnly}
-          onChange={(lines) => setCommands('install_packages', lines)}
-        />
-      </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <LinesField
+            id="gr-deploy"
+            label="Extra deploy commands"
+            hint="Plain prefixes, one per line, for example make ship."
+            value={model.rails_commands?.deploy ?? []}
+            disabled={readOnly}
+            onChange={(lines) => setCommands('deploy', lines)}
+          />
+          <LinesField
+            id="gr-migrate"
+            label="Extra migration commands"
+            hint="Plain prefixes, one per line."
+            value={model.rails_commands?.migrate ?? []}
+            disabled={readOnly}
+            onChange={(lines) => setCommands('migrate', lines)}
+          />
+          <LinesField
+            id="gr-install"
+            label="Extra install commands"
+            hint="Plain prefixes, one per line, for example make deps."
+            value={model.rails_commands?.install_packages ?? []}
+            disabled={readOnly}
+            onChange={(lines) => setCommands('install_packages', lines)}
+          />
+        </div>
+      </FormCard>
 
-      <div className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Scope check</h3>
+      <FormCard
+        title="Scope check"
+        description="Lists what a change touches when Claude runs the checks."
+      >
         <div className="flex items-center gap-3">
           <Switch
             id="gr-scope"
@@ -272,7 +275,7 @@ export function GuardrailsSection({
           disabled={readOnly || !scopeOn}
           onChange={(lines) => setScope({ sensitive_extra: lines })}
         />
-      </div>
+      </FormCard>
     </div>
   );
 }

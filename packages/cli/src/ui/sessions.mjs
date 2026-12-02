@@ -4,21 +4,41 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { uiDir } from '../store.mjs';
+import { mainRoot, sameRoot, uiDir } from '../store.mjs';
 import { log } from './log.mjs';
 
 const STALE_EMPTY_LOCK_MS = 10_000;
 
 export const uiStateDir = (root) => uiDir(root);
 const sessionsFile = (root) => path.join(uiStateDir(root), 'sessions.json');
-const lockFile = (root) => path.join(uiStateDir(root), 'lock.json');
+// One lock per checkout or worktree: the store is shared by every worktree of a repo, so a linked worktree's lock
+// is named after its own root (the main checkout keeps lock.json, which older servers also use).
+function lockName(root) {
+  try {
+    const real = realpathSync(root);
+    if (sameRoot(real, mainRoot(real))) return 'lock.json';
+    const key = process.platform === 'win32' ? real.toLowerCase() : real;
+    return `lock-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)}.json`;
+  } catch {
+    // The folder is gone (a removed worktree): its own name, never the main checkout's lock.
+    const key = path.resolve(root);
+    return `lock-${crypto
+      .createHash('sha256')
+      .update(process.platform === 'win32' ? key.toLowerCase() : key)
+      .digest('hex')
+      .slice(0, 12)}.json`;
+  }
+}
+const lockFile = (root) => path.join(uiStateDir(root), lockName(root));
 
 export function writeAtomic(file, text) {
   mkdirSync(path.dirname(file), { recursive: true });

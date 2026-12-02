@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cn } from 'cn';
-import { ChevronRightIcon } from 'lucide-react';
+import { ChevronRightIcon, GitBranchIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { PromptEvent } from '@/lib/types';
@@ -16,6 +16,8 @@ import { WorkingIndicator, formatElapsed } from '@/pages/chat/working-indicator'
 
 /** How close to the top (px) a scroll has to be for the earlier entries to load by themselves. */
 const TOP_EDGE = 40;
+/** `(Shipline: this chat runs in a fresh git worktree …)` followed by a blank line, at the start of a user message. */
+const WORKTREE_NOTE = /^\((Shipline: this chat runs in a fresh git worktree[^\n]*)\)\n\n/;
 const ANNOUNCE_CHARS = 400;
 
 /**
@@ -138,6 +140,8 @@ export function MessageList({
         role="log"
         aria-live="off"
         aria-label="Conversation"
+        // A scroll box has to be reachable by keyboard (arrow keys scroll it once it has focus).
+        tabIndex={0}
         className={cn('min-h-0 flex-1 overflow-y-auto', mobile && 'overscroll-contain')}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -177,11 +181,27 @@ export function MessageList({
                     data-anchor={item.id}
                     className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2"
                   >
-                    {item.text.trim() && (
-                      <div className="w-fit rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-foreground">
-                        {item.text}
-                      </div>
-                    )}
+                    {(() => {
+                      // The worktree note Shipline put in front of a worktree chat's first message: shown as a quiet
+                      // line above the bubble, not as part of what you typed.
+                      const m = WORKTREE_NOTE.exec(item.text);
+                      const text = m ? item.text.slice(m[0].length) : item.text;
+                      return (
+                        <>
+                          {m && (
+                            <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
+                              <GitBranchIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+                              <span className="break-words">{m[1]}</span>
+                            </p>
+                          )}
+                          {text.trim() && (
+                            <div className="w-fit rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-foreground">
+                              {text}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {item.images && item.images.length > 0 && (
                       <ChatImages chatId={chatId} refs={item.images} />
                     )}

@@ -9,6 +9,7 @@ import { HttpError } from './http.mjs';
 import { appendAllowRule, ruleFor, splitRule } from './local-settings.mjs';
 import { log } from './log.mjs';
 import { uiStateDir } from './sessions.mjs';
+import { FIXED_QUESTIONS as PACKAGED_FIXED_QUESTIONS } from '../../templates/shipline/bin/lib.mjs';
 
 // How long a prompt waits for the developer: 25 minutes.
 // Checked in the claude 2.1.331 binary (not with a live 30-minute call): a stdio MCP server's tool call has no
@@ -52,8 +53,22 @@ export function createPrompts(app) {
   const secrets = new Map(); // chatId -> this spawn's secret
   const denied = []; // prompts the developer denied on a card, for the "You denied" notice
 
+  // 'plan' | 'commit' when an AskUserQuestion is one of Shipline's two fixed questions, by exact text, as the repo's own
+  // vendored lib.mjs defines them (the packaged copy when it doesn't export them); else null. The UI only reads this.
+  function fixedKindOf(p) {
+    if (p.tool !== ASK_USER_QUESTION) return null;
+    const questions = p.input && p.input.questions;
+    const text = Array.isArray(questions) && questions[0] ? questions[0].question : null;
+    if (typeof text !== 'string') return null;
+    const fixed = (app.repo.lib && app.repo.lib.FIXED_QUESTIONS) || PACKAGED_FIXED_QUESTIONS;
+    for (const kind of ['plan', 'commit'])
+      if (fixed[kind] && fixed[kind].question === text) return kind;
+    return null;
+  }
+
   // `rule` is what "Allow for this chat" and "Always allow in this repo" would remember (null: not offered).
   const view = (p) => ({
+    fixed: fixedKindOf(p),
     id: p.id,
     chatId: p.chatId,
     tool: p.tool,

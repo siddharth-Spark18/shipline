@@ -43,8 +43,29 @@ import PairPage from '@/pages/pair/pair-page';
 /** /pair is the phone's pairing screen (it has no cookie yet); everything else is the app. */
 export default function App() {
   if (window.location.pathname === '/pair') return <PairPage />;
-  return <MainApp />;
+  return (
+    <>
+      <SkipLink />
+      <MainApp />
+    </>
+  );
 }
+
+/** "Skip to chat": the first thing a Tab reaches, a way past the sidebar. A button, because the address bar holds the route. */
+function SkipLink() {
+  return (
+    <button
+      type="button"
+      className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-md focus-visible:bg-primary focus-visible:px-3 focus-visible:py-2 focus-visible:text-sm focus-visible:font-medium focus-visible:text-primary-foreground"
+      onClick={() => document.getElementById(MAIN_ID)?.focus()}
+    >
+      Skip to chat
+    </button>
+  );
+}
+
+/** The main landmark's id (the skip link moves focus to it). */
+const MAIN_ID = 'main-content';
 
 /** The header title of a Setup page. */
 const SETUP_TITLES: Record<SetupSub['page'], string> = {
@@ -186,6 +207,14 @@ function MainApp() {
   else if (route.kind === 'new') repoId = preset(route.repoId);
   else if (route.kind === 'setup') repoId = route.repoId;
   const current = repoId ? (projects.find((p) => p.id === repoId) ?? null) : null;
+  // A worktree chat's project is named after its main project ("todo2", not the worktree folder "chat-ab12cd").
+  const shown =
+    current && current.worktreeOf
+      ? {
+          ...current,
+          name: projects.find((p) => p.id === current.worktreeOf)?.name ?? current.name,
+        }
+      : current;
   // Only a served project (or one being set up) has routes to call: a missing, repo-newer or pre-1.0 one answers 410 or
   // 409, so nothing is requested for it.
   setCurrentRepo(
@@ -349,7 +378,7 @@ function MainApp() {
               selectedId={route.kind === 'chat' ? route.chatId : null}
               onSelect={(id) => navigate(id ? chatHash(id) : newHash(current.id))}
               onBack={() => navigate(CHATS_HASH)}
-              project={current}
+              project={shown}
               onOpenProject={(id) => navigate(setupHash(id))}
               newChatTop={
                 route.kind === 'new' ? (
@@ -434,7 +463,11 @@ function MainApp() {
           )
         }
       />
-      <SidebarInset className="h-svh min-w-0 overflow-hidden">
+      <SidebarInset
+        id={MAIN_ID}
+        tabIndex={-1}
+        className="h-svh min-w-0 overflow-hidden outline-none"
+      >
         {/* A chat has its own slim top bar (title, ticket, step, branch, and the sidebar toggle at its right end). */}
         {!(route.kind === 'chat' && current?.state === 'ok') && (
           <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
@@ -480,7 +513,9 @@ function MobileShell({
           : { top: viewport.offsetTop, height: viewport.height }
       }
     >
-      {children}
+      <main id={MAIN_ID} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+        {children}
+      </main>
       <MobileTabBar
         active={tab}
         waitingTotal={waitingTotal}

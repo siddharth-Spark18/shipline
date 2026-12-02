@@ -242,33 +242,12 @@ export default function SetupPage({
             ))}
           </ol>
         </nav>
+        {entries.length === 0 && (
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void reload()}>
+            Reload from disk
+          </Button>
+        )}
       </div>
-
-      {!mobile && (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card/95 px-3 py-2 shadow-xs backdrop-blur">
-          <span className="flex items-center gap-2 text-sm text-muted-foreground">
-            <span
-              className={`size-2 shrink-0 rounded-full ${entries.length === 0 ? 'bg-stage-done' : 'bg-enf-warn'}`}
-              aria-hidden
-            />
-            {entries.length === 0
-              ? 'No unsaved changes.'
-              : `${entries.length} unsaved: ${entries.map(fileLabel).join(', ')}`}
-          </span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" onClick={() => void reload()}>
-              {entries.length === 0 ? 'Reload from disk' : 'Discard'}
-            </Button>
-            <Button
-              size="sm"
-              disabled={entries.length === 0 || readOnly}
-              onClick={() => setDialogOpen(true)}
-            >
-              Review and save
-            </Button>
-          </div>
-        </div>
-      )}
 
       <div className="min-w-0">{renderPage()}</div>
 
@@ -313,20 +292,31 @@ export default function SetupPage({
         </Card>
       )}
 
-      {mobile && entries.length > 0 && (
-        // Sticks to the bottom of the scrolling page, right above the tab bar.
-        <div className="sticky bottom-0 z-10 -mx-4 -mb-4 flex flex-col">
-          <div className="flex items-center gap-2 border-t bg-card px-4 py-2">
-            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-              {entries.length} unsaved: {entries.map(fileLabel).join(', ')}
-            </span>
-            <Button variant="outline" className="h-11 px-3" onClick={() => void reload()}>
-              Discard
-            </Button>
-            <Button className="h-11 px-3" disabled={readOnly} onClick={() => setDialogOpen(true)}>
-              Review and save
-            </Button>
-          </div>
+      {entries.length > 0 && (
+        // Sticks to the bottom of the scrolling page (above the phone's tab bar) while there is something unsaved.
+        <div
+          role="region"
+          aria-label="Unsaved changes"
+          className="sticky bottom-0 z-10 -mx-4 -mb-4 flex items-center gap-2 border-t bg-card px-4 py-2 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
+        >
+          <span className="min-w-0 flex-1 truncate text-sm" role="status">
+            <span
+              className="mr-2 inline-block size-2 rounded-full bg-enf-warn align-middle"
+              aria-hidden
+            />
+            {entries.length} unsaved {entries.length === 1 ? 'change' : 'changes'}
+            <span className="text-muted-foreground"> · {entries.map(fileLabel).join(', ')}</span>
+          </span>
+          <Button variant="outline" size={mobile ? 'lg' : 'sm'} onClick={() => void reload()}>
+            Discard
+          </Button>
+          <Button
+            size={mobile ? 'lg' : 'sm'}
+            disabled={readOnly}
+            onClick={() => setDialogOpen(true)}
+          >
+            Save
+          </Button>
         </div>
       )}
 

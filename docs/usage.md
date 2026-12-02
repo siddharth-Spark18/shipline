@@ -135,7 +135,8 @@ terminal, port or browser tab per repo.
 - A repo set up with a newer Shipline (or before 1.0) shows a card instead of its pages, and only that repo is
   affected: the others keep working. For a newer one, stop the server and run
   `npx @forgeyard/shipline@<version> ui`.
-- Chats can run in two repos at once; each repo still runs one chat at a time.
+- Chats can run in two repos at once. Inside one repo the first chat uses the checkout and every chat started while
+  another is active gets its own git worktree (see **Parallel chats in worktrees** below).
 
 **Worktrees share tasks.** Every `git worktree` of a repo uses the main checkout's task store, so a task started in one is listed in the others (`stage.mjs status --all` shows each task's branch). Config and rules still come from the worktree you are in, and ownership stays per task, so two worktrees can work on different tasks at once. A worktree whose branch still has older Shipline hooks keeps its own store until it is upgraded (the UI notes this). To clean up after deleted repos, run `npx @forgeyard/shipline prune`; after moving a repo, `npx @forgeyard/shipline relink --from <old path>`.
 
@@ -170,14 +171,14 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     when the turn ends, including after an Interrupt, so the usual use is "stop, and do this instead". If the chat
     ends first, the message stays as "Not sent: the chat ended" with **Resume and send** and **Discard**. The queue
     lives in the server's memory: restarting the server (which ends running chats anyway) loses it.
-  - **Permission prompts** offer four answers, in this order and with keys 1 to 4: **Allow once**, **Allow for this
+  - **Permission prompts** are compact rows (a radio group: arrow keys move, Enter or the number chooses; the rule in mono on the right). They offer four answers, in this order and with keys 1 to 4: **Allow once**, **Allow for this
     chat** (Claude Code remembers the rule until the chat ends), **Always allow in this repo** (the rule is added to
     `permissions.allow` in `.claude/settings.local.json`; if that file isn't valid JSON nothing is changed and the
     prompt stays open) and **Deny**, which takes an optional message ("use pnpm instead") that Claude sees. Options 2
     and 3 show the exact rule first: for Bash the command's first word (two words for `git`, `npm`, `pnpm`,
     `docker` and similar tools, `python -m <module>`) followed by `:*`, the exact command when it chains or pipes
-    commands, the domain for `WebFetch`, the tool name for anything else. Enter allows once, Esc goes to the deny
-    message. A prompt waits 25 minutes (a countdown shows how long is left), then is denied.
+    commands, the domain for `WebFetch`, the tool name for anything else. Esc opens the deny message only while the
+    **Deny** row is focused, so a stray Esc never denies. A prompt waits 25 minutes (a countdown shows how long is left), then is denied.
   - **Notifications.** The first time a prompt waits and the browser hasn't been asked, a banner offers to turn
     notifications on. The notification settings in the top bar's … menu choose, per device, what notifies: permission prompts and
     questions, a finished turn (only while the tab is hidden) and a chat that stopped unexpectedly.
@@ -187,15 +188,68 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
   - **Long chats and reconnecting.** The chat opens on its last 200 messages with **Load earlier** at the top. If a
     phone sleeps or the connection drops, the chat catches up from the server when it wakes, so "working" never sticks
     and no message is lost or reordered. **Shift+Tab** in the message box cycles the permission mode.
+- **Parallel chats in worktrees.** Starting a chat while another chat is active in the same folder doesn't send you
+  back to the active one: the new chat gets its own git worktree, made for you. New chat shows a note first ("Another
+  chat is working in this folder. This one gets its own worktree (a new branch from main)", and how many chats are
+  active in the project), and the composer says "Creating a worktree…" while it is made (a few seconds).
+  - **Where.** `git fetch origin <default>` runs first (10 s, best effort), then `git worktree add -b chat/<6 hex>
+    <repo>.worktrees/chat-<6 hex> origin/<default>` (the local default branch when there is no remote). The worktree
+    sits beside your checkout. Untracked `.env`, `.env.local` and `.env.*` files are copied into it (mode 0600) and
+    nothing else is; their names, never their contents, go in the note put in front of your first message. Nothing is
+    installed for you: the note tells Claude to install dependencies before running commands.
+  - **Needs Shipline committed on main.** The worktree has the Shipline files that are committed on the branch it starts
+    from, so `.shipline/config.yml` must be there. If it isn't, the chat doesn't start: "Commit Shipline to main first so
+    worktree chats get its hooks", with a link to the active chat. A bare repo or no git means today's behaviour (the
+    chat that is active is opened). The checkout's uncommitted Shipline changes (edited rules) are not in the worktree.
+  - **In the sidebar.** A worktree chat is listed under its main project with its branch and a **worktree** badge; the
+    worktree itself isn't a project of its own in the pickers, All projects or the project cards, and its chats and tasks
+    count toward the main project. Claude creates the task branch from `chat/<id>` as usual, so the worktree ends on the
+    task branch.
+  - **Ending it.** **End chat** asks "Also remove its worktree?". The box is ticked only when that is safe: nothing
+    uncommitted and the branch merged into the default branch or pushed with nothing left to push (or no changes at all).
+    Otherwise it is unticked with the reason ("3 uncommitted files", "2 commits not pushed"), and ticking it warns again.
+    Removal runs `git worktree remove`, deletes `chat/<id>` with `git branch -d` only (an unmerged one is kept and said
+    so; the task branch is never deleted), forgets the project and removes the empty `.worktrees` folder.
+  - **Health** has a **Worktrees** section: each chat worktree with its branch, path, disk use, the chat's state and
+    whether it is safe to remove, with **Remove** (refused while its chat runs). A worktree folder you deleted by hand is
+    pruned the next time Health or the project list loads.
+- **Review panel.** The task card grows into a wide, full-height panel on the right when you open something in it:
+  - **What opens.** A task document (`brief.md`, `plan.md`, `verification.md` as Markdown; `wireframes.html` in a
+    sandboxed frame that can run scripts but has no access to Shipline), a changed file's diff (with **Unified** and
+    **Split**), a file path in Claude's text (an inline code span inside the repo) or an Edit, Write or Read row of an
+    activity group (on its diff when the file changed, with a **File** / **Diff** switch), and an attachment at full size
+    (zoom to fit or 100%). Unchanged files inside the repo can be read too (read-only, up to 2 MB), except `.env` and
+    other secrets, keys and certificates, `.git/` and `.shipline/`.
+  - **Changes view.** The changed files in a list beside the diff, **Next** and **Previous** (or `j` and `k` while focus is
+    in the panel) step through them.
+  - **Size.** It opens at about 55% of the chat area; drag the handle (or use the left and right arrow keys on it) between
+    35% and 75%, remembered in this browser. **Full width** hides the chat; **Back** returns to the compact card; **Close**
+    puts it away; **Esc** collapses one level (full width to expanded, expanded to compact). On a phone it is a full-screen
+    sheet with a back button.
+  - **It opens by itself** when Claude asks "Approve this plan and start building?" (on `plan.md`), "Ready to commit and
+    raise the PR?" (on the Changes diff), writes `verification.md` or writes `wireframes.html`. It never moves keyboard
+    focus, says "Plan ready to review" (and the like) through a polite live region, and doesn't reopen for something you
+    closed. If you used the panel in the last 30 seconds, a "Plan ready: view" pill appears in its header instead.
+  - **Approval bar.** While the plan or commit question is pending and the panel shows `plan.md` or the diff, a bar at its
+    foot repeats the question with **Approve** and **Not yet**. It answers the same pending prompt as the card above the
+    message box (answer either; the other goes away). **Not yet** focuses the message box ("What should change in the
+    plan?").
+  - **Ask Claude about this.** Select text in a document, diff or file and press the button: the selection goes into the
+    message box as a quote with the file name and line range, and isn't sent. The panel is read-only.
 - **Task card:** the toggle in the top bar opens a floating card with three tabs (the last one used is remembered in
   this browser, and so is whether the card is open). **Task** lists every task the chat touched; the current one shows
   the nine steps (done, current, pending, or skipped with the reason), "Plan approved by you" and "Commit approved" (or
   "Not yet"), "Needs you" while Claude waits for an answer, and the latest check results. **Changes** shows
   `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to the working tree,
-  commits included, and under it the uncommitted files with their diffs. **Documents** opens `brief.md`, `plan.md`,
-  `verification.md` and the task's other files (such as `wireframes.html`) read-only. With no task in the chat only
+  commits included, and under it the uncommitted files (a file opens its diff in the review panel). **Documents** opens `brief.md`, `plan.md`,
+  `verification.md` and the task's other files (such as `wireframes.html`) read-only, in the review panel. With no task in the chat only
   Changes shows. Below 1200 px the card overlays the conversation and closes on Esc or a click outside it; on a phone
   it is a full-screen sheet.
+- **Questions** (Claude's multiple-choice questions) use the same compact rows: the recommended option is marked
+  **Recommended**, an option's preview shows beside the rows while it is hovered or focused, a multi-select question has
+  real checkboxes and a **Submit** button, and **Other** is a text field in the last row (typing selects it, Enter
+  submits).
+- **Accessibility.** The whole UI is built to WCAG 2.1 AA and checked by `pnpm a11y`; see [accessibility.md](accessibility.md).
 - **Jira tickets on New chat.** When a Jira MCP server (the Atlassian connector, or a self-hosted one whose name
   contains "atlassian" or "jira") is connected in Claude Code, the New chat screen lists **your open tickets** above the
   message box: those assigned to you that are not done, newest update first, as a two-column grid of tiles (one column

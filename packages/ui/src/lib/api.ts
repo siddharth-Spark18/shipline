@@ -11,6 +11,9 @@ import type {
   ChatDetail,
   ChatListItem,
   ChatsResponse,
+  NewChatInfo,
+  WorktreeResult,
+  WorktreeRow,
   HealthData,
   Diagnostics,
   FileMode,
@@ -224,8 +227,9 @@ export const api = {
       'DELETE',
       `/api/chats/${encodeURIComponent(id)}/queue${queueId !== undefined ? `?id=${queueId}` : ''}`,
     ),
+  /** `repoId` is the project the chat runs in: the worktree's when another chat was active. */
   createChat: (message: string, images: ImageData[] = []) =>
-    repoRequest<{ id: string }>('POST', '/api/chats', {
+    repoRequest<{ id: string; repoId: string }>('POST', '/api/chats', {
       message,
       ...(images.length > 0 ? { images } : {}),
     }),
@@ -257,8 +261,24 @@ export const api = {
       'POST',
       `/api/chats/${encodeURIComponent(id)}/shell/${encodeURIComponent(runId)}/stop`,
     ),
-  stopChat: (id: string) =>
-    repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/stop`),
+  /** `removeWorktree` ends the chat and removes its worktree too (refused when it isn't safe, unless `force`). */
+  stopChat: (id: string, opts?: { removeWorktree?: boolean; force?: boolean }) =>
+    repoRequest<{ ok: true; worktree?: WorktreeResult }>(
+      'POST',
+      `/api/chats/${encodeURIComponent(id)}/stop`,
+      opts,
+    ),
+  /** How many chats run here and whether the next one gets a worktree. */
+  newInfo: () => repoRequest<NewChatInfo>('GET', '/api/chats/new-info'),
+  worktrees: () => request<WorktreeRow[]>('GET', '/api/worktrees'),
+  removeWorktree: (repoId: string, force = false) =>
+    request<WorktreeResult>(
+      'DELETE',
+      `/api/worktrees/${encodeURIComponent(repoId)}`,
+      force ? { force: true } : {},
+    ),
+  /** The URL of a file's bytes (task wireframes and images), for an iframe or an img. */
+  rawFileUrl: (path: string) => repoPath(`/api/file?path=${encodeURIComponent(path)}&raw=1`),
   interruptChat: (id: string) =>
     repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/interrupt`),
   killChat: (id: string) =>

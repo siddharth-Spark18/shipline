@@ -1,6 +1,6 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Field, FormCard } from '@/components/field';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { jiraProjectError, withJiraProject } from '@/pages/setup/config-edits';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
@@ -19,6 +19,11 @@ const TOP_KEYS = [
   'scope_check',
 ];
 const COMMAND_KEYS = ['test', 'lint', 'build'];
+const COMMAND_HELP: Record<string, string> = {
+  test: 'Runs the tests, for example npm test.',
+  lint: 'Runs the linter, for example npm run lint.',
+  build: 'Builds the project, for example npm run build.',
+};
 
 function patternError(v: string | null | undefined): string | null {
   if (!v) return null;
@@ -46,21 +51,16 @@ function TextField({
   onChange: (v: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      <Input
-        id={id}
-        className="font-mono"
-        value={value}
-        aria-invalid={error ? true : undefined}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {error ? (
-        <p className="text-xs text-destructive">{error}</p>
-      ) : (
-        hint && <p className="text-xs text-muted-foreground">{hint}</p>
+    <Field id={id} label={label} help={hint} error={error}>
+      {(p) => (
+        <Input
+          {...p}
+          className="font-mono"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
       )}
-    </div>
+    </Field>
   );
 }
 
@@ -112,12 +112,15 @@ export function ConfigForm({
     <div className="flex flex-col gap-4">
       <h2 className="font-mono text-sm">config.yml</h2>
 
-      <div className="flex flex-col gap-2">
-        <h3 className="text-sm font-medium">Commands</h3>
-        <p className="text-xs text-muted-foreground">
-          <span className="font-mono">stage.mjs check</span> (the Test step) runs only the commands
-          you set here. Shipline detected some when it was installed.
-        </p>
+      <FormCard
+        title="Commands"
+        description={
+          <>
+            <span className="font-mono">stage.mjs check</span> (the Test step) runs only the
+            commands you set here. Shipline detected some when it was installed.
+          </>
+        }
+      >
         <div className="grid gap-4 sm:grid-cols-3">
           {COMMAND_KEYS.map((k) => (
             <TextField
@@ -125,49 +128,55 @@ export function ConfigForm({
               id={`cfg-cmd-${k}`}
               label={k}
               value={(model.commands?.[k] as string | undefined) ?? ''}
+              hint={COMMAND_HELP[k]}
               onChange={(v) => setCommand(k, v)}
             />
           ))}
         </div>
         {model.commands && <OtherFields value={model.commands} known={COMMAND_KEYS} />}
-      </div>
+      </FormCard>
 
-      <div className="grid gap-4 sm:grid-cols-2">
-        <TextField
-          id="cfg-branch-pattern"
-          label="Branch pattern"
-          value={model.branch_pattern ?? ''}
-          error={patternError(model.branch_pattern)}
-          hint="{key}, {slug} and {type} (the task type: feat, fix, chore, docs or refactor); {slug} is required."
-          onChange={setBranchPattern}
-        />
-        <TextField
-          id="cfg-stale-task-days"
-          label="Stale task days"
-          value={
-            model.stale_task_days === undefined || model.stale_task_days === null
-              ? ''
-              : String(model.stale_task_days)
-          }
-          error={
-            model.stale_task_days !== undefined &&
-            model.stale_task_days !== null &&
-            model.stale_task_days < 1
-              ? 'Must be 1 or more'
-              : null
-          }
-          hint="Tasks idle longer than this are listed as a count at session start (default 14)."
-          onChange={setStaleDays}
-        />
-        <TextField
-          id="cfg-jira-project"
-          label="Jira project"
-          value={typeof model.jira_project === 'string' ? model.jira_project : ''}
-          error={jiraProjectError(model.jira_project)}
-          hint="Optional, for example PROJ. The New chat ticket list shows only this project's tickets."
-          onChange={(v) => onChange(withJiraProject(model, v))}
-        />
-      </div>
+      <FormCard
+        title="Tasks and tickets"
+        description="How branches are named and when a task counts as stale."
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            id="cfg-branch-pattern"
+            label="Branch pattern"
+            value={model.branch_pattern ?? ''}
+            error={patternError(model.branch_pattern)}
+            hint="{key}, {slug} and {type} (the task type: feat, fix, chore, docs or refactor); {slug} is required."
+            onChange={setBranchPattern}
+          />
+          <TextField
+            id="cfg-stale-task-days"
+            label="Stale task days"
+            value={
+              model.stale_task_days === undefined || model.stale_task_days === null
+                ? ''
+                : String(model.stale_task_days)
+            }
+            error={
+              model.stale_task_days !== undefined &&
+              model.stale_task_days !== null &&
+              model.stale_task_days < 1
+                ? 'Must be 1 or more'
+                : null
+            }
+            hint="Tasks idle longer than this are listed as a count at session start (default 14)."
+            onChange={setStaleDays}
+          />
+          <TextField
+            id="cfg-jira-project"
+            label="Jira project"
+            value={typeof model.jira_project === 'string' ? model.jira_project : ''}
+            error={jiraProjectError(model.jira_project)}
+            hint="Optional, for example PROJ. The New chat ticket list shows only this project's tickets."
+            onChange={(v) => onChange(withJiraProject(model, v))}
+          />
+        </div>
+      </FormCard>
 
       <OtherFields value={model} known={TOP_KEYS} />
     </div>

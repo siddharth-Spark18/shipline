@@ -21,7 +21,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { ChatRightCard, type CardTab } from '@/components/task-panel';
+import { ApprovalBar } from '@/components/approval-bar';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ChatRightCard, PanelResizeHandle, type CardTab } from '@/components/task-panel';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
@@ -29,10 +31,13 @@ import {
   useEditor,
   useJiraSite,
   useMediaQuery,
+  useNewChatInfo,
   usePrompts,
   usePullRequest,
   useTasks,
+  useWorktrees,
 } from '@/lib/queries';
+import { reviewPanel, useReviewPanel } from '@/lib/review-panel';
 import { setViewingChat } from '@/lib/notifications';
 import { currentStep } from '@/lib/stages';
 import type {
@@ -43,12 +48,14 @@ import type {
   PromptEvent,
   QueuedMessage,
   Task,
+  NewChatInfo,
   Ticket,
   VersionState,
 } from '@/lib/types';
 import { chatStore, resultOf, useChatLive } from '@/pages/chat/chat-store';
 import { ChatTopBar, ChatTopBarMobile, MobileHeader } from '@/pages/chat/chat-top-bar';
 import { Composer } from '@/pages/chat/composer';
+import { parseQuestions } from '@/pages/chat/question-card';
 import { DecisionDock } from '@/pages/chat/decision-dock';
 import { MessageList } from '@/pages/chat/message-list';
 import {
@@ -95,6 +102,49 @@ function useChatDetail(id: string | null) {
 /** The step the task is at (the current one, else the first pending). */
 function currentStepOf(task: Task | undefined) {
   return currentStep(task?.steps) ?? task?.steps.find((s) => s.status === 'pending');
+}
+
+/**
+ * New chat while other chats run in this project: the next one gets its own git worktree (a new branch from the default
+ * branch), or, when Shipline isn't committed there, can't start at all. Said before you write, so it is no surprise.
+ */
+function WorktreeNote({
+  info,
+  projectName,
+  creating,
+}: {
+  info: NewChatInfo | undefined;
+  projectName: string | undefined;
+  creating: boolean;
+}) {
+  if (!info || info.activeChats === 0) return null;
+  const count = `${info.activeChats} ${info.activeChats === 1 ? 'chat is' : 'chats are'} active${projectName ? ` in ${projectName}` : ''}`;
+  const base = info.base.replace(/^origin\//, '') || 'main';
+  return (
+    <div
+      className="flex flex-col gap-1 rounded-md border bg-muted/50 p-3 text-sm"
+      role={info.blocked ? 'alert' : 'note'}
+    >
+      <p className="font-medium">{count}</p>
+      {info.worktreeWillBeCreated ? (
+        <p className="text-muted-foreground">
+          Another chat is working in this folder. This one gets its own worktree (a new branch from{' '}
+          {base}).
+          {info.copies.length > 0 && ` It gets a copy of ${info.copies.join(', ')}.`}
+        </p>
+      ) : info.blocked === 'no-shipline' ? (
+        <p className="text-destructive">
+          Commit Shipline to {base} first so worktree chats get its hooks. Until then a second chat
+          can&apos;t start here.
+        </p>
+      ) : null}
+      {creating && info.worktreeWillBeCreated && (
+        <p role="status" className="text-muted-foreground">
+          Creating a worktree…
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** Unfinished tasks that no active chat is working on, each with a Resume button (new-chat screen). */
@@ -225,6 +275,13 @@ export default function ChatPage({
         } else toast.error(e.message);
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
         break;
+      case 'worktree-no-shipline':
+        toast.error(e.message, {
+          action: details.chatId
+            ? { label: 'Go to the active chat', onClick: () => select(details.chatId as string) }
+            : undefined,
+        });
+        break;
       case 'lock-held':
       case 'claude-missing':
       case 'claude-too-old':
@@ -238,16 +295,29 @@ export default function ChatPage({
     }
   };
 
+  const [creating, setCreating] = useState(false);
+  const newInfo = useNewChatInfo(!selectedId && !readOnly);
+
   const startChat = async (text: string, images: ImageData[]): Promise<boolean> => {
+    setCreating(true);
     try {
-      const { id } = await api.createChat(text, images);
+      const { id, repoId } = await api.createChat(text, images);
       setBlocker(null);
+      // A chat that got its own worktree belongs to another project: the app needs that project (and the chat's entry
+      // in the flat list) before it can show it.
+      if (repoId !== getCurrentRepo())
+        await Promise.all([
+          queryClient.refetchQueries({ queryKey: queryKeys.projects }),
+          queryClient.refetchQueries({ queryKey: queryKeys.allChats }),
+        ]);
       select(id);
       void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       return true;
     } catch (e) {
       handleError(e);
       return false;
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -344,7 +414,24 @@ export default function ChatPage({
                 {!readOnly && (
                   <TicketPicker selectedKey={picked?.key ?? null} onPick={pickTicket} />
                 )}
-                <Composer disabled={readOnly} chatId={null} fill={fill} onSend={startChat} />
+                {!readOnly && (
+                  <WorktreeNote
+                    info={newInfo.data}
+                    projectName={project?.name}
+                    creating={creating}
+                  />
+                )}
+                <Composer
+                  disabled={readOnly}
+                  chatId={null}
+                  fill={fill}
+                  hint={
+                    creating && newInfo.data?.worktreeWillBeCreated
+                      ? 'Creating a worktree…'
+                      : undefined
+                  }
+                  onSend={startChat}
+                />
                 <UnfinishedTasks
                   tasks={resumable}
                   onResume={(t) => void startChat(`Resume the Shipline task ${t.slug}`, [])}
@@ -397,6 +484,13 @@ function ChatView({
   const [cardPref, setCardPref] = useStored(CARD_KEY);
   const [storedTab, setStoredTab] = useStored(CARD_TAB_KEY);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const panel = useReviewPanel();
+  const rowRef = useRef<HTMLDivElement>(null);
+  // Nothing is open, and nothing counts as "closed by you", when another chat comes on screen.
+  useEffect(() => {
+    reviewPanel.reset();
+    return () => reviewPanel.reset();
+  }, [id]);
 
   // Every page load (open, refetch after a task or turn event) goes to the store, which merges it with what streamed in.
   useEffect(() => {
@@ -457,6 +551,93 @@ function ChatView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [overlayOpen, wide, mobile]);
+  // ---- The review panel: when it opens by itself, the quote, the approval bar ----
+  const taskDir = chatTask ? normDir(chatTask.dir) : null;
+  const fixedPrompt = ended ? undefined : prompts.find((p) => p.fixed);
+  const fixedId = fixedPrompt?.id;
+  const fixedKind = fixedPrompt?.fixed;
+  // The plan question opens plan.md; "ready to commit" opens the Changes diff. Focus never moves.
+  useEffect(() => {
+    if (!fixedId) return;
+    if (fixedKind === 'plan' && taskDir)
+      reviewPanel.autoOpen(
+        { kind: 'doc', path: `${taskDir}/plan.md`, name: 'plan.md' },
+        'Plan ready to review',
+      );
+    else if (fixedKind === 'commit')
+      reviewPanel.autoOpen({ kind: 'changes' }, 'Ready to commit: the changes are open for review');
+  }, [fixedId, fixedKind, taskDir]);
+  // verification.md and wireframes.html being written (or rewritten) open too. The first load of the task's files is
+  // only the baseline: documents that were already there are history.
+  const seenFiles = useRef<{ dir: string; files: Map<string, string | number> } | null>(null);
+  useEffect(() => {
+    if (!chatTask || !taskDir) return;
+    const files = new Map(chatTask.files.map((f) => [f.name, f.mtime]));
+    const prev =
+      seenFiles.current && seenFiles.current.dir === taskDir ? seenFiles.current.files : null;
+    seenFiles.current = { dir: taskDir, files };
+    if (!prev) return;
+    for (const name of ['verification.md', 'wireframes.html']) {
+      const m = files.get(name);
+      if (m !== undefined && m !== prev.get(name))
+        reviewPanel.autoOpen(
+          { kind: 'doc', path: `${taskDir}/${name}`, name },
+          name === 'verification.md'
+            ? 'Verification ready to review'
+            : 'Wireframes ready to review',
+        );
+    }
+  }, [chatTask, taskDir]);
+  // The phone's sheet follows the panel.
+  useEffect(() => {
+    if (mobile && panel.size !== 'compact') setOverlayOpen(true);
+  }, [mobile, panel.size]);
+  // Esc collapses the panel (full width to expanded, expanded to compact). An open dialog takes it first; so does a
+  // permission prompt's Deny row (it stops the key itself). Registered before the interrupt handler so it wins.
+  useEffect(() => {
+    if (panel.size === 'compact' || mobile) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][data-state="open"], [role="menu"]')) return;
+      if (reviewPanel.collapse()) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panel.size, mobile]);
+  // "Ask Claude about this": the quote goes into the composer, kept beside what is typed; nothing is sent.
+  const quote = (text: string) => {
+    setFill({ text, nonce: Date.now(), append: true });
+    if (mobile) {
+      reviewPanel.back();
+      setOverlayOpen(false);
+    }
+  };
+  const item = panel.item;
+  const approvalHere =
+    fixedPrompt &&
+    item &&
+    ((fixedKind === 'plan' && item.kind === 'doc' && /(^|\/)plan\.md$/.test(item.path)) ||
+      (fixedKind === 'commit' && item.kind === 'changes'));
+  const approval =
+    approvalHere && fixedPrompt && parseQuestions(fixedPrompt.input) ? (
+      <ApprovalBar
+        prompt={fixedPrompt}
+        onNotYet={() => {
+          setComposerHint({
+            text:
+              fixedKind === 'plan'
+                ? 'What should change in the plan?'
+                : 'What should change before committing?',
+            nonce: Date.now(),
+          });
+          if (mobile) {
+            reviewPanel.back();
+            setOverlayOpen(false);
+          }
+        }}
+      />
+    ) : null;
+
   const missing = blocker?.code.startsWith('claude-') ? blocker : null;
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
@@ -465,8 +646,10 @@ function ChatView({
 
   // The message typed ahead is edited by taking its text back into the box; the next Queue replaces it.
   const [editing, setEditing] = useState<QueuedMessage | null>(null);
-  const [fill, setFill] = useState<{ text: string; nonce: number } | undefined>();
+  const [fill, setFill] = useState<{ text: string; nonce: number; append?: boolean } | undefined>();
   const [resuming, setResuming] = useState(false);
+  // "Not yet" on an approval: the composer is focused, with a hint about what to say.
+  const [composerHint, setComposerHint] = useState<{ text: string; nonce: number } | null>(null);
 
   // Claude is working: the message waits on the server and goes out when the turn is over.
   const queueMessage = async (text: string, images: ImageData[]): Promise<boolean> => {
@@ -506,6 +689,7 @@ function ChatView({
     try {
       await api.sendMessage(id, text, images);
       chatStore.turnStarted(id); // the server echoes the message to every tab; this only covers the gap before `busy` arrives
+      setComposerHint(null);
       onOk();
       return true;
     } catch (e) {
@@ -575,17 +759,20 @@ function ChatView({
   // Esc interrupts the current turn. Not when something else already took the key: the composer's slash menu or a
   // permission card's deny field (defaultPrevented) or an open dialog or sheet, which close on Esc as usual.
   const canInterrupt = busy && !ended;
+  const waitingNow = !ended && prompts.length > 0;
   useEffect(() => {
     if (!canInterrupt) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (document.querySelector('[role="dialog"][data-state="open"]')) return;
       if (document.querySelector('[data-card-overlay]')) return; // Esc closes the card over the transcript first
+      // A waiting prompt's Esc is its Deny row's: a stray Esc must neither deny nor interrupt (interrupting denies it).
+      if (waitingNow) return;
       void interrupt();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canInterrupt, interrupt]);
+  }, [canInterrupt, interrupt, waitingNow]);
 
   // "Load earlier": the entries before the first one this page holds.
   const loadEarlier = async () => {
@@ -603,11 +790,36 @@ function ChatView({
   };
 
   const [endOpen, setEndOpen] = useState(false);
+  // A chat in its own worktree can take the worktree with it. The box starts ticked only when that is safe (no
+  // uncommitted work, and the branch merged or pushed); otherwise it says why, and ticking it warns again.
+  const inWorktree = Boolean(detail.data?.chat.worktree_id ?? summary?.worktree_id);
+  const worktrees = useWorktrees(endOpen && inWorktree);
+  const wtRow = inWorktree ? worktrees.data?.find((w) => w.repoId === repoId) : undefined;
+  const [removeWt, setRemoveWt] = useState(false);
+  useEffect(() => {
+    if (!endOpen || !inWorktree) return;
+    void worktrees
+      .refetch()
+      .then((r) => setRemoveWt(Boolean(r.data?.find((w) => w.repoId === repoId)?.safe)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endOpen]);
 
   const stop = async () => {
     setEndOpen(false);
     try {
-      await api.stopChat(id);
+      const r = await api.stopChat(
+        id,
+        inWorktree
+          ? { removeWorktree: removeWt, force: removeWt && wtRow?.safe === false }
+          : undefined,
+      );
+      if (r.worktree) {
+        if (r.worktree.removed)
+          toast.success(
+            r.worktree.reason ? `Worktree removed. ${r.worktree.reason}` : 'Worktree removed.',
+          );
+        else toast.info(`Worktree kept${r.worktree.reason ? `: ${r.worktree.reason}` : ''}.`);
+      }
       refresh();
     } catch (e) {
       onError(e);
@@ -648,7 +860,12 @@ function ChatView({
     waiting: prompts.length > 0 && !ended,
     tab: cardTab,
     onTab: setStoredTab,
-    onClose: closeCard,
+    onClose: () => {
+      reviewPanel.close();
+      closeCard();
+    },
+    onQuote: quote,
+    approval,
   };
   const topBar = {
     title: chat?.title || 'Chat',
@@ -666,13 +883,20 @@ function ChatView({
     onEndChat: () => setEndOpen(true),
     onBack,
   };
-  const inline = wide && !mobile && cardOpen;
-  const overlay = !wide && !mobile && cardOpen;
+  // Opening an item grows the card into the expanded panel (not on a phone, where the sheet shows it full screen).
+  const expandedPanel = !mobile && panel.size !== 'compact';
+  const inline = wide && !mobile && cardOpen && !expandedPanel;
+  const overlay = !wide && !mobile && cardOpen && !expandedPanel;
   const waiting = !ended && prompts.length > 0;
 
   return (
     <>
       {mobile ? <ChatTopBarMobile {...topBar} /> : <ChatTopBar {...topBar} />}
+
+      {/* Said politely, once: the panel opened by itself (it never moves focus). */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {panel.announcement?.text}
+      </div>
 
       <Dialog open={endOpen} onOpenChange={setEndOpen}>
         <DialogContent showCloseButton={false}>
@@ -682,6 +906,28 @@ function ChatView({
               Claude&apos;s process is stopped; you can resume it later.
             </DialogDescription>
           </DialogHeader>
+          {inWorktree && (
+            <div className="flex items-start gap-2 text-sm">
+              <Checkbox
+                id="remove-worktree"
+                checked={removeWt}
+                onCheckedChange={(on) => setRemoveWt(on === true)}
+                aria-describedby="remove-worktree-note"
+              />
+              <div className="flex flex-col gap-0.5">
+                <label htmlFor="remove-worktree" className="font-medium">
+                  Also remove its worktree?
+                </label>
+                <p id="remove-worktree-note" className="text-xs text-muted-foreground">
+                  {wtRow?.safe === false
+                    ? removeWt
+                      ? `Careful: ${wtRow.reason ?? 'it has work that is not saved elsewhere'}. Removing the worktree deletes it.`
+                      : `Kept by default: ${wtRow.reason ?? 'it has work that is not saved elsewhere'}.`
+                    : 'Nothing is lost: its work is merged, pushed or empty. The task branch is kept.'}
+                </p>
+              </div>
+            </div>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setEndOpen(false)}>
               Keep going
@@ -693,8 +939,14 @@ function ChatView({
         </DialogContent>
       </Dialog>
 
-      <div className="relative flex min-h-0 flex-1">
-        <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', inline && 'pr-[340px]')}>
+      <div ref={rowRef} className="relative flex min-h-0 flex-1">
+        <div
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 flex-col',
+            inline && 'pr-[340px]',
+            expandedPanel && panel.size === 'full' && 'hidden',
+          )}
+        >
           {(notices || detail.data?.unavailable) && (
             <div className="mx-auto flex w-full max-w-[760px] shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
               {notices}
@@ -758,6 +1010,8 @@ function ChatView({
                   ended={Boolean(ended)}
                   chatId={id}
                   fill={fill}
+                  placeholder={composerHint?.text}
+                  focusNonce={composerHint?.nonce}
                   attached={waiting}
                   interrupting={interrupting}
                   onInterrupt={() => void interrupt()}
@@ -772,6 +1026,18 @@ function ChatView({
           </div>
         </div>
 
+        {expandedPanel && (
+          <>
+            {panel.size !== 'full' && <PanelResizeHandle container={rowRef} />}
+            <aside
+              aria-label="Review panel"
+              style={panel.size === 'full' ? undefined : { width: `${panel.width}%` }}
+              className={cn('flex min-h-0 shrink-0', panel.size === 'full' && 'flex-1')}
+            >
+              <ChatRightCard {...cardProps} />
+            </aside>
+          </>
+        )}
         {inline && (
           <aside
             aria-label="Task card"
@@ -794,13 +1060,19 @@ function ChatView({
         )}
       </div>
 
-      <Sheet open={mobile && cardOpen} onOpenChange={(o) => setOverlayOpen(o)}>
+      <Sheet
+        open={mobile && (cardOpen || panel.size !== 'compact')}
+        onOpenChange={(o) => {
+          setOverlayOpen(o);
+          if (!o) reviewPanel.close();
+        }}
+      >
         <SheetContent
           side="right"
           className="gap-0 p-0 data-[side=right]:w-full data-[side=right]:sm:max-w-md motion-reduce:!animate-none motion-reduce:!transition-none"
         >
           <SheetHeader>
-            <SheetTitle>Task</SheetTitle>
+            <SheetTitle>Review</SheetTitle>
             <SheetDescription>
               The task, the changes and the documents of this chat.
             </SheetDescription>

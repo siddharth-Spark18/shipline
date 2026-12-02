@@ -8,12 +8,14 @@ import type {
   ChatListItem,
   ClaimBody,
   EditorId,
+  NewChatInfo,
   Preferences,
   Project,
   PromptEvent,
   PullRequest,
   Task,
   TicketsData,
+  WorktreeRow,
 } from '@/lib/types';
 
 /** Kept fresh by SSE `tasks` events; the first load comes from GET /api/tasks. */
@@ -155,6 +157,31 @@ export function useAllChats() {
   });
 }
 
+/**
+ * GET /api/chats/new-info: how many chats run in the project on screen and whether the next one gets its own
+ * worktree. Refreshed when the projects event says a chat started or ended.
+ */
+export function useNewChatInfo(enabled = true) {
+  const repoId = getCurrentRepo();
+  return useQuery<NewChatInfo>({
+    queryKey: [...queryKeys.newInfo, repoId],
+    queryFn: api.newInfo,
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+    enabled: enabled && repoId !== null,
+  });
+}
+
+/** GET /api/worktrees: the chat worktrees on this machine (Health). */
+export function useWorktrees(enabled = true) {
+  return useQuery<WorktreeRow[]>({
+    queryKey: queryKeys.worktrees,
+    queryFn: api.worktrees,
+    staleTime: 15_000,
+    enabled,
+  });
+}
+
 /** GET /api/health: the machine and every project's health. Refreshed with the `projects` event. */
 export function useHealth() {
   return useQuery({ queryKey: queryKeys.health, queryFn: api.health, staleTime: 15_000 });
@@ -216,4 +243,15 @@ export function useRemoteMutations() {
       onSettled: refresh,
     }),
   };
+}
+
+/** The folder of the project on screen (to turn absolute paths in Claude's text into repo paths), or null. */
+export function useRepoRoot(): string | null {
+  const repoId = getCurrentRepo();
+  const { data } = useQuery<Project[]>({
+    queryKey: queryKeys.projects,
+    queryFn: api.projects,
+    staleTime: Infinity,
+  });
+  return (repoId && data?.find((p) => p.id === repoId)?.root) || null;
 }

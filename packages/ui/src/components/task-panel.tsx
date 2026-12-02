@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import {
+  ArrowLeftIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   FileTextIcon,
   GitBranchIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   XIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
@@ -11,14 +14,20 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ChangesSummary, DiffCounts } from '@/components/changes-view';
-import { FileViewer, type FileTarget } from '@/components/file-viewer';
+import { ReviewViewer, itemTitle } from '@/components/review-panel';
 import { StepDot } from '@/components/stage-dots';
+import {
+  MAX_WIDTH,
+  MIN_WIDTH,
+  reviewPanel,
+  useReviewPanel,
+  type PanelItem,
+} from '@/lib/review-panel';
 import { STATUS_LABEL, answerText } from '@/lib/stages';
 import type { Change, DiffStat, Task, TaskChecks, TaskStep } from '@/lib/types';
 
-/** The documents of the standard path (brief, plan, verification), then any other file in the task folder. Clicking one opens it read-only. */
+/** The documents of the standard path (brief, plan, verification), then any other file in the task folder. Clicking one opens it in the review panel. */
 export function ArtifactList({ task }: { task: Task }) {
-  const [target, setTarget] = useState<FileTarget | null>(null);
   const dir = task.dir.replace(/\/+$/, '');
   const documents = task.steps.map((s) => s.document).filter((d): d is string => !!d);
   const written = new Set(task.files.map((f) => f.name));
@@ -28,33 +37,30 @@ export function ArtifactList({ task }: { task: Task }) {
       variant="link"
       size="xs"
       className="h-auto px-0 font-mono"
-      onClick={() => setTarget({ path: `${dir}/${name}` })}
+      onClick={() => reviewPanel.open({ kind: 'doc', path: `${dir}/${name}`, name })}
     >
       <FileTextIcon />
       {name}
     </Button>
   );
   return (
-    <>
-      <ul className="flex flex-col gap-1">
-        {documents.map((name) => (
-          <li key={name} className="flex flex-wrap items-center gap-2">
-            {written.has(name) ? (
-              open(name)
-            ) : (
-              <span className="font-mono text-xs text-muted-foreground">{name}</span>
-            )}
-            {!written.has(name) && (
-              <span className="text-xs text-muted-foreground">not written yet</span>
-            )}
-          </li>
-        ))}
-        {others.map((f) => (
-          <li key={f.name}>{open(f.name)}</li>
-        ))}
-      </ul>
-      <FileViewer target={target} onClose={() => setTarget(null)} />
-    </>
+    <ul className="flex flex-col gap-1">
+      {documents.map((name) => (
+        <li key={name} className="flex flex-wrap items-center gap-2">
+          {written.has(name) ? (
+            open(name)
+          ) : (
+            <span className="font-mono text-xs text-muted-foreground">{name}</span>
+          )}
+          {!written.has(name) && (
+            <span className="text-xs text-muted-foreground">not written yet</span>
+          )}
+        </li>
+      ))}
+      {others.map((f) => (
+        <li key={f.name}>{open(f.name)}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -393,11 +399,65 @@ function DocumentsPane({ tasks, currentDir }: { tasks: Task[]; currentDir: strin
 }
 
 /**
- * The chat's right card: a header (the ticket key or "Task", a close button and the "<branch> · +N −M" pill, which opens
- * the Changes tab) over three tabs. Task: every task the chat has worked on, oldest first, the current one expanded
- * (nine steps, answers, "needs you"). Changes: the branch's line counts and today's changes and diff view. Documents:
- * brief.md, plan.md, verification.md and the other files of the task folder, in the file viewer. With no task in the chat
- * only Changes shows. `bare` drops the card's own border and close button (the phone's sheet supplies both).
+ * The drag handle between the chat and the expanded panel. A window splitter: drag it, or use the left and right arrow
+ * keys (Home and End jump to the limits). The width is a percentage of the area the chat and panel share, kept between
+ * 35% and 75% and remembered per browser.
+ */
+export function PanelResizeHandle({
+  container,
+}: {
+  container: React.RefObject<HTMLElement | null>;
+}) {
+  const { width } = useReviewPanel();
+  const dragging = useRef(false);
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    dragging.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    reviewPanel.touch();
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const box = container.current?.getBoundingClientRect();
+    if (!dragging.current || !box || box.width === 0) return;
+    reviewPanel.setWidth(((box.right - e.clientX) / box.width) * 100);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 10 : 2;
+    if (e.key === 'ArrowLeft') reviewPanel.nudgeWidth(step);
+    else if (e.key === 'ArrowRight') reviewPanel.nudgeWidth(-step);
+    else if (e.key === 'Home') reviewPanel.setWidth(MIN_WIDTH);
+    else if (e.key === 'End') reviewPanel.setWidth(MAX_WIDTH);
+    else return;
+    e.preventDefault();
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize the review panel (left and right arrow keys)"
+      aria-valuenow={width}
+      aria-valuemin={MIN_WIDTH}
+      aria-valuemax={MAX_WIDTH}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={() => (dragging.current = false)}
+      onPointerCancel={() => (dragging.current = false)}
+      onKeyDown={onKeyDown}
+      className="relative z-10 -mx-1 w-3 shrink-0 cursor-col-resize touch-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-border hover:before:w-0.5 hover:before:bg-primary focus-visible:before:w-1 focus-visible:before:bg-ring"
+    />
+  );
+}
+
+/**
+ * The chat's right card, in two sizes. Compact: a header (the ticket key or "Task", the "<branch> · +N −M" pill, which
+ * opens the Changes tab, and a close button) over three tabs. Task: every task the chat has worked on, oldest first, the
+ * current one expanded. Changes: the branch's line counts and the changed files; a file opens its diff in the panel.
+ * Documents: brief.md, plan.md, verification.md and the other task files; one opens in the panel.
+ *
+ * Expanded (an item is open): the same card grown to full height. The header keeps the tabs as a slim row, with Back (to
+ * compact), a full-width toggle and Close; the body is the item (`ReviewViewer`) or the tab's own list; `approval` is the
+ * pinned plan or commit approval at the foot. Esc collapses (see the chat page). With no task in the chat only Changes
+ * shows. `bare` drops the card's own border and close button (the phone's sheet supplies both).
  */
 export function ChatRightCard({
   tasks,
@@ -410,6 +470,8 @@ export function ChatRightCard({
   tab,
   onTab,
   onClose,
+  onQuote,
+  approval,
   bare = false,
 }: {
   tasks: Task[];
@@ -427,8 +489,13 @@ export function ChatRightCard({
   tab: CardTab;
   onTab: (tab: CardTab) => void;
   onClose: () => void;
+  /** "Ask Claude about this": the quote goes into the composer. */
+  onQuote: (text: string) => void;
+  /** The pinned plan / commit approval for the item on screen, or null. */
+  approval?: ReactNode;
   bare?: boolean;
 }) {
+  const panel = useReviewPanel();
   const current = currentDir ? normDir(currentDir) : null;
   // A task the user opened by hand holds only while the chat's current task stays the same.
   const [picked, setPicked] = useState<{ dir: string | null; forCurrent: string | null } | null>(
@@ -438,8 +505,152 @@ export function ChatRightCard({
   const defaultDir = currentTask ? normDir(currentTask.dir) : null;
   const expandedDir = picked && picked.forCurrent === defaultDir ? picked.dir : defaultDir;
   const hasTask = tasks.length > 0;
-  const shown: CardTab = hasTask ? tab : 'changes';
+  const expanded = panel.size !== 'compact';
+  const item = expanded ? panel.item : null;
+  // The tab the open item belongs to: a diff is Changes, a document or file is Documents.
+  const itemTab: CardTab | null = item ? (item.kind === 'changes' ? 'changes' : 'documents') : null;
+  const shown: CardTab = hasTask ? (itemTab ?? tab) : 'changes';
   const stat = currentTask?.diffStat ?? fallbackStat;
+  const docFile =
+    item?.kind === 'doc'
+      ? tasks
+          .flatMap((t) => t.files.map((f) => ({ dir: normDir(t.dir), f })))
+          .find((x) => item.path === `${x.dir}/${x.f.name}`)
+      : undefined;
+  // The document's mtime refreshes it when Claude rewrites it.
+  const version = Number(docFile?.f.mtime ?? 0) || 0;
+
+  const pickTab = (next: CardTab) => {
+    onTab(next);
+    if (!expanded) return;
+    // In the expanded panel Changes shows the diff view; the other tabs show their own lists.
+    if (next === 'changes')
+      reviewPanel.open({
+        kind: 'changes',
+        path: panel.item?.kind === 'changes' ? panel.item.path : undefined,
+      });
+    else reviewPanel.clearItem();
+  };
+
+  const tabs = (
+    <TabsList
+      variant="line"
+      className={cn(
+        'h-auto justify-start',
+        expanded ? 'border-0 p-0' : 'w-full border-b px-2 pt-1.5',
+      )}
+    >
+      {hasTask && (
+        <TabsTrigger value="task" className="flex-none" onClick={() => pickTab('task')}>
+          Task
+        </TabsTrigger>
+      )}
+      <TabsTrigger value="changes" className="flex-none" onClick={() => pickTab('changes')}>
+        Changes
+      </TabsTrigger>
+      {hasTask && (
+        <TabsTrigger value="documents" className="flex-none" onClick={() => pickTab('documents')}>
+          Documents
+        </TabsTrigger>
+      )}
+    </TabsList>
+  );
+
+  const lists = (
+    <>
+      {shown === 'task' && (
+        <ul className="flex flex-col gap-2">
+          {tasks.map((t) => {
+            const dir = normDir(t.dir);
+            return (
+              <ChatTaskRow
+                key={t.dir}
+                task={t}
+                current={dir === defaultDir}
+                chatId={chatId}
+                waiting={waiting}
+                expanded={dir === expandedDir}
+                onToggle={() =>
+                  setPicked({ dir: dir === expandedDir ? null : dir, forCurrent: defaultDir })
+                }
+              />
+            );
+          })}
+        </ul>
+      )}
+      {shown === 'changes' && (
+        <>
+          {!hasTask && (
+            <p className="mb-3 text-xs text-muted-foreground">No Shipline task in this chat.</p>
+          )}
+          <ChangesSummary branch={branch} stat={stat} changes={changes} />
+        </>
+      )}
+      {shown === 'documents' && <DocumentsPane tasks={tasks} currentDir={defaultDir} />}
+    </>
+  );
+
+  if (expanded) {
+    const title = item ? itemTitle(item as PanelItem) : currentTask?.key || 'Review';
+    return (
+      <Tabs
+        value={shown}
+        onValueChange={(v) => pickTab(v as CardTab)}
+        data-review-panel=""
+        onPointerDownCapture={() => reviewPanel.touch()}
+        onKeyDownCapture={() => reviewPanel.touch()}
+        className={cn(
+          'h-full min-h-0 w-full gap-0 overflow-hidden bg-card text-sm',
+          !bare &&
+            'border-l shadow-xl motion-safe:animate-in motion-safe:slide-in-from-right-6 motion-safe:duration-200',
+        )}
+      >
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1.5">
+          <Button variant="ghost" size="sm" onClick={() => reviewPanel.back()}>
+            <ArrowLeftIcon />
+            Back
+          </Button>
+          <h3
+            className="min-w-0 flex-1 truncate font-mono text-xs font-semibold"
+            title={item ? undefined : title}
+          >
+            {title}
+          </h3>
+          {panel.pill && (
+            <Button variant="secondary" size="xs" onClick={() => reviewPanel.openPill()}>
+              {panel.pill.label}: view
+            </Button>
+          )}
+          <div className="order-last w-full sm:order-none sm:w-auto">{tabs}</div>
+          {!bare && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Full width"
+              aria-pressed={panel.size === 'full'}
+              title={panel.size === 'full' ? 'Show the chat beside the panel' : 'Full width'}
+              onClick={() => reviewPanel.setSize(panel.size === 'full' ? 'expanded' : 'full')}
+            >
+              {panel.size === 'full' ? <Minimize2Icon /> : <Maximize2Icon />}
+            </Button>
+          )}
+          {!bare && (
+            <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={onClose}>
+              <XIcon />
+            </Button>
+          )}
+        </div>
+        <TabsContent value={shown} className="flex min-h-0 flex-1 flex-col">
+          {item ? (
+            <ReviewViewer item={item} changes={changes} version={version} onQuote={onQuote} />
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">{lists}</div>
+          )}
+        </TabsContent>
+        {approval}
+      </Tabs>
+    );
+  }
 
   return (
     <div
@@ -473,54 +684,12 @@ export function ChatRightCard({
       </div>
       <Tabs
         value={shown}
-        onValueChange={(v) => onTab(v as CardTab)}
+        onValueChange={(v) => pickTab(v as CardTab)}
         className="min-h-0 flex-1 gap-0"
       >
-        <TabsList variant="line" className="h-auto w-full justify-start border-b px-2 pt-1.5">
-          {hasTask && (
-            <TabsTrigger value="task" className="flex-none">
-              Task
-            </TabsTrigger>
-          )}
-          <TabsTrigger value="changes" className="flex-none">
-            Changes
-          </TabsTrigger>
-          {hasTask && (
-            <TabsTrigger value="documents" className="flex-none">
-              Documents
-            </TabsTrigger>
-          )}
-        </TabsList>
+        {tabs}
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          <TabsContent value="task">
-            <ul className="flex flex-col gap-2">
-              {tasks.map((t) => {
-                const dir = normDir(t.dir);
-                return (
-                  <ChatTaskRow
-                    key={t.dir}
-                    task={t}
-                    current={dir === defaultDir}
-                    chatId={chatId}
-                    waiting={waiting}
-                    expanded={dir === expandedDir}
-                    onToggle={() =>
-                      setPicked({ dir: dir === expandedDir ? null : dir, forCurrent: defaultDir })
-                    }
-                  />
-                );
-              })}
-            </ul>
-          </TabsContent>
-          <TabsContent value="changes">
-            {!hasTask && (
-              <p className="mb-3 text-xs text-muted-foreground">No Shipline task in this chat.</p>
-            )}
-            <ChangesSummary branch={branch} stat={stat} changes={changes} />
-          </TabsContent>
-          <TabsContent value="documents">
-            <DocumentsPane tasks={tasks} currentDir={defaultDir} />
-          </TabsContent>
+          <TabsContent value={shown}>{lists}</TabsContent>
         </div>
       </Tabs>
     </div>

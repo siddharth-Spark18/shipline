@@ -268,7 +268,6 @@ export function TicketPicker({
               className="h-7 gap-1.5"
               disabled={refreshing}
               onClick={retry}
-              aria-label={age ? `Refresh, updated ${age}` : 'Refresh'}
             >
               <RefreshCwIcon className={cn(refreshing && 'animate-spin')} />
               Refresh

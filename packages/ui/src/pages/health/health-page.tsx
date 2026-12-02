@@ -8,10 +8,18 @@ import { HealthCard, STATE_LABEL } from '@/components/banners';
 import { projectLabel } from '@/components/chat-row';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import { useHealth, useProjects } from '@/lib/queries';
-import type { HealthData, Project, ProjectHealthRow } from '@/lib/types';
+import { useHealth, useProjects, useWorktrees } from '@/lib/queries';
+import type { HealthData, Project, ProjectHealthRow, WorktreeRow } from '@/lib/types';
 import { DiagnosticsBody } from '@/pages/diagnostics';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -74,6 +82,102 @@ function MachineSection({ machine }: { machine: HealthData['machine'] }) {
           </pre>
         )}
       </details>
+    </Section>
+  );
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  if (n < 1024 * 1024 * 1024) return `${Math.round(n / (1024 * 1024))} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** Remove asks first: a worktree with work that isn't merged or pushed is only removed after a second warning. */
+function WorktreesSection() {
+  const queryClient = useQueryClient();
+  const worktrees = useWorktrees();
+  const [target, setTarget] = useState<WorktreeRow | null>(null);
+  const remove = useMutation({
+    mutationFn: (w: WorktreeRow) => api.removeWorktree(w.repoId, !w.safe),
+    onSuccess: (r) => {
+      if (r.removed)
+        toast.success(r.reason ? `Worktree removed. ${r.reason}` : 'Worktree removed.');
+      else toast.error(r.reason ?? 'The worktree was not removed.');
+      setTarget(null);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worktrees });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't remove the worktree"),
+  });
+  const rows = worktrees.data ?? [];
+  return (
+    <Section title="Worktrees">
+      <p className="text-xs text-muted-foreground">
+        Chats started while another chat was running get their own git worktree.
+      </p>
+      {worktrees.error ? (
+        <p className="text-xs text-destructive" role="alert">
+          {worktrees.error.message}
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          No chat worktrees.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {rows.map((w) => (
+            <li
+              key={w.repoId}
+              className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-mono text-xs font-medium">{w.branch ?? 'detached HEAD'}</span>
+                <span className="font-mono text-xs break-all text-muted-foreground">{w.path}</span>
+                <span className="text-xs text-muted-foreground">
+                  {formatBytes(w.diskBytes)} ·{' '}
+                  {w.chatStatus === 'active' ? 'Chat running' : 'Chat ended'} ·{' '}
+                  {w.safe ? 'Safe to remove' : (w.reason ?? 'Has unsaved work')}
+                </span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={w.chatStatus === 'active' || remove.isPending}
+                title={w.chatStatus === 'active' ? 'End the chat first' : undefined}
+                onClick={() => setTarget(w)}
+              >
+                Remove
+                <span className="sr-only"> worktree {w.branch ?? w.path}</span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Dialog open={target !== null} onOpenChange={(open) => !open && setTarget(null)}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Remove this worktree?</DialogTitle>
+            <DialogDescription>
+              {target?.safe
+                ? 'Its work is merged, pushed or empty. The folder and its chat branch are removed; the task branch stays.'
+                : `${target?.reason ?? 'It has work that is not saved elsewhere'}. Removing it deletes that work.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTarget(null)}>
+              Keep it
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => target && remove.mutate(target)}
+            >
+              {target?.safe ? 'Remove' : 'Remove anyway'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Section>
   );
 }
@@ -225,6 +329,7 @@ export function HealthPage() {
           </div>
         )}
       </Section>
+      <WorktreesSection />
     </div>
   );
 }

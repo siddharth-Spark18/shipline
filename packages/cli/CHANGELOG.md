@@ -72,6 +72,49 @@ Claude Code sessions afterwards.
 - **`jira_project`** (optional, in `config.yml`, shipped commented out) limits the list to one Jira project; Setup edits
   it. The hooks ignore it.
 
+### Parallel chats in worktrees, the review panel, polished options and accessibility
+
+- **Several chats in one project at once.** The first chat uses the checkout; a chat started while another is active gets
+  its own git worktree, made for it: `git worktree add -b chat/<6 hex> <repo>.worktrees/chat-<6 hex> origin/<default>`
+  (the local default branch with no remote; a 10 s best-effort `git fetch` first). Untracked `.env`, `.env.local` and
+  `.env.*` files are copied (mode 0600), nothing else. It needs `.shipline/config.yml` committed on the branch it starts
+  from (otherwise `409 worktree-no-shipline`: "Commit Shipline to main first so worktree chats get its hooks"); a bare
+  repo or no git keeps today's `409 chat-active`. One line is put in front of the first message naming the worktree and
+  branch (the UI never passes `--append-system-prompt`). A failure removes the half-made worktree (`500 worktree-failed`).
+- **Each worktree is its own project** in `projects.json` (`worktreeOf`, `chatWorktree`), with its own chat lock
+  (`lock-<id>.json` in the shared store; the checkout keeps `lock.json`), repo context, watchers and events. Chats are
+  listed under their main project with the branch and a **worktree** badge; worktree projects are hidden from the
+  pickers, All projects and the project cards. `GET /api/projects` gains `worktreeOf`, `GET /api/chats` gains
+  `mainRepoId`, `worktree` and `worktreeRemoved`, `POST /api/chats` answers `{ id, repoId }`, `GET /api/chats/new-info`
+  is new, and `POST /api/chats/:id/stop` takes `{ removeWorktree, force }`.
+- **Ending a worktree chat** asks "Also remove its worktree?", ticked only when nothing is uncommitted and the branch is
+  merged into the default branch or pushed (or has no changes). Removal is `git worktree remove`, then
+  `git branch -d chat/<id>` only when no other worktree has it checked out (never `-D`; the task branch is never
+  deleted), then the registry entry and the empty `.worktrees` folder. **Health** lists the worktrees (branch, path, disk
+  use, chat state, safe or not) with **Remove** (`GET /api/worktrees`, `DELETE /api/worktrees/:repoId`); a folder
+  deleted by hand is pruned from git and the registry.
+- **A review panel** replaces the modal file viewer, diff dialogs and image dialog. The task card grows into a wide,
+  full-height panel (drag handle 35 to 75%, kept per browser; full width; Back; Close; Esc collapses) showing task
+  documents (Markdown, `wireframes.html` in a sandboxed iframe), a changed file's diff (unified or split, with `j` and `k`
+  to step through the changes), any file in the repo, changed or not, read-only up to 2 MB, never `.env` and other secrets, `.git/` or `.shipline/`
+  (with a File / Diff switch), and images (fit or 100%). File
+  paths in Claude's text and Edit, Write and Read rows open there. `GET /api/file` takes `?raw=1` for HTML and images
+  (under `Content-Security-Policy: sandbox`; scripts allowed for HTML only).
+- **It opens by itself** for the plan question (on `plan.md`), "Ready to commit and raise the PR?" (on the diff) and a
+  written `verification.md` or `wireframes.html`, without moving focus, with a polite announcement, and not again for
+  something you closed. Prompts carry `fixed: 'plan' | 'commit'`, set by the server from the repo's own `FIXED_QUESTIONS`.
+  An **approval bar** at the panel's foot answers the same pending prompt as the composer card. Selecting text offers
+  **Ask Claude about this** (a quote in the composer; nothing is sent). A phone gets a full-screen sheet.
+- **Compact choice rows** for permission prompts (a radio group: arrows move, Enter or 1 to 4 chooses, the rule in mono,
+  Esc acts only on the Deny row) and questions (Recommended mark, option preview, real checkboxes with Submit, an inline
+  Other field). Setup fields share one layout (label, control, one line of help, an inline linked error), sections are
+  cards, and a sticky bar at the bottom shows "N unsaved changes · Discard · Save".
+- **WCAG 2.1 AA.** A skip link and landmarks, a 3:1 focus ring in every palette and theme, named icon buttons, linked
+  field errors, live regions for finished replies, the working line (throttled), a waiting prompt and the auto-opened
+  panel, inert page content behind modals, reduced-motion support, and `pnpm a11y` (axe-core over every page and state in
+  headless Chromium, light and dark, mocha and graphite; `playwright-core` and `axe-core` are root devDependencies and
+  CI runs it). See `docs/accessibility.md`.
+
 ### Upgrading from 2.x
 
 `npx @forgeyard/shipline@latest upgrade` (preview first with `--dry-run`; running it twice is a no-op):

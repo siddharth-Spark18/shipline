@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlin
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
-import { changeStatus, clearDiffStatCache, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
+import { changeStatus, clearDiffStatCache, isSecretFile, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
 
 let TASK; // the absolute store path of the first task
 let dir;
@@ -357,13 +357,21 @@ describe('GET /api/file', () => {
     assert.equal(r.status, 404);
   });
 
-  test('rejects a path that is neither in a task folder nor changed', async () => {
-    for (const p of ['.shipline/config.yml', '.shipline/bin/guard.mjs', 'src/does-not-exist.js']) {
+  test('an unchanged file is readable (not its diff); .shipline/, .git/, secrets and missing files are not', async () => {
+    for (const p of ['.shipline/config.yml', '.shipline/bin/guard.mjs', 'src/does-not-exist.js', '.git/config']) {
       const r = await file(p);
       assert.equal(r.status, 404, p);
     }
-    // README.md is committed and unchanged.
-    assert.equal((await file('README.md')).status, 404);
+    // README.md is committed and unchanged: readable for the review panel, but it has no diff.
+    assert.equal((await file('README.md')).status, 200);
+    assert.equal((await file('README.md', 'diff')).status, 404);
+  });
+
+  test('isSecretFile', () => {
+    for (const p of ['.env', 'a/.env.local', '.env.staging', 'keys/server.key', 'id_rsa', 'x/cert.p12', '.npmrc', 'a/credentials.json', '.docker/config.json', '.git/HEAD', '.shipline/config.yml'])
+      assert.equal(isSecretFile(p), true, p);
+    for (const p of ['README.md', '.env.example', 'id_rsa.pub', 'src/key.ts', 'docs/env.md'])
+      assert.equal(isSecretFile(p), false, p);
   });
 
   test('needs the cookie', async () => {

@@ -1,6 +1,7 @@
 // The projects one `shipline ui` server serves: a lazily created context per repo, the install contexts for folders
 // that have no Shipline yet, and the server-wide routes that list them (/api/projects, /api/overview, the CLI
 // handoff). Node 20+, no dependencies.
+import crypto from 'node:crypto';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { INTERFACE, semverGt } from '../interface.mjs';
@@ -15,7 +16,15 @@ import {
 import { mainRoot, storeDir, uiDir } from '../store.mjs';
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { createChats } from './chat.mjs';
-import { routes as chatRoutes } from './chat-routes.mjs';
+import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
+import {
+  canCreate,
+  createChatWorktree,
+  envFilesOf,
+  listChatWorktrees,
+  pruneMissing,
+  removeChatWorktree,
+} from './worktrees.mjs';
 import { HttpError } from './http.mjs';
 import { installedRoutes, routes as installRoutes } from './install-routes.mjs';
 import { createLogger, withLogger } from './log.mjs';
@@ -72,6 +81,8 @@ export function createProjects(app) {
       install: null,
       repo: null,
       group: null,
+      // The main project's id when this context serves a chat worktree (see worktrees.mjs), else null.
+      worktreeOf: null,
       uiVersion: app.uiVersion,
       promptTimeoutMs,
       get port() {
@@ -108,6 +119,12 @@ export function createProjects(app) {
         }
         return best;
       },
+      // POST /api/chats while a chat is active here: makes a worktree, starts the chat in its own context.
+      startWorktreeChat: (body) => startWorktreeChat(ctx, body),
+      // What the New chat screen shows (GET /api/chats/new-info).
+      worktreeInfo: () => worktreeInfo(ctx),
+      // Ending this worktree chat with "also remove its worktree".
+      removeOwnWorktree: (opts) => removeWorktree(ctx.id, opts),
       // The `projects` event: registration, state, waiting or chatRunning changed.
       changed: () => scheduleChange(),
       // { count, items: [{ chatId, reason }], chatRunning }
@@ -180,7 +197,7 @@ export function createProjects(app) {
     ctx.mode = 'repo'; // last: until now the install routes answer
   }
 
-  async function createRepoContext(id, root) {
+  async function createRepoContext(id, root, entry) {
     let repo;
     try {
       repo = await resolveRepo(root);
@@ -192,6 +209,7 @@ export function createProjects(app) {
       );
     }
     const ctx = baseContext(id, repo.root);
+    ctx.worktreeOf = (entry && entry.worktreeOf) || null;
     try {
       await enterRepoMode(ctx, repo);
     } catch (e) {
@@ -225,7 +243,7 @@ export function createProjects(app) {
       if (probe.state === 'missing') throw new HttpError(410, 'repo-missing', probe.message);
       if (probe.state === 'pre-1.0') throw new HttpError(409, 'repo-too-old', probe.message);
       if (probe.state === 'repo-newer') throw new HttpError(409, 'repo-newer', probe.message);
-      p = createRepoContext(id, entry.root).finally(() => creating.delete(id));
+      p = createRepoContext(id, entry.root, entry).finally(() => creating.delete(id));
       creating.set(id, p);
     }
     return p;
@@ -282,10 +300,12 @@ export function createProjects(app) {
     setImmediate(() => {
       scheduled = false;
       if (stopped || app.hub.size() === 0) return;
-      list()
-        .then((projects) => {
+      // Both lists first, then `chats` before `projects`: a chat that moved to another project (its worktree was removed)
+      // must already have its new project in the chat list when the old project leaves the project list.
+      Promise.all([list(), chatsList()])
+        .then(([projects, chats]) => {
+          app.hub.send('chats', chats);
           app.hub.send('projects', projects);
-          return chatsList().then((chats) => app.hub.send('chats', chats));
         })
         .catch((e) => app.serverLogger.log('projects-error', { message: e && e.message }));
     });
@@ -346,6 +366,7 @@ export function createProjects(app) {
       group: entry.group ?? null,
       groupName: groupNameOf(entry.group),
       branch: gitBranch(entry.root),
+      worktreeOf: entry.worktreeOf ?? null,
       state: probe.state,
       version: versionOf(probe.version),
       loaded: Boolean(ctx && ctx.mode === 'repo'),
@@ -364,6 +385,7 @@ export function createProjects(app) {
       group: ctx.group,
       groupName: groupNameOf(ctx.group),
       branch: gitBranch(ctx.install.root),
+      worktreeOf: null,
       state: 'install',
       version: null,
       loaded: true,
@@ -375,7 +397,12 @@ export function createProjects(app) {
 
   // GET /api/projects: the registry (sorted by path) plus the install contexts.
   async function list() {
-    const { projects } = readRegistry();
+    let { projects } = readRegistry();
+    // A chat worktree whose folder was deleted by hand is dropped from git and the registry.
+    if (projects.some((p) => p.chatWorktree && !existsSync(p.root))) {
+      await pruneMissing(projects);
+      projects = readRegistry().projects;
+    }
     const out = [];
     const listed = new Set();
     for (const entry of projects) {
@@ -392,6 +419,14 @@ export function createProjects(app) {
       if (ctx.mode === 'install') out.push(describeInstall(ctx));
       // Serving, but the registry couldn't be written: still listed.
       else out.push(await describe({ id: ctx.id, root: ctx.repo.root, group: ctx.group }));
+    }
+    // Chats in a worktree count toward the main project.
+    for (const p of out) {
+      if (!p.worktreeOf) continue;
+      const main = out.find((m) => m.id === p.worktreeOf);
+      if (!main) continue;
+      main.waiting += p.waiting;
+      main.chatRunning = main.chatRunning || p.chatRunning;
     }
     return out;
   }
@@ -419,16 +454,17 @@ export function createProjects(app) {
 
   // ---------- chats (the flat list), health ----------
 
-  // Every repo this server can serve, as { id, root }: the registry, the adopted ones and any loaded repo. No probing.
+  // Every repo this server can serve, as { id, root, worktreeOf? }: the registry, the adopted ones and any loaded repo.
+  // No probing.
   function repoEntries() {
     const out = [];
     const seen = new Set();
-    const add = (id, root) => {
+    const add = (id, root, worktreeOf) => {
       if (seen.has(id)) return;
       seen.add(id);
-      out.push({ id, root });
+      out.push({ id, root, ...(worktreeOf ? { worktreeOf } : {}) });
     };
-    for (const e of readRegistry().projects) add(e.id, e.root);
+    for (const e of readRegistry().projects) add(e.id, e.root, e.worktreeOf);
     for (const [id, root] of adopted) add(id, root);
     for (const ctx of contexts.values()) if (ctx.mode === 'repo') add(ctx.id, ctx.repo.root);
     return out;
@@ -457,24 +493,30 @@ export function createProjects(app) {
   // files; `waiting` only for loaded repos (only they can have a prompt or an unseen error).
   async function chatsList() {
     const out = [];
-    for (const entry of repoEntries()) {
+    const entries = repoEntries();
+    const known = new Set(entries.map((e) => e.id));
+    for (const entry of entries) {
       if (probeRepo(entry.root).state !== 'ok') continue;
       const ctx = contexts.get(entry.id);
       const loaded = ctx && ctx.mode === 'repo';
-      const sessions = listChats(entry.root);
+      const sessions = sessionsOf(entry, known);
       const view = sessions.some((c) => c.task_dir)
         ? makeTaskView({ repo: { root: entry.root } })
         : null;
       const waiting = new Map();
       if (loaded) for (const w of ctx.waitingInfo().items) waiting.set(w.chatId, w.reason);
+      const branch = entry.worktreeOf ? gitBranch(entry.root) : null;
       for (const c of sessions) {
         out.push({
           id: c.id,
           repoId: entry.id,
+          mainRepoId: entry.worktreeOf || entry.id,
           title: c.title,
           updatedAt: c.last_active || c.created || null,
           task: view && c.task_dir ? chatTaskOf(entry, c, view) : null,
           waiting: waiting.get(c.id) ?? null,
+          ...(entry.worktreeOf ? { worktree: { path: entry.root, branch } } : {}),
+          ...(c.worktree_id && !known.has(c.worktree_id) ? { worktreeRemoved: true } : {}),
         });
       }
     }
@@ -482,11 +524,21 @@ export function createProjects(app) {
     return out;
   }
 
+  // The sessions one project lists. The session index is shared by a repo's worktrees (one store), so a chat that
+  // ran in a worktree belongs to that worktree's project, and to the main project only once the worktree is gone.
+  function sessionsOf(entry, known) {
+    const all = listChats(entry.root);
+    if (entry.worktreeOf) return all.filter((c) => c.worktree_id === entry.id);
+    return all.filter((c) => !c.worktree_id || !known.has(c.worktree_id));
+  }
+
   // GET /api/chats/:chatId/repo
   function chatRepo(chatId) {
-    for (const entry of repoEntries()) {
+    const entries = repoEntries();
+    const known = new Set(entries.map((e) => e.id));
+    for (const entry of entries) {
       if (probeRepo(entry.root).state !== 'ok') continue;
-      if (listChats(entry.root).some((c) => c.id === chatId)) return { repoId: entry.id };
+      if (sessionsOf(entry, known).some((c) => c.id === chatId)) return { repoId: entry.id };
     }
     throw new HttpError(404, 'unknown-chat', 'No such chat');
   }
@@ -569,7 +621,10 @@ export function createProjects(app) {
   // GET /api/health
   async function health() {
     const claude = await claudeInfo();
-    const projects = await projectHealth(claude);
+    const projects = await projectHealth(
+      claude,
+      (await list()).filter((p) => !p.worktreeOf),
+    );
     return {
       machine: {
         uiVersion: app.uiVersion,
@@ -587,12 +642,27 @@ export function createProjects(app) {
   // GET /api/overview: waiting chats (loaded repos only: only they can have running chats), the project cards and
   // unfinished tasks, each item carrying its repoId; `attention` counts the projects whose health dot isn't green.
   async function overview() {
-    const list0 = await list();
+    const all = await list();
+    const list0 = all.filter((p) => !p.worktreeOf); // chat worktrees count toward their main project
     const claude = await claudeInfo();
     const healthRows = await projectHealth(claude, list0);
     const needsYou = [];
     const tasks = [];
     const projects = [];
+    for (const w of all) {
+      const ctx = contexts.get(w.id);
+      const main = w.worktreeOf && all.find((m) => m.id === w.worktreeOf);
+      if (!main || !ctx || ctx.mode !== 'repo') continue;
+      const titles = new Map(listChats(w.root).map((c) => [c.id, c.title]));
+      for (const x of ctx.waitingInfo().items)
+        needsYou.push({
+          repoId: w.id,
+          repoName: main.name,
+          chatId: x.chatId,
+          title: titles.get(x.chatId) ?? 'Chat',
+          reason: x.reason,
+        });
+    }
     for (const p of list0) {
       const ctx = contexts.get(p.id);
       const h = healthRows.find((r) => r.id === p.id);
@@ -663,6 +733,100 @@ export function createProjects(app) {
     app.serverLogger.log('unregistered', { id, root });
     scheduleChange();
     return { ok: true };
+  }
+
+  // ---------- worktrees (parallel chats) ----------
+
+  // The main checkout a context's worktree chats come from: its own, or (for a worktree context) the one it was made from.
+  function mainOf(ctx) {
+    const entry = ctx.worktreeOf ? findProject(ctx.worktreeOf) : null;
+    return entry ? { id: entry.id, root: entry.root } : { id: ctx.id, root: ctx.repo.root };
+  }
+
+  // POST /api/chats while a chat is active in `ctx`: a worktree, a repo context for it, and the chat started there
+  // (the same code path as a normal start, with the worktree note in front of the first message).
+  // -> { id, repoId }. A failure after the folder was made removes the worktree again.
+  async function startWorktreeChat(ctx, { message, images }) {
+    const main = mainOf(ctx);
+    const chatId = crypto.randomUUID();
+    const wt = await createChatWorktree({ root: main.root, mainId: main.id, chatId });
+    let wtCtx = null;
+    try {
+      wtCtx = await contextFor(wt.id);
+      wtCtx.repo.requireWritable();
+      const note = worktreeNote(wt);
+      await withLogger(wtCtx.logger, async () => {
+        wtCtx.log('worktree-chat', { root: wt.root, branch: wt.branch, ref: wt.ref });
+        await wtCtx.chats.start({
+          id: chatId,
+          message: message.trim() ? `${note}\n\n${message}` : note,
+          title: message,
+          images,
+          claudeVersion: (await claudeInfo()).version,
+        });
+      });
+      return { id: chatId, repoId: wt.id };
+    } catch (e) {
+      const entry = findProject(wt.id);
+      if (wtCtx) await dispose(wtCtx).catch(() => {});
+      if (entry) await removeChatWorktree(entry, main.root, { force: true }).catch(() => {});
+      scheduleChange();
+      throw e;
+    }
+  }
+
+  // GET /api/chats/new-info
+  async function worktreeInfo(ctx) {
+    const main = mainOf(ctx);
+    let activeChats = 0;
+    for (const c of contexts.values())
+      if (
+        c.mode === 'repo' &&
+        c.chats &&
+        (c.id === main.id || c.worktreeOf === main.id) &&
+        c.chats.activeId()
+      )
+        activeChats++;
+    const check = await canCreate(main.root);
+    return {
+      activeChats,
+      worktreeWillBeCreated: Boolean(ctx.chats.activeId()) && check.ok,
+      blocked: check.ok ? null : check.reason,
+      base: check.base ? check.base.ref : '',
+      copies: check.ok ? await envFilesOf(main.root) : [],
+    };
+  }
+
+  // GET /api/worktrees
+  async function listWorktrees() {
+    let { projects } = readRegistry();
+    await pruneMissing(projects);
+    projects = readRegistry().projects;
+    return listChatWorktrees(projects, (e) => {
+      const ctx = contexts.get(e.id);
+      if (ctx && ctx.chats && ctx.chats.activeId()) return 'active';
+      return liveLock(e.root, app.port) ? 'active' : 'ended';
+    });
+  }
+
+  // DELETE /api/worktrees/:repoId, and ending a chat with "also remove its worktree". Refused while a chat is active.
+  async function removeWorktree(repoId, { force = false } = {}) {
+    const entry = findProject(repoId);
+    if (!entry || !entry.chatWorktree)
+      throw new HttpError(404, 'unknown-worktree', 'No such chat worktree');
+    const ctx = contexts.get(repoId);
+    const active = ctx && ctx.chats ? ctx.chats.activeId() : null;
+    if (active || liveLock(entry.root, app.port))
+      throw new HttpError(409, 'chat-active', 'End the chat first.', { chatId: active });
+    const main = findProject(entry.worktreeOf);
+    const mainRootPath = main ? main.root : path.dirname(entry.group || entry.root);
+    const result = await removeChatWorktree(entry, mainRootPath, { force });
+    if (result.removed) {
+      if (ctx) await dispose(ctx);
+      app.serverLogger.log('worktree-removed', { id: repoId, root: entry.root, force });
+      scheduleChange();
+    }
+    return result;
   }
 
   // ---------- handoff ----------
@@ -741,6 +905,8 @@ export function createProjects(app) {
     overview,
     remove,
     handoff,
+    listWorktrees,
+    removeWorktree,
     // Serves a repo the registry could not record (see `adopted`).
     adopt: (id, root) => adopted.set(id, root),
     // The context for an id if it is loaded (no creation), for the audit log.

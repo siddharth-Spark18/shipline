@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toMs, type Item, type ToolItem } from '@/pages/chat/timeline';
 
 const COMMAND_CHARS = 40;
@@ -81,6 +81,22 @@ function useElapsed(since: string | null): string | null {
   return Number.isNaN(start) ? null : formatElapsed((now - start) / 1000);
 }
 
+/** `value`, but changing at most every `ms` (a screen reader should not hear every tool call in a fast run). */
+function useThrottled(value: string, ms: number): string {
+  const [shown, setShown] = useState(value);
+  const last = useRef(0);
+  useEffect(() => {
+    if (value === shown) return;
+    const wait = Math.max(0, last.current + ms - Date.now());
+    const t = setTimeout(() => {
+      last.current = Date.now();
+      setShown(value);
+    }, wait);
+    return () => clearTimeout(t);
+  }, [value, shown, ms]);
+  return shown;
+}
+
 /**
  * The last line of the message list while a turn runs: one muted, shimmering line with what Claude is doing and the
  * time since the turn started ("Editing src/todo.js · 42s", "Thinking · 42s"). Stop is the composer's round button
@@ -95,6 +111,7 @@ export function WorkingIndicator({
 }) {
   const elapsed = useElapsed(busySince);
   const activity = activityOf(items);
+  const spoken = useThrottled(activity, 5000);
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-[13px]">
       <span
@@ -102,7 +119,7 @@ export function WorkingIndicator({
         aria-hidden
       />
       <span role="status" aria-live="polite" className="sr-only">
-        {activity}
+        {spoken}
       </span>
       <span className="shimmer min-w-0 truncate" aria-hidden>
         {activity}

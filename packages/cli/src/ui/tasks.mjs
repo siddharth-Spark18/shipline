@@ -17,6 +17,7 @@ import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
 import { log } from './log.mjs';
 import { gitBranch } from './repo.mjs';
 
+const RAW_LIMIT = 20 * 1024 * 1024;
 const FILE_LIMIT = 1024 * 1024;
 
 const FINGERPRINT_TTL_MS = 5000;
@@ -502,9 +503,45 @@ function resolveInsideStore(root, abs) {
   return outside(path.relative(base, real)) ? null : { real };
 }
 
+// An unchanged file the review panel may show: inside the repo, a regular file under UNCHANGED_LIMIT, not under .git/ or
+// .shipline/, and not a credential or env file (.env*, .envrc, keys and certificates, .netrc, .npmrc, .pypirc,
+// .pgpass, .git-credentials, credentials.json). Same name rules as the read_credentials rail, but stricter: every
+// .env.<name> is refused, and samples (.env.example) are allowed.
+const UNCHANGED_LIMIT = 2 * 1024 * 1024;
+const SAMPLE_SUFFIX = /\.(example|sample|template|dist)$/;
+const SECRET_NAMES = new Set([
+  '.envrc',
+  '.netrc',
+  '.git-credentials',
+  '.pgpass',
+  '.npmrc',
+  '.pypirc',
+  'credentials.json',
+]);
+export function isSecretFile(rel) {
+  const lower = rel.replace(/\\/g, '/').toLowerCase();
+  const name = path.posix.basename(lower);
+  if (
+    lower
+      .split('/')
+      .some((part) => part === '.git' || part === '.shipline' || part === '.ssh' || part === '.aws')
+  )
+    return true;
+  if (SAMPLE_SUFFIX.test(name)) return false;
+  return (
+    /^\.env(\..+)?$/.test(name) ||
+    (/\.(pem|key)$/.test(name) && !/\.pub$/.test(name)) ||
+    (/^id_(rsa|ed25519|ecdsa|dsa)/.test(name) && !/\.pub$/.test(name)) ||
+    /\.(p12|pfx)$/.test(name) ||
+    SECRET_NAMES.has(name) ||
+    lower.endsWith('.docker/config.json')
+  );
+}
+
 // Reads are limited to: files in a task folder in the store (absolute paths), files in an open task folder,
-// and files listed in the current `git status`. Anything else is 404, or 400 for an absolute path that is
-// outside both the repo and the store.
+// files listed in the current `git status`, and other files inside the repo that pass isSecretFile and the size cap
+// (read-only, for the review panel). Anything else is 404, or 400 for an absolute path that is outside both the repo
+// and the store.
 async function resolveRequested(app, requested) {
   if (!requested || requested.includes('\0')) throw notFound();
   const { root } = app.repo;
@@ -534,7 +571,28 @@ async function resolveRequested(app, requested) {
 
   const changes = await gitChanges(root);
   const change = changes.find((c) => c.path === rel);
-  if (!change) throw notFound();
+  if (!change) {
+    // An unchanged file: read-only, for the review panel, when it isn't a secret and isn't too large.
+    if (isSecretFile(rel) || !existsSync(path.join(root, rel))) throw notFound();
+    let real;
+    try {
+      real = resolveInsideWorktree(root, rel);
+    } catch (e) {
+      if (e instanceof AssetError) throw notFound();
+      throw e;
+    }
+    // The realpath may differ (a symlink): check the target too.
+    if (isSecretFile(path.relative(realpathSync(root), real))) throw notFound();
+    const st = statSync(real);
+    if (!st.isFile()) throw notFound();
+    if (st.size > UNCHANGED_LIMIT)
+      throw new HttpError(
+        413,
+        'too-large',
+        'This file is larger than 2 MB, so it is not shown here',
+      );
+    return { rel, change: undefined, real };
+  }
 
   let real = null;
   if (existsSync(path.join(root, rel))) {
@@ -552,13 +610,42 @@ async function resolveRequested(app, requested) {
   return { rel, change, real };
 }
 
+// ?raw=1: the file's bytes, for what the browser renders itself (the review panel's wireframes iframe and images).
+// Only HTML and image files, always with a sandboxing Content-Security-Policy: a wireframe may run scripts but has
+// no origin of its own, so it can't reach the UI's API or cookies.
+const RAW_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
+
+function sendRaw(res, real) {
+  const type = RAW_TYPES[path.extname(real).toLowerCase()];
+  if (!type) throw new HttpError(400, 'not-renderable', 'Only HTML and image files can be shown');
+  const size = statSync(real).size;
+  if (size > RAW_LIMIT) throw new HttpError(413, 'too-large', 'File is larger than 20 MB');
+  const body = readFileSync(real);
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': type.startsWith('text/html') ? 'sandbox allow-scripts' : 'sandbox',
+  });
+  res.end(body);
+}
+
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/tasks', handler: () => collectTasks(app) },
     {
       method: 'GET',
       path: '/api/file',
-      async handler({ url }) {
+      async handler({ url, res }) {
         const mode = url.searchParams.get('mode') === 'diff' ? 'diff' : 'content';
         const { rel, change, real } = await resolveRequested(app, url.searchParams.get('path'));
         if (mode === 'diff') {
@@ -566,6 +653,7 @@ export function routes(app) {
           return { path: rel, ...(await fileDiff(app.repo.root, change, real)) };
         }
         if (!real || !statSync(real).isFile()) throw notFound();
+        if (url.searchParams.get('raw') === '1') return sendRaw(res, real);
         if (statSync(real).size > FILE_LIMIT)
           throw new HttpError(413, 'too-large', 'File is larger than 1 MB');
         const buf = readFileSync(real);

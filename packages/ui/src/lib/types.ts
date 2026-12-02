@@ -178,6 +178,8 @@ export interface ConfigModel {
   branch_pattern?: string | null;
   /** Session start lists tasks idle longer than this many days as a count only (default 14). */
   stale_task_days?: number | null;
+  /** Optional Jira project key (PROJ): the New chat ticket list shows only that project. */
+  jira_project?: string | null;
   commands?: {
     test?: string | null;
     lint?: string | null;
@@ -369,6 +371,8 @@ export interface Task {
   dir: string;
   slug: string;
   title: string;
+  /** The ticket key (PROJ-12) the task was started from, or null. */
+  key?: string | null;
   /** feat, fix, chore, docs or refactor; null for a task from Shipline 2.x. */
   type: string | null;
   branch: string;
@@ -383,6 +387,14 @@ export interface Task {
   legacy?: { workflow: string | null; stages: { id: string; status: string; reason?: string }[] };
   /** From the task's owner.json; `active` means seen in the last 10 minutes. */
   owner?: { session: string; last_seen: string; active: boolean } | null;
+  /** Lines added and removed from the task's base commit to the working tree (commits included); null when unknown. */
+  diffStat?: DiffStat | null;
+}
+
+/** Lines added and removed. */
+export interface DiffStat {
+  additions: number;
+  deletions: number;
 }
 
 export type ChangeStatus = 'added' | 'modified' | 'deleted' | 'renamed';
@@ -400,7 +412,45 @@ export interface Change {
 export interface TasksData {
   tasks: Task[];
   changes: Change[];
+  /** The repo's checked-out branch (null on a detached HEAD). */
+  branch?: string | null;
+  /** The uncommitted totals against HEAD. */
+  diffStat?: DiffStat | null;
   configError?: string;
+}
+
+// --- Jira tickets and the pull request (the top bar and the New chat picker) ---
+
+export type TicketStatusCategory = 'todo' | 'in-progress' | 'done';
+
+export interface Ticket {
+  key: string;
+  title: string;
+  status: string;
+  statusCategory: TicketStatusCategory | null;
+  priority: string | null;
+  updated: string | null;
+  url: string | null;
+}
+
+/** GET /api/repos/<id>/tickets (also the SSE `tickets` event's data, with `repoId`). */
+export interface TicketsData {
+  status: 'connected' | 'needs-auth' | 'missing' | 'failed' | 'unknown';
+  /** The `jira_project` filter from config.yml, or null (all projects). */
+  project: string | null;
+  /** The Jira site URL, when the fetch reported one. */
+  site: string | null;
+  fetchedAt: string | null;
+  refreshing: boolean;
+  error: string | null;
+  tickets: Ticket[];
+}
+
+/** GET /api/repos/<id>/pr: the pull request of the current branch, or null. */
+export interface PullRequest {
+  number: number;
+  url: string;
+  state: string;
 }
 
 export type FileMode = 'content' | 'diff';
@@ -784,4 +834,9 @@ export type PaletteId = 'classic' | 'graphite' | 'ink' | 'sage' | 'mocha';
 /** GET /api/preferences: settings shared by every project and device on this machine. */
 export interface Preferences {
   palette: PaletteId;
+  /** The editor the chat's "Open in" button uses. */
+  editor: EditorId;
 }
+
+/** The editors the "Open in" button knows, as their URL scheme. */
+export type EditorId = 'vscode' | 'cursor' | 'windsurf' | 'vscode-insiders';

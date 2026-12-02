@@ -2,8 +2,14 @@
 
 **Status:** Approved
 
-**Release:** 3.1.0 on `release/3-1-0`, after 3.0.0 ([standard path](shipline-3-0-0-standard-path.md)) has merged.
+**Release:** 3.1.0 on `release/3-1-0`, after 3.0.0 ([standard path](shipline-3-0-0-standard-path.md) and [chat redesign](shipline-3-0-0-chat-redesign-ticket-picker.md)) has merged. **Note 2026-12-01:** the run-app section goes in the floating right card from 3.0.0's chat redesign (its Task, Changes and Documents sections), not a separate panel.
 INTERFACE stays 3: the hooks' contract doesn't change. Templates do change, so `upgrade` brings them in.
+
+**Parked direction (2026-12-02, not yet planned):** the user wants "a live URL for review" to mean Claude creating an
+environment **separate from the developer's local one**, like a sandbox with its own database and services, not the
+local dev server this plan runs. Deferred by the user ("leave that for now"). Before building 3.1.0, explore the
+options with /ideate (for example git worktree plus a Docker Compose stack with a fresh database, devcontainers, or a
+cloud preview), then re-plan this release.
 
 **Background:**
 - [simplify-standard-path note](../../.claude/research/simplify-standard-path-2026-11-27.md).

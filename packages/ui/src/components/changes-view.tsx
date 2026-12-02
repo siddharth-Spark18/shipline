@@ -249,6 +249,66 @@ export function ChangesView({
   );
 }
 
+/** `+N` and `−M` in the added and deleted colours. */
+export function DiffCounts({
+  stat,
+  className,
+}: {
+  stat: { additions: number; deletions: number };
+  className?: string;
+}) {
+  return (
+    <span className={cn('font-mono', className)}>
+      <span className="text-change-added">+{stat.additions}</span>{' '}
+      <span className="text-change-deleted">
+        {'−'}
+        {stat.deletions}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The right card's Changes tab: one summary row, "<branch> · +N −M", and under it today's changes and diff view
+ * (uncommitted changes). The row opens and closes the list; it starts open.
+ */
+export function ChangesSummary({
+  branch,
+  stat,
+  changes,
+}: {
+  branch: string | null;
+  stat: { additions: number; deletions: number } | null;
+  changes: Change[];
+}) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-sm hover:bg-muted/60"
+        onClick={() => setOpen(!open)}
+      >
+        <ChevronRightIcon
+          className={cn(
+            'size-3.5 shrink-0 text-muted-foreground transition-transform',
+            open && 'rotate-90',
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate font-mono text-xs">
+          {branch ?? 'detached HEAD'}
+        </span>
+        {stat && <DiffCounts stat={stat} className="shrink-0 text-xs" />}
+      </button>
+      <p className="px-1 text-xs text-muted-foreground">
+        {changes.length} uncommitted {changes.length === 1 ? 'file' : 'files'}
+      </p>
+      {open && <ChangesView changes={changes} />}
+    </div>
+  );
+}
+
 /** "Working tree changes" as a card (Tasks page, task cards). */
 export function ChangesCard({ changes }: { changes: Change[] }) {
   return (

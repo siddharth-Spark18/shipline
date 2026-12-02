@@ -31,6 +31,10 @@ describe('config.yml checks', () => {
     bad({ stale_task_days: 'x' }, 'stale_task_days', /whole number/);
     assert.deepEqual(validateConfig({ ...baseConfig(), stale_task_days: 30 }), []);
   });
+  test('jira_project is a Jira project key (capital letters, digits, _), or left out', () => {
+    for (const v of ['proj', 'P', '1PROJ', 'PROJ-1', 'PR OJ', 3, ['PROJ']]) bad({ jira_project: v }, 'jira_project', /Jira project key/);
+    for (const v of ['PROJ', 'AB_C2', null, '']) assert.deepEqual(validateConfig({ ...baseConfig(), jira_project: v }), [], String(v));
+  });
   test('skills: names only; a missing folder is a warning when the folders are known', () => {
     bad({ skills: 'a' }, 'skills', /list/);
     bad({ skills: ['bad name'] }, 'skills[0]', /letters, digits/);
@@ -55,7 +59,7 @@ describe('branchPatternError', () => {
 
 describe('known fields and layout', () => {
   test('KNOWN_FIELDS lists the form fields: commands, guardrails, skills, the branch pattern and the stale days', () => {
-    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days']);
+    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project']);
     assert.deepEqual(KNOWN_FIELDS.config.rails, RAIL_IDS);
     assert.deepEqual(KNOWN_FIELDS.config.rails_commands, ['deploy', 'migrate', 'install_packages']);
     assert.deepEqual(KNOWN_FIELDS.config.scope_check, ['enabled', 'sensitive_extra']);

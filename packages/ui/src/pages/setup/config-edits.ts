@@ -13,3 +13,22 @@ export function buildEntries(data: SetupData, config: ConfigModel | null): SaveE
     return [{ kind: 'config', model: config, baseHash: data.config.hash }];
   return [];
 }
+
+/** A Jira project key: capital letters, digits and `_`, starting with a letter (the server checks the same). */
+export const JIRA_PROJECT_RE = /^[A-Z][A-Z0-9_]+$/;
+
+/** Why `value` can't be the `jira_project`, or null when it is fine (empty means "all projects"). */
+export function jiraProjectError(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return JIRA_PROJECT_RE.test(value)
+    ? null
+    : 'Must be a Jira project key such as PROJ (capital letters, digits and _)';
+}
+
+/** The model with `jira_project` set, or removed when the text is empty. */
+export function withJiraProject(model: ConfigModel, value: string): ConfigModel {
+  const next = { ...model };
+  if (value.trim() === '') delete next.jira_project;
+  else next.jira_project = value.trim();
+  return next;
+}

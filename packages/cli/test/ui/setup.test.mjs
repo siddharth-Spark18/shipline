@@ -154,8 +154,32 @@ describe('saving', () => {
     assert.equal(s3.config.model.team_owner, 'platform');
     assert.equal(s3.config.model.commands.typecheck, 'pnpm tsc');
     assert.equal(s3.config.model.tracker, 'jira');
-    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
+    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
     assert.equal(s3.config.model.branch_pattern, '{type}/{slug}');
+  });
+
+  test('jira_project round-trips through Setup: validated as a Jira key, written after the commented example, and removable', async () => {
+    const s = await getSetup();
+    const bad = clone(s.config.model);
+    bad.jira_project = 'proj-1';
+    const refused = await save([{ kind: 'config', model: bad, baseHash: s.config.hash }]);
+    assert.equal(refused.status, 400, refused.text);
+    assert.match(refused.text, /jira_project/);
+
+    const cfg = clone(s.config.model);
+    cfg.jira_project = 'PROJ';
+    const r = await save([{ kind: 'config', model: cfg, baseHash: s.config.hash }]);
+    assert.equal(r.status, 200, r.text);
+    assert.match(read('.shipline/config.yml'), /^# jira_project: PROJ$/m, 'the commented example stays');
+    assert.match(read('.shipline/config.yml'), /^jira_project: PROJ$/m);
+    const s2 = await getSetup();
+    assert.equal(s2.config.model.jira_project, 'PROJ');
+
+    const cleared = clone(s2.config.model);
+    delete cleared.jira_project;
+    assert.equal((await save([{ kind: 'config', model: cleared, baseHash: s2.config.hash }])).status, 200);
+    assert.doesNotMatch(read('.shipline/config.yml'), /^jira_project:/m);
+    assert.equal((await getSetup()).config.model.jira_project, undefined);
   });
 
   test('a file changed on disk gives 409 changed, and nothing is written', async () => {

@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { accessIssueStore, api, getCurrentRepo } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import type { AccessIssue, ChatListItem, ClaimBody, Project, PromptEvent, Task } from '@/lib/types';
+import type {
+  AccessIssue,
+  ChatListItem,
+  ClaimBody,
+  EditorId,
+  Preferences,
+  Project,
+  PromptEvent,
+  PullRequest,
+  Task,
+  TicketsData,
+} from '@/lib/types';
 
 /** Kept fresh by SSE `tasks` events; the first load comes from GET /api/tasks. */
 export function useTasks() {
@@ -14,6 +26,94 @@ export function useTasks() {
     enabled: getCurrentRepo() !== null,
   });
 }
+
+/**
+ * Your open Jira tickets for the repo on screen (GET /api/tickets). The first answer can be an empty list with
+ * `refreshing: true`; the SSE `tickets` event delivers the result. `enabled` is off where the picker isn't shown.
+ */
+export function useTickets(enabled = true) {
+  return useQuery<TicketsData>({
+    queryKey: queryKeys.tickets,
+    queryFn: api.tickets,
+    staleTime: Infinity,
+    enabled: enabled && getCurrentRepo() !== null,
+  });
+}
+
+/** The Jira site the last ticket fetch reported (for the ticket chip's link), or null. Never starts a fetch. */
+export function useJiraSite(enabled = true): string | null {
+  const { data } = useQuery<TicketsData>({
+    queryKey: [...queryKeys.tickets, 'peek'],
+    queryFn: api.ticketsPeek,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    enabled: enabled && getCurrentRepo() !== null,
+  });
+  return data?.site ?? null;
+}
+
+/** Refresh (and Retry): starts a fetch and shows its `refreshing` state at once; the SSE event brings the result. */
+export function useRefreshTickets() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: api.refreshTickets,
+    onSuccess: (data) => queryClient.setQueryData(queryKeys.tickets, data),
+    onError: (e) =>
+      toast.error(e instanceof Error ? e.message : "Couldn't start the ticket refresh."),
+  });
+}
+
+/** The pull request of the repo's current branch (GET /api/pr); null when there is none. Re-asked every 2 minutes. */
+export function usePullRequest(branch: string | null | undefined) {
+  return useQuery<PullRequest | null>({
+    queryKey: [...queryKeys.pr, branch ?? null],
+    queryFn: api.pr,
+    staleTime: 2 * 60_000,
+    refetchOnWindowFocus: false,
+    enabled: Boolean(branch) && getCurrentRepo() !== null,
+  });
+}
+
+export const DEFAULT_EDITOR: EditorId = 'vscode';
+
+/** The editor the top bar's "Open in" button uses (a server-wide preference). */
+export function useEditor(enabled = true): EditorId {
+  const { data } = useQuery<Preferences>({
+    queryKey: queryKeys.preferences,
+    queryFn: api.preferences,
+    staleTime: Infinity,
+    enabled,
+  });
+  return data?.editor ?? DEFAULT_EDITOR;
+}
+
+/** Changes the editor for every project and device; reverted with a toast when the save fails. */
+export function useSetEditor() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (editor: EditorId) => api.setPreferences({ editor }),
+    onMutate: (editor) => {
+      const previous = queryClient.getQueryData<Preferences>(queryKeys.preferences);
+      if (previous)
+        queryClient.setQueryData<Preferences>(queryKeys.preferences, { ...previous, editor });
+      return { previous };
+    },
+    onError: (e, _editor, ctx) => {
+      if (ctx?.previous) queryClient.setQueryData(queryKeys.preferences, ctx.previous);
+      toast.error(`Could not save the editor: ${e instanceof Error ? e.message : 'try again'}`);
+    },
+  });
+}
+
+/** `<scheme>://file/<repo root>`; on Windows the path gets forward slashes (`vscode://file/C:/path`). */
+export function editorUrl(editor: EditorId, root: string): string {
+  const path = root.replace(/\\/g, '/');
+  return `${editor}://file/${path}`;
+}
+
+/** True when this browser is on the computer running the server (not a paired phone over Tailscale). */
+export const isLocalBrowser = () =>
+  ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 
 /** Pending permission/question prompts of the repo on screen, pushed over SSE into the query cache. */
 export function usePrompts(): PromptEvent[] {

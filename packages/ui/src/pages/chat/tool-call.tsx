@@ -3,9 +3,7 @@ import { Badge } from '@/components/ui/badge';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { parseQuestions } from '@/pages/chat/question-card';
-import { inputSummary, type Item } from '@/pages/chat/timeline';
-
-type ToolItem = Extract<Item, { kind: 'tool' }>;
+import { inputSummary, type ToolItem } from '@/pages/chat/timeline';
 
 const TONE = {
   blocked: 'border-notice-blocked/40 bg-notice-blocked/10 text-notice-blocked',
@@ -72,7 +70,7 @@ function QuestionRecord({ item }: { item: ToolItem }) {
   );
 }
 
-/** A collapsible tool call: name and one-line summary, then the input and the result. */
+/** A collapsible tool call, borderless (it sits inside an activity group): name and one-line summary, then the input and the result. */
 export function ToolCall({ item }: { item: ToolItem }) {
   if (item.name === 'AskUserQuestion') return <QuestionRecord item={item} />;
   return <PlainToolCall item={item} />;
@@ -108,12 +106,12 @@ function PlainToolCall({ item }: { item: ToolItem }) {
   );
   const detail = mobile ? detailOf(item) : '';
   return (
-    <Collapsible className="group rounded-lg border bg-card">
+    <Collapsible className="group rounded-md">
       <CollapsibleTrigger
         className={
           mobile
-            ? 'flex min-h-11 w-full items-center gap-2 px-3 py-1.5 text-left text-sm'
-            : 'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm'
+            ? 'flex min-h-11 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-muted/50'
+            : 'flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] hover:bg-muted/50'
         }
       >
         <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
@@ -144,7 +142,7 @@ function PlainToolCall({ item }: { item: ToolItem }) {
           </>
         )}
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-2 border-t px-3 py-2">
+      <CollapsibleContent className="flex flex-col gap-2 px-2 py-2">
         <div>
           <p className="mb-1 text-xs font-medium text-muted-foreground">Input</p>
           <pre className="max-h-60 overflow-auto rounded bg-muted p-2 font-mono text-xs whitespace-pre-wrap">

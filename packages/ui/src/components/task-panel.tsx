@@ -1,14 +1,20 @@
 import { useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon, FileTextIcon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FileTextIcon,
+  GitBranchIcon,
+  XIcon,
+} from 'lucide-react';
 import { cn } from 'cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { ChangesView } from '@/components/changes-view';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ChangesSummary, DiffCounts } from '@/components/changes-view';
 import { FileViewer, type FileTarget } from '@/components/file-viewer';
 import { StepDot } from '@/components/stage-dots';
 import { STATUS_LABEL, answerText } from '@/lib/stages';
-import type { Change, Task, TaskChecks, TaskStep } from '@/lib/types';
+import type { Change, DiffStat, Task, TaskChecks, TaskStep } from '@/lib/types';
 
 /** The documents of the standard path (brief, plan, verification), then any other file in the task folder. Clicking one opens it read-only. */
 export function ArtifactList({ task }: { task: Task }) {
@@ -165,7 +171,7 @@ function Answers({ task }: { task: Task }) {
  * Vertical timeline of the nine steps, read-only. The current step is expanded with its document;
  * every other step is one line (a skipped one with its reason).
  */
-export function StepTimeline({ task }: { task: Task }) {
+export function StepTimeline({ task, waiting = false }: { task: Task; waiting?: boolean }) {
   const curIdx = task.steps.findIndex((s) => s.status === 'current');
   return (
     <div className="flex flex-col gap-3">
@@ -191,6 +197,9 @@ export function StepTimeline({ task }: { task: Task }) {
                 {current ? (
                   <>
                     <span className="font-semibold">{s.name}</span>
+                    {waiting && (
+                      <span className="ml-2 text-xs font-semibold text-enf-warn">Needs you</span>
+                    )}
                     <StepFacts task={task} step={s} />
                   </>
                 ) : (
@@ -295,12 +304,15 @@ function ChatTaskRow({
   expanded,
   onToggle,
   chatId,
+  waiting,
 }: {
   task: Task;
   current: boolean;
   expanded: boolean;
   onToggle: () => void;
   chatId?: string | null;
+  /** Claude is waiting on the developer (a question or a permission request). */
+  waiting: boolean;
 }) {
   const done = finished(task).length;
   const complete = task.steps.length > 0 && done === task.steps.length;
@@ -346,11 +358,7 @@ function ChatTaskRow({
           ) : (
             <>
               <Answers task={task} />
-              <StepTimeline task={task} />
-              <div>
-                <h4 className="mb-1 text-sm font-medium">Documents</h4>
-                <ArtifactList task={task} />
-              </div>
+              <StepTimeline task={task} waiting={current && waiting} />
             </>
           )}
         </div>
@@ -359,16 +367,50 @@ function ChatTaskRow({
   );
 }
 
+export type CardTab = 'task' | 'changes' | 'documents';
+
+/** The documents of every task the chat has worked on: the current task's first, each under its title when there are several. */
+function DocumentsPane({ tasks, currentDir }: { tasks: Task[]; currentDir: string | null }) {
+  const live = tasks.filter((t) => !t.legacy);
+  if (live.length === 0) return <p className="text-sm text-muted-foreground">No documents yet.</p>;
+  const ordered = [...live].sort(
+    (a, b) => Number(normDir(b.dir) === currentDir) - Number(normDir(a.dir) === currentDir),
+  );
+  return (
+    <div className="flex flex-col gap-4">
+      {ordered.map((t) => (
+        <section key={t.dir} className="flex flex-col gap-1.5">
+          {ordered.length > 1 && (
+            <h3 className="truncate text-xs font-medium text-muted-foreground">
+              {t.title || t.slug}
+            </h3>
+          )}
+          <ArtifactList task={t} />
+        </section>
+      ))}
+    </div>
+  );
+}
+
 /**
- * The chat's right panel: every task the chat has worked on, oldest first. The current task is expanded
- * (step timeline, answers and documents); earlier ones are one line each, finished ones included. Below the tasks, a
- * collapsed "Changes" section shows the whole working tree.
+ * The chat's right card: a header (the ticket key or "Task", a close button and the "<branch> · +N −M" pill, which opens
+ * the Changes tab) over three tabs. Task: every task the chat has worked on, oldest first, the current one expanded
+ * (nine steps, answers, "needs you"). Changes: the branch's line counts and today's changes and diff view. Documents:
+ * brief.md, plan.md, verification.md and the other files of the task folder, in the file viewer. With no task in the chat
+ * only Changes shows. `bare` drops the card's own border and close button (the phone's sheet supplies both).
  */
-export function ChatTasksPanel({
+export function ChatRightCard({
   tasks,
   currentDir,
   changes,
   chatId,
+  branch,
+  fallbackStat,
+  waiting,
+  tab,
+  onTab,
+  onClose,
+  bare = false,
 }: {
   tasks: Task[];
   /** The chat's current task folder (`task_dir`). */
@@ -376,6 +418,16 @@ export function ChatTasksPanel({
   changes: Change[];
   /** The chat's own session id, to tell its own ownership from another session's. */
   chatId?: string | null;
+  /** The repo's current branch. */
+  branch: string | null;
+  /** The uncommitted totals against HEAD, for a chat without a task. */
+  fallbackStat: DiffStat | null;
+  /** A question or permission request is waiting on the developer. */
+  waiting: boolean;
+  tab: CardTab;
+  onTab: (tab: CardTab) => void;
+  onClose: () => void;
+  bare?: boolean;
 }) {
   const current = currentDir ? normDir(currentDir) : null;
   // A task the user opened by hand holds only while the chat's current task stays the same.
@@ -385,42 +437,92 @@ export function ChatTasksPanel({
   const currentTask = tasks.find((t) => normDir(t.dir) === current) ?? tasks[tasks.length - 1];
   const defaultDir = currentTask ? normDir(currentTask.dir) : null;
   const expandedDir = picked && picked.forCurrent === defaultDir ? picked.dir : defaultDir;
+  const hasTask = tasks.length > 0;
+  const shown: CardTab = hasTask ? tab : 'changes';
+  const stat = currentTask?.diffStat ?? fallbackStat;
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-      <div className="flex flex-col gap-3 p-4">
-        <h2 className="text-sm font-semibold">Tasks in this chat</h2>
-        {tasks.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No task in this chat yet</p>
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {tasks.map((t) => {
-              const dir = normDir(t.dir);
-              return (
-                <ChatTaskRow
-                  key={t.dir}
-                  task={t}
-                  current={dir === defaultDir}
-                  chatId={chatId}
-                  expanded={dir === expandedDir}
-                  onToggle={() =>
-                    setPicked({ dir: dir === expandedDir ? null : dir, forCurrent: defaultDir })
-                  }
-                />
-              );
-            })}
-          </ul>
+    <div
+      className={cn(
+        'flex max-h-full min-h-0 w-full flex-col overflow-hidden bg-card text-sm',
+        !bare && 'rounded-2xl border shadow-xl',
+      )}
+    >
+      <div className="flex items-center gap-2 border-b px-3 py-2.5">
+        <span className="min-w-0 flex-1 truncate font-semibold">{currentTask?.key || 'Task'}</span>
+        <button
+          type="button"
+          className="flex max-w-[62%] min-w-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-0.5 text-xs hover:bg-muted/70"
+          title="Show the changes"
+          onClick={() => onTab('changes')}
+        >
+          <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 truncate font-mono">{branch ?? 'detached HEAD'}</span>
+          {stat && (
+            <>
+              <span className="text-muted-foreground">·</span>
+              <DiffCounts stat={stat} className="shrink-0" />
+            </>
+          )}
+        </button>
+        {!bare && (
+          <Button variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose}>
+            <XIcon />
+          </Button>
         )}
       </div>
-      <Collapsible className="border-t p-4">
-        <CollapsibleTrigger className="group flex w-full items-center gap-2 text-sm font-semibold">
-          <ChevronRightIcon className="size-4 transition-transform group-data-[state=open]:rotate-90" />
-          Changes · {changes.length} {changes.length === 1 ? 'file' : 'files'}
-        </CollapsibleTrigger>
-        <CollapsibleContent className="pt-3">
-          <ChangesView changes={changes} />
-        </CollapsibleContent>
-      </Collapsible>
+      <Tabs
+        value={shown}
+        onValueChange={(v) => onTab(v as CardTab)}
+        className="min-h-0 flex-1 gap-0"
+      >
+        <TabsList variant="line" className="h-auto w-full justify-start border-b px-2 pt-1.5">
+          {hasTask && (
+            <TabsTrigger value="task" className="flex-none">
+              Task
+            </TabsTrigger>
+          )}
+          <TabsTrigger value="changes" className="flex-none">
+            Changes
+          </TabsTrigger>
+          {hasTask && (
+            <TabsTrigger value="documents" className="flex-none">
+              Documents
+            </TabsTrigger>
+          )}
+        </TabsList>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <TabsContent value="task">
+            <ul className="flex flex-col gap-2">
+              {tasks.map((t) => {
+                const dir = normDir(t.dir);
+                return (
+                  <ChatTaskRow
+                    key={t.dir}
+                    task={t}
+                    current={dir === defaultDir}
+                    chatId={chatId}
+                    waiting={waiting}
+                    expanded={dir === expandedDir}
+                    onToggle={() =>
+                      setPicked({ dir: dir === expandedDir ? null : dir, forCurrent: defaultDir })
+                    }
+                  />
+                );
+              })}
+            </ul>
+          </TabsContent>
+          <TabsContent value="changes">
+            {!hasTask && (
+              <p className="mb-3 text-xs text-muted-foreground">No Shipline task in this chat.</p>
+            )}
+            <ChangesSummary branch={branch} stat={stat} changes={changes} />
+          </TabsContent>
+          <TabsContent value="documents">
+            <DocumentsPane tasks={tasks} currentDir={defaultDir} />
+          </TabsContent>
+        </div>
+      </Tabs>
     </div>
   );
 }

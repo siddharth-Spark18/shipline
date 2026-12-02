@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cn } from 'cn';
-import { ChevronDownIcon } from 'lucide-react';
+import { ChevronDownIcon, ShieldCheckIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -47,6 +47,9 @@ const FALLBACK_MODELS: ModelOption[] = ['default', 'opus', 'sonnet', 'haiku'].ma
 }));
 
 const TRIGGER = 'h-6 gap-1 px-2 text-xs font-normal text-muted-foreground';
+// The composer's chips: a soft pill each.
+const CHIP =
+  'h-7 gap-1.5 rounded-full bg-muted px-2.5 text-xs font-normal text-foreground hover:bg-muted/70';
 // In the phone's bottom sheet: one control per row, each a 44px target.
 const STACKED_TRIGGER =
   'h-11 w-full justify-between gap-1 border px-3 text-sm font-normal text-foreground';
@@ -165,10 +168,10 @@ function ContextRing({
 }
 
 /**
- * The composer footer: model, effort and mode pickers, and the context ring. `chatId` is null on the
- * new-chat screen, where picks are the defaults for the next chat. `ended` chats keep the pick for when
+ * The composer's controls: the permission mode chip, the model and effort chip, and the context ring. `chatId` is null
+ * on the new-chat screen, where picks are the defaults for the next chat. `ended` chats keep the pick for when
  * they continue. A pick during a turn is sent by the server after that turn's reply.
- * `stacked` lays the controls out one per row, for the phone's bottom sheet.
+ * `stacked` lays the controls out one per row (model, effort, mode as separate pickers), for the phone's bottom sheet.
  */
 export function ChatControls({
   chatId,
@@ -296,11 +299,97 @@ export function ChatControls({
   const modeLabel = (v: string | undefined) =>
     v ? (MODES.find((m) => m.value === v)?.label ?? v) : 'Mode';
 
+  if (!stacked) {
+    const modelName = model?.displayName ?? current.model ?? 'Model';
+    return (
+      <div
+        className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+        data-testid="chat-controls"
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="xs" className={CHIP} disabled={disabled}>
+              <ShieldCheckIcon className="text-muted-foreground" />
+              {modeLabel(current.permissionMode)}
+              <ChevronDownIcon className="text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className={MENU}>
+            <DropdownMenuLabel>Permission mode</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={current.permissionMode ?? ''}
+              onValueChange={(v) => void pick({ permissionMode: v as PermissionModeValue })}
+            >
+              {modes.map((m) => (
+                <DropdownMenuRadioItem key={m.value} value={m.value}>
+                  {m.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="xs" className={CHIP} disabled={disabled}>
+              {modelName}
+              {showEffort && current.effort ? ` · ${current.effort}` : ''}
+              <ChevronDownIcon className="text-muted-foreground" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className={MENU}>
+            <DropdownMenuLabel>Model</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={model?.value ?? current.model ?? ''}
+              onValueChange={pickModel}
+            >
+              {models.map((m) => (
+                <DropdownMenuRadioItem key={m.value} value={m.value}>
+                  <span className="flex flex-col">
+                    <span>{m.displayName}</span>
+                    {m.description && (
+                      <span className="max-w-72 text-xs text-muted-foreground">
+                        {m.description}
+                      </span>
+                    )}
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            {showEffort && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Effort</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={current.effort ?? ''}
+                  onValueChange={(v) => void pick({ effort: v as EffortLevel })}
+                >
+                  {effortLevels.map((l) => (
+                    <DropdownMenuRadioItem key={l} value={l}>
+                      {l}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        {hint && <span className="px-1 text-xs text-muted-foreground">{hint}</span>}
+
+        {context && (
+          <ContextRing
+            context={context}
+            canCompact={running && !busy && !disabled}
+            onCompact={onCompact}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div
-      className={stacked ? 'flex flex-col gap-2' : 'flex flex-wrap items-center gap-1'}
-      data-testid="chat-controls"
-    >
+    <div className="flex flex-col gap-2" data-testid="chat-controls">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

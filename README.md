@@ -67,8 +67,10 @@ Each rail is configurable (`deny`, `ask` or `off`). Hooks stop mistakes, not a d
 npx @forgeyard/shipline ui
 ```
 
-A local page (only on `127.0.0.1`) to chat with Claude in the repo, answer its questions and permission prompts, watch
-each task's steps, answers, documents and changed files, and edit the setup (commands, guardrails, agents and skills). In a
+A local page (only on `127.0.0.1`) to chat with Claude in the repo (a calm, document-like chat with tool activity folded
+into quiet lines, and your open Jira tickets to pick from when Jira is connected), answer its questions and permission
+prompts, watch each task's steps, answers, documents and changed files in a floating task card, and edit the setup
+(commands, guardrails, agents and skills). In a
 repo without Shipline it opens an install screen with one Install button instead. It runs your own `claude` and never sees your credentials.
 
 There is one UI server for every repo on the machine: run `ui` in a second repo and it opens there instead of starting

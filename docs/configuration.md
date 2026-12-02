@@ -14,6 +14,7 @@ commands:                               # filled by init from the repo; `stage.m
   build: "pnpm run build"
 stale_task_days: 14                     # session start lists tasks idle longer than this as a count only
 skills: []                              # your own .claude/skills/<name> that Claude may use at any step
+# jira_project: PROJ                    # optional: the UI's New chat ticket list shows only this Jira project
 rails: { ... }                          # always-on guardrails, deny | ask | off each (see Guardrails)
 protected_paths: [ ... ]                # globs that ask before an edit, in any step
 scope_check: { enabled: true }          # `stage.mjs check`: flag edits to tests, lint and CI, and files outside the plan
@@ -22,6 +23,11 @@ rails_commands:                         # extra commands that count as a deploy,
   migrate: []
   install_packages: []                  #   for example "make deps" (see the install_packages rail)
 ```
+
+**`jira_project`** is optional and committed (the template ships it commented out). A Jira project key (capital letters,
+digits and `_`, starting with a letter, such as `PROJ`): the UI's New chat ticket list then shows only that project's
+open tickets assigned to you. Left out, it lists them from every project. The hooks ignore it. Edit it in Setup,
+Commands.
 
 There are no settings for the flow itself: every task follows the same nine steps, wireframes are made only for UI work,
 the QA question and "Ready to commit and raise the PR?" are always asked, and plan approval is asked beyond small changes.

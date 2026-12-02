@@ -4,6 +4,15 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { THEMES } from '@/components/app-sidebar';
 import { PALETTES, usePalette, useSetPalette, type PaletteInfo } from '@/lib/palette';
+import { useEditor, useSetEditor } from '@/lib/queries';
+import type { EditorId } from '@/lib/types';
+
+const EDITORS: { id: EditorId; name: string }[] = [
+  { id: 'vscode', name: 'VS Code' },
+  { id: 'cursor', name: 'Cursor' },
+  { id: 'windsurf', name: 'Windsurf' },
+  { id: 'vscode-insiders', name: 'VS Code Insiders' },
+];
 
 /** A small preview of one palette in one mode: page, sidebar strip and the accent. */
 function Chip({ colours }: { colours: PaletteInfo['light'] }) {
@@ -23,13 +32,15 @@ function Chip({ colours }: { colours: PaletteInfo['light'] }) {
 }
 
 /**
- * The Appearance card: the palette (saved on this machine, for every project and paired phone) and light, dark or
- * system (saved in this browser).
+ * The Appearance card: the palette (saved on this machine, for every project and paired phone), light, dark or
+ * system (saved in this browser), and the editor the chat's "Open in" button uses (saved on this machine).
  */
 export function AppearanceCard() {
   const current = usePalette();
   const setPalette = useSetPalette();
   const { theme = 'system', setTheme } = useTheme();
+  const editor = useEditor();
+  const setEditor = useSetEditor();
   return (
     <section
       className="flex flex-col gap-3 rounded-xl border bg-card p-4"
@@ -84,8 +95,29 @@ export function AppearanceCard() {
           </Button>
         ))}
       </div>
+      <div className="flex flex-col gap-1.5">
+        <h4 id="open-in-heading" className="text-xs font-medium text-muted-foreground">
+          Open in
+        </h4>
+        <div className="flex flex-wrap gap-1" role="group" aria-labelledby="open-in-heading">
+          {EDITORS.map((e) => (
+            <Button
+              key={e.id}
+              variant={editor === e.id ? 'secondary' : 'outline'}
+              className="max-md:h-11"
+              aria-pressed={editor === e.id}
+              onClick={() => {
+                if (editor !== e.id) setEditor.mutate(e.id);
+              }}
+            >
+              {e.name}
+            </Button>
+          ))}
+        </div>
+      </div>
       <p className="text-xs text-muted-foreground">
-        Palette applies to every project on this machine. Light/dark is saved in this browser.
+        Palette and editor apply to every project on this machine. Light/dark is saved in this
+        browser. The editor opens a chat's repo from the top bar's code button.
       </p>
     </section>
   );

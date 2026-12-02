@@ -50,7 +50,16 @@ const MOBILE_COMPONENTS: Components = { pre: CodeBlock };
 export function Markdown({ children, className }: { children: string; className?: string }) {
   const mobile = useIsMobile();
   return (
-    <div className={cn('prose prose-sm max-w-none dark:prose-invert', className)}>
+    <div
+      className={cn(
+        'prose prose-sm max-w-none dark:prose-invert',
+        // Inline code as a small chip, without the typography plugin's literal backticks.
+        'prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:font-normal',
+        // A fenced block keeps its own styling.
+        '[&_pre_code]:bg-transparent [&_pre_code]:p-0',
+        className,
+      )}
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         skipHtml

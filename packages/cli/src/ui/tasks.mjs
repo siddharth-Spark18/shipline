@@ -1,4 +1,5 @@
 // The Tasks panel's data: open tasks, working-tree changes and file access. Node 20+, no dependencies.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 // git's own name for "no file" in --no-index mode; it works on every platform (see git.mjs).
 const GIT_NULL = '/dev/null';
@@ -14,6 +15,7 @@ import { tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
 import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
 import { log } from './log.mjs';
+import { gitBranch } from './repo.mjs';
 
 const FILE_LIMIT = 1024 * 1024;
 
@@ -27,6 +29,65 @@ function currentFingerprint(root) {
   if (hit && t - hit.at < FINGERPRINT_TTL_MS) return hit.value;
   const value = fingerprint(root);
   fingerprints.set(root, { at: t, value });
+  return value;
+}
+
+const DIFF_STAT_FILE_LIMIT = 1024 * 1024;
+
+const sumCounts = (items) => ({
+  additions: items.reduce((n, c) => n + (c.additions || 0), 0),
+  deletions: items.reduce((n, c) => n + (c.deletions || 0), 0),
+});
+
+// Lines in an untracked file as `git diff --numstat --no-index` counts them: 0 for a binary or an unreadable file.
+function untrackedLines(root, file) {
+  try {
+    const buf = readFileSync(path.join(root, file));
+    if (buf.length > DIFF_STAT_FILE_LIMIT || looksBinary(buf)) return 0;
+    let n = 0;
+    for (const byte of buf) if (byte === 10) n++;
+    return buf.length > 0 && buf[buf.length - 1] !== 10 ? n + 1 : n;
+  } catch {
+    return 0;
+  }
+}
+
+const gitSync = (root, args) =>
+  execFileSync('git', args, {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 30_000,
+  }).toString();
+
+// { additions, deletions } from `base` to the working tree: commits and uncommitted changes together
+// (`git diff --numstat <base>`), plus the untracked files, whose lines all count as added. null when `base` is
+// missing or not a commit in this repo. Cached per root and base with the fingerprint TTL, so an SSE refresh
+// doesn't rerun git for every task.
+const diffStats = new Map();
+// Forgets the cached counts (tests change the tree and ask again within the TTL).
+export const clearDiffStatCache = () => diffStats.clear();
+export function diffStatSince(root, base) {
+  if (typeof base !== 'string' || !/^[0-9a-fA-F]{7,64}$/.test(base)) return null;
+  const cacheKey = `${root}\0${base}`;
+  const hit = diffStats.get(cacheKey);
+  const t = Date.now();
+  if (hit && t - hit.at < FINGERPRINT_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    gitSync(root, ['cat-file', '-e', `${base}^{commit}`]);
+    const tracked = [
+      ...parseNumstatZ(gitSync(root, ['diff', '--numstat', '-M', '-z', base])).values(),
+    ];
+    const untracked = gitSync(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+      .split('\0')
+      .filter(Boolean)
+      .map((f) => ({ additions: untrackedLines(root, f), deletions: 0 }));
+    value = sumCounts([...tracked, ...untracked]);
+  } catch {
+    value = null;
+  }
+  diffStats.set(cacheKey, { at: t, value });
   return value;
 }
 
@@ -303,11 +364,13 @@ export async function collectTasks(app) {
   const { root } = app.repo;
   const { cfg, error } = app.repo.getConfig();
   const changes = await collectChanges(root);
-  if (!cfg) return { tasks: [], changes, configError: error };
+  const branch = gitBranch(root);
+  const diffStat = sumCounts(changes);
+  if (!cfg) return { tasks: [], changes, branch, diffStat, configError: error };
 
   const taskView = makeTaskView(app);
   const tasks = readOpenTasks(root).map(taskView);
-  return { tasks, changes };
+  return { tasks, changes, branch, diffStat };
 }
 
 // Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the nine steps with their status
@@ -327,6 +390,7 @@ export function makeTaskView(app) {
       dir: t.dir,
       slug: t.slug,
       title: m.task.title ?? t.slug,
+      key: typeof m.task.key === 'string' && m.task.key ? m.task.key : null,
       type: t.type,
       branch: t.branch,
       steps: t.legacy
@@ -347,6 +411,7 @@ export function makeTaskView(app) {
       checks: t.legacy ? null : checksView(root, m),
       abandoned,
       owner: readOwnerOf(t.dir),
+      diffStat: diffStatSince(root, m.task.base_commit),
     };
     if (t.legacy) {
       view.legacy = {

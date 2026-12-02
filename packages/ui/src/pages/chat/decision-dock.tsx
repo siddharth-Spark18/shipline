@@ -102,7 +102,8 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
 }
 
 /**
- * The place for a chat's waiting prompts, on desktop and phone: above the composer, so one is never out of sight.
+ * The place for a chat's waiting prompts, on desktop and phone: a card joined to the top edge of the composer, so one is
+ * never out of sight.
  * Shows the oldest one (the cache keeps arrival order) with "1 of N" when more wait. Keyed by prompt, so the
  * sheet it opened (phone) goes away with the prompt (answered elsewhere, timed out) and the next one takes over.
  */
@@ -128,7 +129,7 @@ export function DecisionDock({ prompts }: { prompts: PromptEvent[] }) {
       ref={dock}
       role="region"
       aria-label="Waiting for your answer"
-      className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-xl border bg-card p-3 shadow-sm ring-2 ring-primary/40"
+      className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
     >
       <div key={`alert-${current.id}`} role="alert" className="sr-only">
         {questions

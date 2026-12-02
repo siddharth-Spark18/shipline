@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
+import { DEFAULT_EDITOR } from '@/lib/queries';
 import type { PaletteId, Preferences } from '@/lib/types';
 
 /** Colours of one palette in one mode, for the picker's preview chip and the browser's theme-color. */
@@ -112,13 +113,21 @@ export function useSetPalette() {
         cachedPalette() ??
         DEFAULT_PALETTE;
       applyPalette(id);
-      queryClient.setQueryData<Preferences>(queryKeys.preferences, { palette: id });
+      queryClient.setQueryData<Preferences>(queryKeys.preferences, (old) => ({
+        editor: DEFAULT_EDITOR,
+        ...old,
+        palette: id,
+      }));
       return { previous };
     },
     onError: (e, _id, ctx) => {
       if (ctx) {
         applyPalette(ctx.previous);
-        queryClient.setQueryData<Preferences>(queryKeys.preferences, { palette: ctx.previous });
+        queryClient.setQueryData<Preferences>(queryKeys.preferences, (old) => ({
+          editor: DEFAULT_EDITOR,
+          ...old,
+          palette: ctx.previous,
+        }));
       }
       toast.error(`Could not save the palette: ${e instanceof Error ? e.message : 'try again'}`);
     },

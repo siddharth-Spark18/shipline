@@ -110,15 +110,31 @@ export function classifyHookMessage(text) {
   return { kind: 'notice' };
 }
 
+// The `mcp_servers` list of a system/init event, or null for any other event (or when it has no list).
+export function initMcpServers(event) {
+  return isInit(event) && Array.isArray(event.mcp_servers) ? event.mcp_servers : null;
+}
+
 // system/init.mcp_servers is [{ name, status: 'connected' | 'needs-auth' | 'failed', source }].
-// -> 'connected' | 'needs-auth' | 'failed' | 'missing' for the Atlassian / Jira server, or null when there is no
-// list yet (no system/init seen). Several matches: the first connected one wins, otherwise the first match.
-export function jiraStatus(mcpServers) {
+// -> { name, status } for the Atlassian / Jira server, with status 'connected' | 'needs-auth' | 'failed' | 'missing'
+// (name is null when missing), or null when there is no list yet (no system/init seen). Several matches: the first
+// connected one wins, otherwise the first match.
+export function jiraServer(mcpServers) {
   if (!Array.isArray(mcpServers)) return null;
   const matches = mcpServers.filter(
     (s) => s && typeof s.name === 'string' && /atlassian|jira/i.test(s.name),
   );
-  if (!matches.length) return 'missing';
-  const hit = matches.find((s) => s.status === 'connected') || matches[0];
-  return hit.status === 'connected' || hit.status === 'needs-auth' ? hit.status : 'failed';
+  if (!matches.length) return { name: null, status: 'missing' };
+  // `pending` is what a claude.ai connector reports at system/init while it is still connecting (checked against
+  // Claude Code 2.1.333): it is usually usable a moment later, so it counts as connected and the fetch decides.
+  const usable = (s) => s.status === 'connected' || s.status === 'pending';
+  const hit = matches.find((s) => s.status === 'connected') || matches.find(usable) || matches[0];
+  const status = usable(hit) ? 'connected' : hit.status === 'needs-auth' ? 'needs-auth' : 'failed';
+  return { name: hit.name, status };
+}
+
+// -> 'connected' | 'needs-auth' | 'failed' | 'missing', or null when there is no list yet.
+export function jiraStatus(mcpServers) {
+  const server = jiraServer(mcpServers);
+  return server ? server.status : null;
 }

@@ -94,7 +94,7 @@ describe('fixtures', () => {
     const model = parseYaml(readFileSync(templateFile, 'utf8'));
     model.commands = {};
     const out = emitConfig(model, { layout: configLayout() });
-    assert.match(out, /\ncommands:\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nrails:\n[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: 14\n$/);
+    assert.match(out, /\ncommands:\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nrails:\n[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: 14\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n$/);
     assert.equal(parseYaml(out).commands, null);
   });
 });

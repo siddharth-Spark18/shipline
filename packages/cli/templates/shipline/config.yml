@@ -82,3 +82,6 @@ scope_check:
 
 # Session start lists tasks idle longer than this many days as a count only (`stage.mjs status --all` shows them).
 stale_task_days: 14
+
+# Optional. Show only this Jira project's tickets in the UI's New chat list (for example PROJ). Left out, it lists your open tickets from every project.
+# jira_project: PROJ

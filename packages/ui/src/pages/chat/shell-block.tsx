@@ -80,8 +80,8 @@ export function ShellBlock({
   const sendLabel = ended ? 'chat ended' : busy ? 'Claude is working' : 'Send to Claude';
 
   return (
-    <div className="overflow-hidden rounded-md border bg-muted/50 text-sm">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5">
+    <div className="overflow-hidden rounded-xl bg-muted/50 text-sm">
+      <div className="flex items-center gap-2 border-b border-border/50 px-3 py-1.5">
         <TerminalIcon className="size-3.5 shrink-0 text-muted-foreground" />
         <code className="min-w-0 flex-1 truncate font-mono text-xs" title={item.command}>
           $ {item.command}
@@ -105,11 +105,11 @@ export function ShellBlock({
         {plain(item.output) || (item.running ? '' : '(no output)')}
       </pre>
       {item.truncated && (
-        <p className="border-t px-3 py-1 text-xs text-muted-foreground">
+        <p className="border-t border-border/50 px-3 py-1 text-xs text-muted-foreground">
           output truncated after 1 MB
         </p>
       )}
-      <div className="flex items-center gap-2 border-t px-3 py-1.5 text-xs">
+      <div className="flex items-center gap-2 border-t border-border/50 px-3 py-1.5 text-xs">
         {item.running ? (
           <span className="flex-1 text-muted-foreground">Running...</span>
         ) : (

@@ -60,6 +60,15 @@
 //   With $FAKE_CLAUDE_CONTROL_OUT set, each control_request is appended there as
 //   { request_id, request, results } (results = how many result events had been emitted when it arrived).
 //   Exits 0 when stdin closes.
+//
+// The Jira ticket picker's internal runs (src/ui/tickets.mjs), recognised by --output-format:
+//   probe  (--output-format stream-json without --input-format): writes a system/init with {{MCP_SERVERS}} and then
+//          waits to be killed. FAKE_CLAUDE_PROBE=silent writes nothing (the trust prompt: the server's timeout).
+//   fetch  (--output-format json): reads the prompt from stdin (recorded to $FAKE_CLAUDE_ARGV_OUT as {"prompt": text})
+//          and prints one -p JSON envelope. $FAKE_CLAUDE_FETCH picks the answer: ok (default, a canned ticket list),
+//          fenced (the same inside a ```json fence), prose (text around the JSON), partial (cut off), shape (wrong
+//          shape), envelope-error (is_error: true), exit1 (exit code 1), hang (never answers).
+//          $FAKE_CLAUDE_FETCH_RESULT replaces the canned `result` text; $FAKE_CLAUDE_FETCH_DELAY_MS delays the answer.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
@@ -126,6 +135,46 @@ const record = (obj) => {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- the Jira ticket picker's probe and fetch ----------
+{
+  const format = flag('--output-format');
+  if (format === 'stream-json' && !argv.includes('--input-format')) {
+    if (process.env.FAKE_CLAUDE_PROBE !== 'silent') {
+      process.stdout.write(
+        JSON.stringify({ type: 'system', subtype: 'init', session_id: sessionId, mcp_servers: JSON.parse(process.env.FAKE_CLAUDE_MCP_SERVERS || CAPTURED_MCP_SERVERS) }) + '\n',
+      );
+    }
+    setInterval(() => {}, 1000); // stay alive until the server kills this process
+    await new Promise(() => {});
+  }
+  if (format === 'json') {
+    let prompt = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) prompt += chunk;
+    record({ prompt });
+    const delay = Number(process.env.FAKE_CLAUDE_FETCH_DELAY_MS || 0);
+    if (delay) await sleep(delay);
+    const mode = process.env.FAKE_CLAUDE_FETCH || 'ok';
+    const canned = JSON.stringify({
+      site: 'https://acme.atlassian.net',
+      tickets: [
+        { key: 'PROJ-12', title: 'Add a todo list', status: 'In Progress', statusCategory: 'in-progress', priority: 'High', updated: '2026-11-28T10:00:00.000Z', url: 'https://acme.atlassian.net/browse/PROJ-12', extra: 'dropped' },
+        { key: 'PROJ-7', title: 'Fix the login redirect', status: 'To Do', statusCategory: 'todo', priority: null, updated: '2026-11-20T09:30:00.000Z', url: null },
+        { title: 'No key, skipped' },
+      ],
+    });
+    const result = process.env.FAKE_CLAUDE_FETCH_RESULT ?? { ok: canned, fenced: '```json\n' + canned + '\n```', prose: 'Here are your tickets: ' + canned, partial: canned.slice(0, 40), shape: '{"tickets":"none"}', 'envelope-error': canned, exit1: canned, hang: canned }[mode] ?? canned;
+    if (mode === 'hang') {
+      setInterval(() => {}, 1000);
+      await new Promise(() => {});
+    }
+    if (mode === 'exit1') process.exit(1);
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: mode === 'envelope-error', result }) + '\n');
+    process.exit(0);
+  }
+}
+
 let resultsEmitted = 0;
 let interrupted = false; // an interrupt was answered: the turn is over, the script skips to the next @wait-user
 let lastInit = null; // the last system/init written, re-sent (with the new model) after set_model

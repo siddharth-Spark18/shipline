@@ -35,6 +35,8 @@ import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { redact } from './log.mjs';
 import { listChats, liveLock } from './sessions.mjs';
 import { routes as preferencesRoutes } from './preferences.mjs';
+import { createPr } from './pr.mjs';
+import { createTickets } from './tickets.mjs';
 import { routes as setupRoutes } from './setup.mjs';
 import { makeTaskView, readOpenTasks, readTask, routes as taskRoutes } from './tasks.mjs';
 import { startTaskWatch } from './watch.mjs';
@@ -96,6 +98,16 @@ export function createProjects(app) {
         banners.set(banner.id, banner);
         ctx.hub.send('banner', banner);
       },
+      // { at, mcpServers } of the most recent chat's system/init in any repo, or null when no chat has started since
+      // the server did (the Jira ticket picker's detection).
+      latestMcpInit() {
+        let best = null;
+        for (const c of contexts.values()) {
+          const init = c.chats && c.chats.latestInit();
+          if (init && (!best || init.at > best.at)) best = init;
+        }
+        return best;
+      },
       // The `projects` event: registration, state, waiting or chatRunning changed.
       changed: () => scheduleChange(),
       // { count, items: [{ chatId, reason }], chatRunning }
@@ -146,6 +158,8 @@ export function createProjects(app) {
       ctx.log('version', { repo: repo.version, ui: INTERFACE, state: repo.state });
       ctx.prompts = createPrompts(ctx);
       ctx.chats = createChats(ctx);
+      ctx.tickets = createTickets(ctx);
+      ctx.pr = createPr(ctx);
       try {
         ctx.watch = await startTaskWatch(ctx);
       } catch (e) {
@@ -158,6 +172,8 @@ export function createProjects(app) {
         ...chatRoutes(ctx),
         ...setupRoutes(ctx),
         ...taskRoutes(ctx),
+        ...ctx.tickets.routes(),
+        ...ctx.pr.routes(),
         ...installedRoutes(),
       ];
     });
@@ -238,6 +254,7 @@ export function createProjects(app) {
   async function dispose(ctx) {
     contexts.delete(ctx.id);
     if (ctx.watch) await ctx.watch.close();
+    if (ctx.tickets) ctx.tickets.close();
     if (ctx.chats) await ctx.chats.close();
     ctx.connectFns.length = 0;
   }
@@ -774,6 +791,7 @@ export function createProjects(app) {
     },
     async closeChats() {
       for (const ctx of contexts.values()) {
+        if (ctx.tickets) ctx.tickets.close();
         if (ctx.chats) {
           try {
             await withLogger(ctx.logger, () => ctx.chats.close());

@@ -3,6 +3,8 @@
 **Status:** Approved
 
 **Release:** 3.2.0 on `release/3-2-0`, after 3.1.0 has merged. INTERFACE stays 3. `stage.mjs` gains a command, which
+
+**Note 2026-12-01:** the read-only PR lookup `packages/cli/src/ui/pr.mjs` from 3.0.0 (chat redesign) is reused or replaced by the watcher here.
 `upgrade` brings in. A repo whose templates are still 3.0 or 3.1 keeps working: the UI watcher doesn't depend on the
 new command.
 

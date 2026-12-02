@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { cn } from 'cn';
-import { PlusIcon, SendIcon } from 'lucide-react';
+import { ArrowUpIcon, PlusIcon, SquareIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -54,8 +54,10 @@ const MAX_FIELD_PX = 160;
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
 
 /**
- * Message box. Enter sends, Shift+Enter adds a line. A leading `/` opens the command menu, a
- * leading `!` runs a shell command in the chat's repo. Images come from paste, drop or Attach.
+ * The floating composer: one rounded card with the message box on top and, under it, the + button (attach images), the
+ * permission mode and model chips, the context ring and one round button: Send, or Stop (it interrupts the turn) while
+ * Claude works and nothing is typed. Enter sends, Shift+Enter adds a line. A leading `/` opens the command menu, a
+ * leading `!` runs a shell command in the chat's repo. Images come from paste, drop or +.
  *
  * `onSend` resolves true when the message was accepted (the box is cleared) and false when it
  * failed (the text stays so nothing is lost). `disabled` turns the whole box off. While `busy` (Claude is
@@ -63,8 +65,10 @@ const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Fi
  * (`!` commands run independently of a turn). While a send is in flight the box is read-only, not disabled, so it keeps
  * focus. Shift+Tab moves the permission mode on.
  *
- * On a phone the box is one line that grows with the text (about 6 lines, then it scrolls), the send button is
- * an icon, and the model / effort / mode / context controls sit in a bottom sheet behind a + button.
+ * On a phone the box grows with the text (about 6 lines, then it scrolls) and the + button opens a bottom sheet with
+ * Attach and the model / effort / mode / context controls.
+ *
+ * `attached`: a waiting prompt's card is joined to the top edge, so the composer's top corners are square.
  */
 export function Composer({
   disabled,
@@ -75,6 +79,9 @@ export function Composer({
   placeholder,
   hint,
   fill,
+  attached = false,
+  interrupting = false,
+  onInterrupt,
   onSend,
   onShellError,
 }: {
@@ -90,6 +97,12 @@ export function Composer({
   hint?: string;
   /** Puts this text in the box (an edit of the queued message); a new `nonce` puts it again. */
   fill?: { text: string; nonce: number };
+  /** A prompt card is attached to the top edge. */
+  attached?: boolean;
+  /** An interrupt request is in flight. */
+  interrupting?: boolean;
+  /** Stops the running turn (the round button while Claude works and nothing is typed). */
+  onInterrupt?: () => void;
   onSend: (text: string, images: ImageData[]) => Promise<boolean>;
   onShellError?: (e: unknown) => void;
 }) {
@@ -275,6 +288,10 @@ export function Composer({
     ? (note ?? (sending ? 'Sending...' : null))
     : (note ?? (sending ? 'Sending...' : shellMode ? shellHint : hint));
 
+  // The round button: Stop while Claude works and there is nothing to queue, otherwise Send (Queue while busy).
+  const stopMode = busy && !ended && !canSend && Boolean(onInterrupt) && !shellMode;
+  const sendLabel = shellMode ? 'Run command' : busy && !ended ? 'Queue' : 'Send';
+
   return (
     <div
       className="flex flex-col gap-1"
@@ -290,12 +307,18 @@ export function Composer({
       }}
       onDrop={onDrop}
     >
-      <AttachmentStrip
-        items={images}
-        disabled={off}
-        onRemove={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
-      />
-      <div className="relative flex items-end gap-2">
+      <div
+        className={cn(
+          'relative flex flex-col gap-1.5 border bg-card p-2.5 shadow-lg transition-shadow',
+          attached ? 'rounded-b-2xl rounded-t-none border-t-0' : 'rounded-2xl',
+          dragging && 'border-ring ring-3 ring-ring/50',
+        )}
+      >
+        <AttachmentStrip
+          items={images}
+          disabled={off}
+          onRemove={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
+        />
         {slashOpen && (
           <SlashMenu
             items={matches}
@@ -304,25 +327,6 @@ export function Composer({
             error={slash.error}
             onPick={complete}
             onHover={setIndex}
-          />
-        )}
-        {mobile && (
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            className="size-11 shrink-0 rounded-full"
-            aria-label="Chat settings"
-            onClick={() => setControlsOpen(true)}
-          >
-            <PlusIcon />
-          </Button>
-        )}
-        {/* On a phone, Attach lives in the + sheet so the message box keeps the row's width. */}
-        {allowImages && !mobile && (
-          <AttachButton
-            disabled={off || images.length >= MAX_IMAGES}
-            onFiles={(f) => void addFiles(f)}
           />
         )}
         <Textarea
@@ -338,32 +342,79 @@ export function Composer({
               ? 'Shell command'
               : busy && !ended
                 ? 'Type the next message; it is sent when Claude is done'
-                : mobile
-                  ? (placeholder ?? 'Message Claude')
-                  : (placeholder ?? 'Message Claude, / for commands, ! to run a command')
+                : (placeholder ?? 'Ask Claude to work on something')
           }
           rows={mobile ? 1 : 2}
           className={cn(
-            'min-h-0 flex-1 resize-none',
-            mobile && 'field-sizing-fixed min-h-11 py-2.5',
+            'min-h-0 resize-none border-0 bg-transparent px-1.5 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent',
+            mobile && 'field-sizing-fixed min-h-11 py-2.5 text-base',
             shellMode && 'font-mono',
-            dragging && 'border-ring ring-3 ring-ring/50',
           )}
           aria-label="Message"
         />
-        <Button
-          onClick={() => void send()}
-          data-send=""
-          disabled={off || !canSend}
-          aria-label={shellMode ? 'Run command' : busy && !ended ? 'Queue' : 'Send'}
-          size={mobile ? 'icon' : 'default'}
-          className={mobile ? 'size-11 shrink-0 rounded-full' : undefined}
-        >
-          <SendIcon />
-          {!mobile && (shellMode ? 'Run' : busy && !ended ? 'Queue' : 'Send')}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          {mobile ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="size-11 shrink-0 rounded-full border"
+              aria-label="Chat settings"
+              onClick={() => setControlsOpen(true)}
+            >
+              <PlusIcon />
+            </Button>
+          ) : (
+            allowImages && (
+              <AttachButton
+                variant="ghost"
+                icon={<PlusIcon />}
+                className="size-7 shrink-0 rounded-full border"
+                disabled={off || images.length >= MAX_IMAGES}
+                onFiles={(f) => void addFiles(f)}
+              />
+            )
+          )}
+          {!mobile && (
+            <ChatControls
+              chatId={chatId}
+              ended={ended}
+              busy={busy}
+              disabled={disabled}
+              onCompact={() => void compact()}
+              cycleRef={cycleRef}
+            />
+          )}
+          {mobile && <span className="flex-1" />}
+          {stopMode ? (
+            <Button
+              type="button"
+              size="icon"
+              className={cn('shrink-0 rounded-full', mobile ? 'size-11' : 'size-8')}
+              aria-label={interrupting ? 'Stopping' : 'Stop'}
+              title="Stop (Esc)"
+              disabled={interrupting}
+              onClick={() => onInterrupt?.()}
+            >
+              <SquareIcon className="fill-current" />
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="icon"
+              data-send=""
+              className={cn('shrink-0 rounded-full', mobile ? 'size-11' : 'size-8')}
+              onClick={() => void send()}
+              disabled={off || !canSend}
+              aria-label={sendLabel}
+              title={sendLabel}
+            >
+              <ArrowUpIcon />
+            </Button>
+          )}
+        </div>
       </div>
-      {mobile ? (
+      {mobile && (
         <Sheet open={controlsOpen} onOpenChange={setControlsOpen}>
           <SheetContent
             side="bottom"
@@ -404,19 +455,10 @@ export function Composer({
             />
           </SheetContent>
         </Sheet>
-      ) : (
-        <ChatControls
-          chatId={chatId}
-          ended={ended}
-          busy={busy}
-          disabled={disabled}
-          onCompact={() => void compact()}
-          cycleRef={cycleRef}
-        />
       )}
       {line && (
         <p
-          className={cn('text-xs', note ? 'text-destructive' : 'text-muted-foreground')}
+          className={cn('px-2 text-xs', note ? 'text-destructive' : 'text-muted-foreground')}
           role={note ? 'alert' : undefined}
         >
           {line}

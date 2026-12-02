@@ -50,6 +50,28 @@ Claude Code sessions afterwards.
 - **The CI check is removed** (the `ci-check.mjs` script, its GitHub workflow template and the Setup CI page).
 - **No runtime dependencies:** `@inquirer/prompts` is dropped, since `init` no longer asks anything.
 
+### The chat redesign and the Jira ticket picker
+
+- **A calm, document-like chat.** Claude's text flows unboxed in a centered column and your messages are bubbles.
+  Consecutive tool calls become one quiet activity line ("Ran 3 commands, edited 2 files") that expands to the calls; a
+  group with a blocked or denied call starts open. A finished turn ends with "Worked for 32s" (click it to open every
+  group of the turn), a shimmering working line shows what Claude is doing, notices are quiet inline lines (errors stay
+  red), and a thin minimap rail of your messages jumps around long chats.
+- **One floating composer** with **+** (attach), the mode chip, the model and effort chip, the context ring and one round
+  Send/Stop button. Permission and question prompts are a card attached to its top edge.
+- **A slim top bar** with the ticket chip (links to Jira), the step chip ("Plan · 3/9"), the branch, the pull request
+  (`GET /api/pr`, from `gh`), an "Open in editor" button (VS Code, Cursor, Windsurf or VS Code Insiders, chosen in Setup,
+  Appearance), the … menu and the toggles. `GET /api/tasks` gains `branch`, `diffStat` and, per task, `key` and `diffStat`.
+- **A floating task card** with Task, Changes (`<branch> · +N −M` from the task's base commit) and Documents tabs; below
+  1200 px it overlays the chat, and on a phone it is a full-screen sheet.
+- **Pick a Jira ticket on New chat.** With a Jira MCP server connected in Claude Code, New chat lists your open tickets
+  (search, Refresh, two-column tiles) above the message box; picking one fills it with `Work on PROJ-12: <title>`. Each
+  fetch is one internal Haiku `claude -p` run limited to Jira's read and search tools (the one documented exception to
+  "the UI never passes `--allowedTools`", never used for chats), cached for 15 minutes in
+  `~/.shipline/jira-tickets.json`. Shipline stores no Jira credential.
+- **`jira_project`** (optional, in `config.yml`, shipped commented out) limits the list to one Jira project; Setup edits
+  it. The hooks ignore it.
+
 ### Upgrading from 2.x
 
 `npx @forgeyard/shipline@latest upgrade` (preview first with `--dry-run`; running it twice is a no-op):

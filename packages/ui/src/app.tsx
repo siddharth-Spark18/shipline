@@ -435,13 +435,16 @@ function MainApp() {
         }
       />
       <SidebarInset className="h-svh min-w-0 overflow-hidden">
-        <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-          <SidebarTrigger />
-          <Separator orientation="vertical" className="h-4" />
-          <h1 className="text-sm font-semibold">
-            {route.kind === 'setup' ? SETUP_TITLES[route.sub.page] : TITLES[route.kind]}
-          </h1>
-        </header>
+        {/* A chat has its own slim top bar (title, ticket, step, branch, and the sidebar toggle at its right end). */}
+        {!(route.kind === 'chat' && current?.state === 'ok') && (
+          <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+            <SidebarTrigger />
+            <Separator orientation="vertical" className="h-4" />
+            <h1 className="text-sm font-semibold">
+              {route.kind === 'setup' ? SETUP_TITLES[route.sub.page] : TITLES[route.kind]}
+            </h1>
+          </header>
+        )}
         {content}
       </SidebarInset>
     </SidebarProvider>

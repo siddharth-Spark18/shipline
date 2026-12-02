@@ -12,6 +12,7 @@ import type {
   Project,
   ShellEvent,
   TasksData,
+  TicketsData,
 } from '@/lib/types';
 
 /** The query keys of one repo's data. Events carry a repoId and write to these, whichever repo is on screen. */
@@ -19,6 +20,8 @@ export const keysFor = (repoId: string) => ({
   status: ['status', repoId] as const,
   setup: ['setup', repoId] as const,
   tasks: ['tasks', repoId] as const,
+  tickets: ['tickets', repoId] as const,
+  pr: ['pr', repoId] as const,
   banners: ['banners', repoId] as const,
   chats: ['chats', repoId] as const,
   chat: (id: string) => ['chat', repoId, id] as const,
@@ -41,6 +44,12 @@ export const queryKeys = {
   get tasks() {
     return cur().tasks;
   },
+  get tickets() {
+    return cur().tickets;
+  },
+  get pr() {
+    return cur().pr;
+  },
   get banners() {
     return cur().banners;
   },
@@ -52,7 +61,7 @@ export const queryKeys = {
   /** Pending prompts of every repo; each carries its repoId. */
   prompts: ['prompts'] as const,
   remote: ['remote'] as const,
-  /** Server-wide UI preferences (the palette). */
+  /** Server-wide UI preferences (the palette and the editor). */
   preferences: ['preferences'] as const,
   projects: ['projects'] as const,
   overview: ['overview'] as const,
@@ -127,7 +136,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // After a reconnect (ours, or the browser's own retry), anything missed in between is picked up by refetching.
       // The chat logs catch up by version (lib/chat-sync.ts), which also takes busy / ended from the server.
       if (opened) {
-        for (const key of ['tasks', 'status', 'chats', 'chat', 'banners'])
+        for (const key of ['tasks', 'tickets', 'pr', 'status', 'chats', 'chat', 'banners'])
           void queryClient.invalidateQueries({ queryKey: [key] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
         void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
@@ -154,7 +163,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
     es.addEventListener('preferences', (e) => {
       const data = parse<Preferences>(e as MessageEvent);
       if (!data || !isPaletteId(data.palette)) return;
-      queryClient.setQueryData(queryKeys.preferences, { palette: data.palette });
+      queryClient.setQueryData(queryKeys.preferences, data);
       applyPalette(data.palette);
     });
 
@@ -171,6 +180,14 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // A chat's task list is part of GET /api/repos/<id>/chats/<id>; refresh the chats being shown.
       void queryClient.invalidateQueries({ queryKey: ['chat', data.repoId] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+    });
+
+    // A Jira ticket fetch ended (or its state changed): the New chat picker's list.
+    es.addEventListener('tickets', (e) => {
+      const data = parse<TicketsData & { repoId?: string }>(e as MessageEvent);
+      if (!data || !data.repoId) return;
+      queryClient.setQueryData(keysFor(data.repoId).tickets, data);
+      queryClient.setQueryData([...keysFor(data.repoId).tickets, 'peek'], data);
     });
 
     es.addEventListener('banner', (e) => {

@@ -30,7 +30,7 @@ import {
   useFakeClaude,
   waitUntil,
 } from './chat-helpers.mjs';
-import { FORBIDDEN_FLAGS, MIN_CLAUDE_VERSION, PERMISSION_TOOL, buildArgs } from '../../src/ui/claude.mjs';
+import { FORBIDDEN_FLAGS, MIN_CLAUDE_VERSION, PERMISSION_TOOL, buildArgs, fetchArgs } from '../../src/ui/claude.mjs';
 import { guardDenial } from '../../src/ui/stream.mjs';
 import { initLog } from '../../src/ui/log.mjs';
 import { addChat } from '../../src/ui/sessions.mjs';
@@ -196,6 +196,16 @@ describe('spawn', () => {
       for (const f of FORBIDDEN) assert.ok(!argv.includes(f), f);
       assert.equal(argv[argv.indexOf('--permission-prompt-tool') + 1], PERMISSION_TOOL);
     }
+  });
+
+  test('a chat never gets --allowedTools; only the internal ticket fetch does, with the Jira search tools alone', () => {
+    assert.ok(FORBIDDEN_FLAGS.includes('--allowedTools'));
+    const withControls = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json', controls: { model: 'haiku', allowedTools: 'Bash', '--allowedTools': 'Bash' } });
+    assert.ok(!withControls.includes('--allowedTools') && !withControls.includes('Bash'), 'a control is never turned into --allowedTools');
+    for (const resume of [false, true]) assert.ok(!buildArgs({ sessionId: 'abc', resume, mcpConfig: '/x.json' }).includes('--allowedTools'));
+    const fetch = fetchArgs({ serverName: 'atlassian' });
+    assert.equal(fetch.filter((a) => a === '--allowedTools').length, 1);
+    for (const tool of fetch[fetch.indexOf('--allowedTools') + 1].split(',')) assert.match(tool, /^mcp__atlassian__(searchJiraIssuesUsingJql|getAccessibleAtlassianResources|jira_search)$/);
   });
 
   test('the title is the first 60 characters of the first message, line breaks replaced by spaces', async () => {

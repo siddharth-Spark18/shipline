@@ -6,4 +6,7 @@ branch_pattern: "{type}/{key}-{slug}"
 # Optional. `stage.mjs check` (the Test step) runs only the commands you set here. `init` fills them in from the repo's files.
 commands:
 
+# Optional. Show only this Jira project's tickets in the UI's New chat list (for example PROJ). Left out, it lists your open tickets from every project.
+# jira_project: PROJ
+
 tracker: jira

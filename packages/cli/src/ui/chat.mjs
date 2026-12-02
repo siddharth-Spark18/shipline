@@ -119,6 +119,8 @@ export function createChats(app) {
   // chatId -> { mcpServers, slashCommands, terminalSlashCommands } from the chat's last system/init. Kept after the
   // chat ends (until the server stops) so the Jira notice and the command list still work.
   const inits = new Map();
+  // { at, mcpServers } of the most recent system/init of any chat, for the Jira ticket picker's detection.
+  let latestInit = null;
   // chatId -> { log, folder, sig, live }: the ordered log of each chat opened or run since the server started. A chat that is
   // not running keeps its log only while its transcript file is unchanged (sig), so a terminal session in between
   // shows up on the next open.
@@ -393,6 +395,8 @@ export function createChats(app) {
   }
 
   function onInit(chat, event) {
+    if (Array.isArray(event.mcp_servers))
+      latestInit = { at: Date.now(), mcpServers: event.mcp_servers };
     inits.set(chat.id, {
       mcpServers: Array.isArray(event.mcp_servers) ? event.mcp_servers : [],
       slashCommands: Array.isArray(event.slash_commands) ? event.slash_commands : [],
@@ -801,6 +805,9 @@ export function createChats(app) {
 
     // { mcpServers, slashCommands, terminalSlashCommands } from the chat's last system/init, or null.
     initInfo: (id) => inits.get(id) || null,
+
+    // { at, mcpServers } from the most recent system/init of any chat in this repo, or null.
+    latestInit: () => latestInit,
 
     // GET /api/chat/controls: the chat's values (running, or from its sessions.json entry), else the repo defaults.
     getControls(id) {

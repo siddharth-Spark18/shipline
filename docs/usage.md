@@ -141,15 +141,30 @@ terminal, port or browser tab per repo.
 
 To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgrade and uninstall](install.md#upgrade-and-uninstall)).
 
-- **Chat:** talk to Claude in the repo. While Claude works, a row at the end of the messages shows what it is
-  doing and for how long, with an **Interrupt** button (on desktop **Esc** does the same): it ends the current turn
-  and the chat stays active. **End chat** in the header (with a confirmation) stops Claude's process; you can resume
+- **Chat:** talk to Claude in the repo. The chat reads like a document: Claude's text flows in a centered column, your
+  messages are right-aligned bubbles, and tool activity collapses into quiet lines. Consecutive tool calls with no text
+  between them are one **activity line** ("Ran 3 commands, edited 2 files"); click it to see each call. A group with a
+  blocked or denied call shows that badge and starts open. A finished turn that ran tools ends with **Worked for 32s**;
+  click it to open every group of that turn. While Claude works, one shimmering line at the end shows what it is doing
+  and for how long ("Editing src/todo.js · 42s"). A thin **rail of ticks** on the left edge marks your messages: hover
+  one to read its first line, click it to jump there (hidden when the chat fits the screen, and on a phone). The round
+  button in the message box is **Send**, and while Claude works and nothing is typed it is **Stop** (on desktop **Esc**
+  does the same): it ends the current turn and the chat stays active. The message box is one floating card: **+**
+  attaches images, the mode chip and the model and effort chip change those for the chat, and the ring shows the
+  context. **End chat** is in the top bar's **…** menu (with a confirmation) and stops Claude's process; you can resume
   the chat later. Tool calls that never got a result (a turn that was interrupted, an ended or crashed chat) are
-  marked *Cancelled*. Permission and question prompts dock above the message box, on desktop and phone, and an
-  answered question stays in the history as one line. A chat can always be continued in a terminal with
-  `claude --resume <id>`. One chat can work through several tasks: its side panel lists every task it touched
-  (the current one with its steps, the two recorded answers and its documents), plus a collapsible list of the working-tree changes. Unfinished
-  tasks no chat is working on appear on the new-chat screen with **Resume**.
+  marked *Cancelled*. Permission and question prompts are a card joined to the top of the message box, on desktop and
+  phone, and an answered question stays in the history as one line. A chat can always be continued in a terminal with
+  `claude --resume <id>`. Unfinished tasks no chat is working on appear on the new-chat screen, under the message box,
+  with **Resume**.
+  - **Top bar.** One slim row: the chat title, the **ticket chip** (for a task started from a ticket, like PROJ-12; it
+    links to the ticket in Jira once the ticket list has been loaded), the **step chip** ("Plan · 3/9", which opens the
+    task card), "Ended" when the chat has ended, and the project. On the right: the repo's **branch**, **PR #12** when
+    the branch has a pull request (looked up with `gh`, which must be installed and signed in), an **Open in editor**
+    button (not on a paired phone), the **…** menu (End chat, notification settings), the task card toggle and the
+    sidebar toggle. On a phone only the step chip stays; the rest is in the **…** menu.
+  - **Open in.** Setup, Appearance chooses the editor the top bar's code button opens the repo in: VS Code (the
+    default), Cursor, Windsurf or VS Code Insiders. It is kept on this machine and shared by every project.
   - **Type ahead.** The message box stays usable while Claude works: **Send** becomes **Queue**, and the message
     (one per chat, text and images) is shown above the box in every tab with **Edit** and **Cancel**. It is sent
     when the turn ends, including after an Interrupt, so the usual use is "stop, and do this instead". If the chat
@@ -164,7 +179,7 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     commands, the domain for `WebFetch`, the tool name for anything else. Enter allows once, Esc goes to the deny
     message. A prompt waits 25 minutes (a countdown shows how long is left), then is denied.
   - **Notifications.** The first time a prompt waits and the browser hasn't been asked, a banner offers to turn
-    notifications on. The bell in the chat header chooses, per device, what notifies: permission prompts and
+    notifications on. The notification settings in the top bar's … menu choose, per device, what notifies: permission prompts and
     questions, a finished turn (only while the tab is hidden) and a chat that stopped unexpectedly.
     Clicking one opens that chat; a prompt notifies once more in its last minute. The tab title shows `(n)` while
     n chats wait for you. Notifications need an open Shipline tab and a secure origin (`127.0.0.1` or the Tailscale
@@ -172,10 +187,29 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
   - **Long chats and reconnecting.** The chat opens on its last 200 messages with **Load earlier** at the top. If a
     phone sleeps or the connection drops, the chat catches up from the server when it wakes, so "working" never sticks
     and no message is lost or reordered. **Shift+Tab** in the message box cycles the permission mode.
-- **Task panel:** the chat's side panel lists every task the chat touched. The current one shows the nine steps (done,
-  current, pending, or skipped with the reason), "Plan approved by you" and "Commit approved" (or "Not yet"), the
-  documents (`brief.md`, `plan.md`, `verification.md`) and the latest check results. With no task it says "No task in this
-  chat yet".
+- **Task card:** the toggle in the top bar opens a floating card with three tabs (the last one used is remembered in
+  this browser, and so is whether the card is open). **Task** lists every task the chat touched; the current one shows
+  the nine steps (done, current, pending, or skipped with the reason), "Plan approved by you" and "Commit approved" (or
+  "Not yet"), "Needs you" while Claude waits for an answer, and the latest check results. **Changes** shows
+  `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to the working tree,
+  commits included, and under it the uncommitted files with their diffs. **Documents** opens `brief.md`, `plan.md`,
+  `verification.md` and the task's other files (such as `wireframes.html`) read-only. With no task in the chat only
+  Changes shows. Below 1200 px the card overlays the conversation and closes on Esc or a click outside it; on a phone
+  it is a full-screen sheet.
+- **Jira tickets on New chat.** When a Jira MCP server (the Atlassian connector, or a self-hosted one whose name
+  contains "atlassian" or "jira") is connected in Claude Code, the New chat screen lists **your open tickets** above the
+  message box: those assigned to you that are not done, newest update first, as a two-column grid of tiles (one column
+  on a phone) with the key, title, status, priority and age. Search filters by key or title; **Refresh** shows how old
+  the list is ("updated 4 min ago"). Picking a tile fills the message box with `Work on PROJ-12: <title>`; it does not
+  send, so you can add to it. The list is cached in `~/.shipline/jira-tickets.json` for 15 minutes (shared by repos
+  with the same project filter); opening New chat shows it at once and refreshes a stale one in the background. Set
+  `jira_project: PROJ` in `.shipline/config.yml` (or Setup, Commands) to list only that project. Each fetch is one
+  short Haiku run of your own `claude` that may only call Jira's read and search tools; Shipline stores no Jira
+  credential. If Jira is not connected the list says so, and if it needs you to sign in again it says to run `/mcp` in
+  Claude Code. The first load in a repo you have not opened in Claude Code since the server started starts `claude`
+  for a moment to read its connections (no model turn); if that repo is not trusted yet, open it in Claude Code once.
+  Fetch sessions are not saved when your Claude Code supports `--no-session-persistence`; on an older one they show up
+  in `claude --resume`.
 - **Setup:** the commands `stage.mjs check` runs, guardrails, agents and skills, phone access and appearance. Saving shows
   a diff first and keeps the fields it doesn't know. Commit the files after saving. **Tailor with Claude** starts
   `/shipline-setup`, which fits `rules.md` to your repo.

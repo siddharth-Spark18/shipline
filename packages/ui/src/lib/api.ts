@@ -28,9 +28,11 @@ import type {
   SaveResponse,
   SetControlsResponse,
   SetupData,
+  TicketsData,
   Overview,
   Preferences,
   Project,
+  PullRequest,
   Status,
   TasksData,
 } from '@/lib/types';
@@ -158,7 +160,8 @@ export const api = {
   removeProject: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/projects/${encodeURIComponent(id)}`),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
-  setPreferences: (body: Preferences) => request<Preferences>('POST', '/api/preferences', body),
+  setPreferences: (body: Partial<Preferences>) =>
+    request<Preferences>('POST', '/api/preferences', body),
   remote: () => request<RemoteInfo>('GET', '/api/remote'),
   setRemote: (enabled: boolean) => request<RemoteInfo>('POST', '/api/remote', { enabled }),
   createPairing: () => request<PairResponse>('POST', '/api/remote/pair'),
@@ -178,6 +181,14 @@ export const api = {
   install: (base: InstallBase) =>
     repoRequest<{ installed: true; nextSteps: string[] }>('POST', '/api/install', { base }),
   tasks: () => repoRequest<TasksData>('GET', '/api/tasks'),
+  /** Your open Jira tickets (the cached list; a stale one starts a background fetch). */
+  tickets: () => repoRequest<TicketsData>('GET', '/api/tickets'),
+  /** What is known about the tickets (the Jira site, mostly), without starting a fetch. */
+  ticketsPeek: () => repoRequest<TicketsData>('GET', '/api/tickets?peek=1'),
+  /** Starts a fetch whatever the list's age. */
+  refreshTickets: () => repoRequest<TicketsData>('POST', '/api/tickets/refresh'),
+  /** The pull request of the repo's current branch, or null. */
+  pr: () => repoRequest<PullRequest | null>('GET', '/api/pr'),
   file: (path: string, mode: FileMode) =>
     repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),

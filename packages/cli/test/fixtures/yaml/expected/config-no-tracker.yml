@@ -8,3 +8,6 @@ commands:
   test: pnpm test
   lint: ""
   build: ""
+
+# Optional. Show only this Jira project's tickets in the UI's New chat list (for example PROJ). Left out, it lists your open tickets from every project.
+# jira_project: PROJ

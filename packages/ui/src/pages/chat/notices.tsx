@@ -25,29 +25,14 @@ import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import type { ChatResult, NoticeLevel } from '@/pages/chat/timeline';
 
-// Each level with a tone gets a coloured left edge and title (--notice-* tokens).
+// Notices are quiet inline lines: an icon, a title and the text. A level with a tone colours its icon and title
+// (--notice-* tokens). Errors (a stopped chat, a missing Claude) stay full red alerts, below.
 const NOTICE: Record<NoticeLevel, { title: string; icon: typeof InfoIcon; tone?: string }> = {
-  blocked: {
-    title: 'Shipline blocked',
-    icon: ShieldAlertIcon,
-    tone: 'border-l-4 border-l-notice-blocked text-notice-blocked',
-  },
-  reminder: {
-    title: 'Shipline reminder',
-    icon: BellIcon,
-    tone: 'border-l-4 border-l-notice-reminder text-notice-reminder',
-  },
+  blocked: { title: 'Shipline blocked', icon: ShieldAlertIcon, tone: 'text-notice-blocked' },
+  reminder: { title: 'Shipline reminder', icon: BellIcon, tone: 'text-notice-reminder' },
   notice: { title: 'Shipline notice', icon: InfoIcon },
-  denied: {
-    title: 'You denied',
-    icon: HandIcon,
-    tone: 'border-l-4 border-l-notice-denied text-notice-denied',
-  },
-  'usage-limit': {
-    title: 'Usage limit',
-    icon: GaugeIcon,
-    tone: 'border-l-4 border-l-notice-blocked text-notice-blocked',
-  },
+  denied: { title: 'You denied', icon: HandIcon, tone: 'text-notice-denied' },
+  'usage-limit': { title: 'Usage limit', icon: GaugeIcon, tone: 'text-notice-blocked' },
   info: { title: 'Claude', icon: InfoIcon },
 };
 
@@ -57,11 +42,12 @@ export function NoticeItem({ level, text }: { level: NoticeLevel; text: string }
   const Icon = n.icon;
   const body = level === 'reminder' ? text.replace(/^Shipline reminder:\s*/, '') : text;
   return (
-    <Alert className={cn('py-2', n.tone)}>
-      <Icon />
-      <AlertTitle>{n.title}</AlertTitle>
-      <AlertDescription className="whitespace-pre-wrap break-words">{body}</AlertDescription>
-    </Alert>
+    <div className="flex items-start gap-2 text-[13px] leading-5 text-muted-foreground" role="note">
+      <Icon className={cn('mt-0.5 size-3.5 shrink-0', n.tone)} aria-hidden />
+      <p className="min-w-0 break-words whitespace-pre-wrap">
+        <span className={cn('font-medium', n.tone)}>{n.title}:</span> {body}
+      </p>
+    </div>
   );
 }
 
@@ -208,13 +194,13 @@ export function ResultLine({ result }: { result: ChatResult }) {
 /** A compact summary from history: collapsed, so a long summary does not push the conversation away. */
 export function CompactedNotice({ text }: { text: string }) {
   return (
-    <Collapsible className="rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+    <Collapsible className="text-[13px]">
       <CollapsibleTrigger className="flex w-full items-center gap-2 text-left text-muted-foreground">
-        <ShrinkIcon className="size-4 shrink-0" aria-hidden />
+        <ShrinkIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="flex-1">Conversation compacted</span>
         <span className="text-xs underline-offset-2 hover:underline">Show summary</span>
       </CollapsibleTrigger>
-      <CollapsibleContent className="pt-2 text-xs whitespace-pre-wrap break-words text-muted-foreground">
+      <CollapsibleContent className="pt-2 pl-5.5 text-xs whitespace-pre-wrap break-words text-muted-foreground">
         {text}
       </CollapsibleContent>
     </Collapsible>

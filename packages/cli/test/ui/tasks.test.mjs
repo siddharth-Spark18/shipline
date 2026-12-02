@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlin
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
-import { changeStatus, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
+import { changeStatus, clearDiffStatCache, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
 
 let TASK; // the absolute store path of the first task
 let dir;
@@ -543,6 +543,87 @@ describe('checks on the task shape (Teams Phase 2)', () => {
       if (u) await u.close();
       removeDir(d);
       removeDir(scripts);
+    }
+  });
+});
+
+describe('chat redesign fields: Task.key, branch and diffStat', () => {
+  test('a task started from a ticket carries its key; one without carries null', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      assert.equal(stage(d, ['start', '--title', 'Add todos', '--ticket', 'PROJ-12'], 'k1').code, 0);
+      assert.equal(stage(d, ['start', '--title', 'No ticket'], 'k2').code, 0);
+      u = await startUi(d);
+      const r = await api(u, 'GET', '/api/tasks');
+      const byTitle = (t) => r.json.tasks.find((x) => x.title === t);
+      assert.equal(byTitle('Add todos').key, 'PROJ-12');
+      assert.equal(byTitle('No ticket').key, null);
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+
+  test('branch is the checked-out branch, and null on a detached HEAD', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/PROJ-12-todos');
+      u = await startUi(d);
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branch, 'feat/PROJ-12-todos');
+      git(d, 'checkout', '-q', '--detach');
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branch, null);
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+
+  test('diffStat: from the task base_commit to the working tree (commits included), else the uncommitted totals against HEAD', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      assert.equal(stage(d, ['start', '--title', 'Counted'], 'd1').code, 0);
+      const manifestFile = path.join(storeOf(d), 'tasks', 'counted', 'manifest.json');
+      const base = JSON.parse(readFileSync(manifestFile, 'utf8')).task.base_commit;
+      assert.match(base, /^[0-9a-f]{7,}$/);
+      u = await startUi(d);
+      const get = async () => {
+        clearDiffStatCache();
+        const r = await api(u, 'GET', '/api/tasks');
+        return { top: r.json.diffStat, task: r.json.tasks.find((t) => t.slug === 'counted').diffStat };
+      };
+      assert.deepEqual(await get(), { top: { additions: 0, deletions: 0 }, task: { additions: 0, deletions: 0 } });
+
+      // A committed change: the task counts it, the uncommitted totals do not.
+      writeFileSync(path.join(d, 'src', 'a.js'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+      git(d, 'add', 'src/a.js');
+      git(d, 'commit', '-q', '-m', 'work');
+      let r = await get();
+      assert.deepEqual(r.top, { additions: 0, deletions: 0 });
+      assert.deepEqual(r.task, { additions: 2, deletions: 0 }, 'the two lines added by the commit');
+
+      // An uncommitted edit and an untracked file add to the task's totals and form the top-level ones.
+      writeFileSync(path.join(d, 'src', 'a.js'), 'export const a = 1;\nexport const b = 2;\n');
+      writeFileSync(path.join(d, 'new.txt'), 'one\ntwo\n');
+      r = await get();
+      assert.deepEqual(r.top, { additions: 2, deletions: 1 }, 'against HEAD: new.txt added, one line of a.js removed');
+      assert.deepEqual(r.task, { additions: 3, deletions: 0 }, 'against base_commit: one line of a.js and new.txt added');
+
+      // A base_commit that is not in the repo: null for the task, the top-level totals stay.
+      const m = JSON.parse(readFileSync(manifestFile, 'utf8'));
+      m.task.base_commit = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      writeFileSync(manifestFile, JSON.stringify(m, null, 2));
+      r = await get();
+      assert.equal(r.task, null);
+      assert.deepEqual(r.top, { additions: 2, deletions: 1 });
+      delete m.task.base_commit;
+      writeFileSync(manifestFile, JSON.stringify(m, null, 2));
+      assert.equal((await get()).task, null, 'a missing base_commit is null too');
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
     }
   });
 });

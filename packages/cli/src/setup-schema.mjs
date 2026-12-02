@@ -25,7 +25,7 @@ export function lineBreakErrors(value, p, out) {
 // Keys the form edits. Anything else in a file is shown as "other fields (kept)".
 export const KNOWN_FIELDS = {
   config: {
-    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days'],
+    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project'],
     commands: ['test', 'lint', 'build'],
     rails: ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'],
     rails_commands: ['deploy', 'migrate', 'install_packages'],
@@ -37,6 +37,7 @@ export const KNOWN_FIELDS = {
 export const DROPPED_CONFIG_KEYS = ['tracker', 'confirmations', 'fail_first', 'ci', 'setup', 'non_interactive'];
 
 const ID_RE = /^[A-Za-z0-9_-]+$/;
+export const JIRA_PROJECT_RE = /^[A-Z][A-Z0-9_]+$/;
 const PATTERN_VARS = new Set(['key', 'slug', 'type']);
 export const RAIL_IDS = KNOWN_FIELDS.config.rails;
 export const RAIL_LEVELS = ['deny', 'ask', 'off'];
@@ -70,6 +71,10 @@ export function validateConfig(model, { skills = null } = {}) {
   }
   if (model.stale_task_days !== undefined && model.stale_task_days !== null && model.stale_task_days !== '' && !(Number.isInteger(model.stale_task_days) && model.stale_task_days >= 1)) {
     out.push(err('stale_task_days', 'must be a whole number, 1 or more'));
+  }
+  const jp = model.jira_project;
+  if (jp !== undefined && jp !== null && jp !== '' && !(typeof jp === 'string' && JIRA_PROJECT_RE.test(jp))) {
+    out.push(err('jira_project', 'must be a Jira project key such as PROJ (capital letters, digits and _)'));
   }
   const sk = model.skills;
   if (sk !== undefined && sk !== null) {

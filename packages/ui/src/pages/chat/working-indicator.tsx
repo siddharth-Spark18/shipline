@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react';
-import { SparklesIcon, SquareIcon } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { toMs, type Item } from '@/pages/chat/timeline';
+import { toMs, type Item, type ToolItem } from '@/pages/chat/timeline';
 
 const COMMAND_CHARS = 40;
 
@@ -14,6 +12,38 @@ const field = (input: unknown, ...keys: string[]): string => {
   return '';
 };
 
+/** What one running tool call is doing, as a short phrase ("Editing src/todo.js"). */
+export function describeTool(tool: ToolItem): string {
+  const path = field(tool.input, 'file_path', 'notebook_path');
+  switch (tool.name) {
+    case 'Bash':
+      return `Running Bash: ${field(tool.input, 'command').split('\n')[0].slice(0, COMMAND_CHARS)}`;
+    case 'Edit':
+    case 'Write':
+    case 'MultiEdit':
+    case 'NotebookEdit':
+      return path ? `Editing ${path}` : `Using ${tool.name}`;
+    case 'Read':
+      return path ? `Reading ${path}` : `Using ${tool.name}`;
+    case 'Grep':
+    case 'Glob':
+      return 'Searching';
+    case 'Task':
+    case 'Agent':
+      return 'Running an agent';
+    default:
+      return `Using ${tool.name}`;
+  }
+}
+
+/** The running tool call of a group (the last one without a result that was not cancelled). */
+export function runningTool(tools: ToolItem[]): ToolItem | undefined {
+  for (let i = tools.length - 1; i >= 0; i--) {
+    if (!tools[i].result && !tools[i].cancelled) return tools[i];
+  }
+  return undefined;
+}
+
 /** What Claude is doing right now, from this turn's items (those after the last user message). */
 export function activityOf(items: Item[]): string {
   let streaming = false;
@@ -21,29 +51,17 @@ export function activityOf(items: Item[]): string {
     const it = items[i];
     if (it.kind === 'user') break;
     if (it.kind === 'text' && it.streaming) streaming = true;
-    if (it.kind !== 'tool' || it.result) continue;
-    const path = field(it.input, 'file_path', 'notebook_path');
-    switch (it.name) {
-      case 'Bash':
-        return `Running Bash: ${field(it.input, 'command').split('\n')[0].slice(0, COMMAND_CHARS)}`;
-      case 'Edit':
-      case 'Write':
-      case 'MultiEdit':
-      case 'NotebookEdit':
-        return path ? `Editing ${path}` : `Using ${it.name}`;
-      case 'Read':
-        return path ? `Reading ${path}` : `Using ${it.name}`;
-      case 'Grep':
-      case 'Glob':
-        return 'Searching';
-      case 'Task':
-      case 'Agent':
-        return 'Running an agent';
-      default:
-        return `Using ${it.name}`;
-    }
+    const tool =
+      it.kind === 'tool'
+        ? it.result
+          ? undefined
+          : it
+        : it.kind === 'activity'
+          ? runningTool(it.tools)
+          : undefined;
+    if (tool) return describeTool(tool);
   }
-  return streaming ? 'Writing…' : 'Thinking…';
+  return streaming ? 'Writing' : 'Thinking';
 }
 
 /** `12s` under a minute, `1m 05s` after. */
@@ -53,58 +71,43 @@ export function formatElapsed(seconds: number): string {
   return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
 }
 
-function Elapsed({ since }: { since: string }) {
+function useElapsed(since: string | null): string | null {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const start = toMs(since);
-  if (Number.isNaN(start)) return null;
-  return <span aria-hidden>· {formatElapsed((now - start) / 1000)}</span>;
+  const start = since ? toMs(since) : NaN;
+  return Number.isNaN(start) ? null : formatElapsed((now - start) / 1000);
 }
 
 /**
- * The last row of the message list while a turn runs: an animated mark, the current activity, the time since the
- * turn started, and an Interrupt button (it ends this turn; the chat stays active). On desktop the hint says Esc does
- * the same. Only the activity is announced, not every second.
+ * The last line of the message list while a turn runs: one muted, shimmering line with what Claude is doing and the
+ * time since the turn started ("Editing src/todo.js · 42s", "Thinking · 42s"). Stop is the composer's round button
+ * (Esc does the same). Only the activity is announced, not every second.
  */
 export function WorkingIndicator({
   items,
   busySince,
-  mobile,
-  interrupting,
-  onInterrupt,
 }: {
   items: Item[];
   busySince: string | null;
-  mobile: boolean;
-  /** An interrupt request is in flight: the button is off. */
-  interrupting: boolean;
-  onInterrupt: () => void;
 }) {
+  const elapsed = useElapsed(busySince);
+  const activity = activityOf(items);
   return (
-    <div className="flex min-w-0 items-center gap-2 py-1 text-sm text-muted-foreground">
-      <SparklesIcon
-        className="size-4 shrink-0 animate-pulse text-primary motion-reduce:animate-none"
+    <div className="flex min-w-0 items-center gap-2 py-1 text-[13px]">
+      <span
+        className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary motion-reduce:animate-none"
         aria-hidden
       />
-      <span role="status" aria-live="polite" className="min-w-0 truncate">
-        {activityOf(items)}
+      <span role="status" aria-live="polite" className="sr-only">
+        {activity}
       </span>
-      {busySince && <Elapsed since={busySince} />}
-      {!mobile && <span aria-hidden>· Esc or Interrupt to stop this turn</span>}
-      <Button
-        type="button"
-        variant="outline"
-        size={mobile ? 'default' : 'xs'}
-        className={mobile ? 'ml-auto h-11 shrink-0 px-4' : 'ml-auto shrink-0'}
-        disabled={interrupting}
-        onClick={onInterrupt}
-      >
-        <SquareIcon />
-        {interrupting ? 'Interrupting...' : 'Interrupt'}
-      </Button>
+      <span className="shimmer min-w-0 truncate" aria-hidden>
+        {activity}
+        {elapsed ? ` · ${elapsed}` : ''}
+      </span>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { jiraProjectError, withJiraProject } from '@/pages/setup/config-edits';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
 
@@ -9,6 +10,7 @@ import type { ConfigModel, SetupFile } from '@/lib/types';
 const TOP_KEYS = [
   'branch_pattern',
   'stale_task_days',
+  'jira_project',
   'commands',
   'skills',
   'rails',
@@ -156,6 +158,14 @@ export function ConfigForm({
           }
           hint="Tasks idle longer than this are listed as a count at session start (default 14)."
           onChange={setStaleDays}
+        />
+        <TextField
+          id="cfg-jira-project"
+          label="Jira project"
+          value={typeof model.jira_project === 'string' ? model.jira_project : ''}
+          error={jiraProjectError(model.jira_project)}
+          hint="Optional, for example PROJ. The New chat ticket list shows only this project's tickets."
+          onChange={(v) => onChange(withJiraProject(model, v))}
         />
       </div>
 

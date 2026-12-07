@@ -92,16 +92,19 @@ export async function envFilesOf(root) {
 
 // Whether the checkout has uncommitted work (tracked changes or untracked files that aren't ignored). A new chat there
 // would start on top of another task's changes, so it gets a worktree of its own instead. Untracked .env files in the
-// root don't count: they are settings, not work, and a worktree chat gets a copy of them.
+// root don't count: they are settings, not work, and a worktree chat gets a copy of them. Nor does an untracked
+// .claude/settings.local.json (Claude Code's own per-person settings, e.g. a rule added with "Allow for this repo").
 export async function hasUncommitted(root) {
   const r = await tryGit(root, ['status', '--porcelain']);
   if (!r.ok) return false;
   return r.out
     .split(/\r?\n/)
     .filter(Boolean)
-    .some(
-      (line) => !(line.startsWith('?? ') && ENV_FILE.test(line.slice(3).replace(/^"|"$/g, ''))),
-    );
+    .some((line) => {
+      if (!line.startsWith('?? ')) return true;
+      const file = line.slice(3).replace(/^"|"$/g, '');
+      return !(ENV_FILE.test(file) || file === '.claude/settings.local.json');
+    });
 }
 
 // Whether a worktree can be made from `root`: { ok, reason: 'no-git' | 'bare' | 'no-shipline', base }. Shipline's

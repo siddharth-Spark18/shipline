@@ -180,7 +180,7 @@ function docLabel(taskDir, manifest, step, short) {
     const d = taskDocPaths(root, manifest, taskDir);
     if (d.repo) return d.repo.plan;
   }
-  return short ? step.document : `${taskDir}/${step.document}`;
+  return short ? step.document : path.join(taskDir, step.document);
 }
 
 // At Verify: the dev app the developer started from Shipline's Preview tab, when one is running for this checkout.
@@ -199,7 +199,7 @@ function describeCurrent(taskDir, manifest) {
   if (step.document) lines.push(`Document: ${docLabel(taskDir, manifest, step, false)}`);
   if (step.id === 'plan') {
     const d = taskDocPaths(root, manifest, taskDir);
-    lines.push(`Wireframes (UI work): ${d.repo ? d.repo.wireframes : `${taskDir}/wireframes.html`}`);
+    lines.push(`Wireframes (UI work): ${d.repo ? d.repo.wireframes : path.join(taskDir, 'wireframes.html')}`);
   }
   const dev = devLine(step.id);
   if (dev) lines.push(dev);

@@ -1837,10 +1837,12 @@ describe('a new chat on a checkout with uncommitted changes', () => {
     removeDir(dir);
   });
 
-  test('an untracked .env alone is not uncommitted work', async () => {
+  test('an untracked .env or .claude/settings.local.json alone is not uncommitted work', async () => {
     const clean = makeRepo({ commitInit: true });
     try {
       writeFileSync(path.join(clean, '.env.local'), 'X=1\n');
+      mkdirSync(path.join(clean, '.claude'), { recursive: true });
+      writeFileSync(path.join(clean, '.claude', 'settings.local.json'), '{}\n');
       assert.equal(await hasUncommitted(clean), false);
       writeFileSync(path.join(clean, 'notes.txt'), 'wip\n');
       assert.equal(await hasUncommitted(clean), true);

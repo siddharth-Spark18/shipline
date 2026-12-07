@@ -8,3 +8,4 @@ dist
 packages/cli/ui-dist
 # Written by the CLI tests on Windows (a .cmd shim for the fake claude)
 packages/cli/test/fixtures/fake-claude.cmd
+.claude/research/2026-11-27-how-the-maintainer-uses-claude.md

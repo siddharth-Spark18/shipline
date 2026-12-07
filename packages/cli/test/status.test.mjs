@@ -129,7 +129,7 @@ describe('status with a session: short by default, --verbose for the rules and p
     assert.equal(r.code, 0, r.stderr);
     assert.ok(r.stdout.startsWith(`Task ${taskDir} (feat)\n`), r.stdout);
     assert.match(r.stdout, /Current step: Understand \[understand\] \(1 of 9\)/);
-    assert.ok(r.stdout.includes(`Document: ${taskDir}/brief.md`));
+    assert.ok(r.stdout.includes(`Document: ${path.join(taskDir, 'brief.md')}`));
     assert.match(r.stdout, /Read the request\. If it names a ticket/);
   });
 

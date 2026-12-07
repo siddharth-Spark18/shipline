@@ -184,7 +184,7 @@ describe('success criterion 2: a fresh install leaves the repo clean', () => {
     assert.equal(start.code, 0, start.stderr);
     const taskDir = path.join(tasks, 'LL-12-add-export');
     assert.ok(start.stdout.includes(`Started feat task in ${taskDir}`), start.stdout);
-    assert.ok(start.stdout.includes(`Document: ${taskDir}/brief.md`), start.stdout);
+    assert.ok(start.stdout.includes(`Document: ${path.join(taskDir, 'brief.md')}`), start.stdout);
     writeFileSync(path.join(taskDir, 'brief.md'), '# Brief\nAdd an export.\n');
     const adv = stage(repo, ['step', 'explore'], 's1');
     assert.equal(adv.code, 0, adv.stderr);

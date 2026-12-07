@@ -18,8 +18,12 @@ export const MCP_TOOL_TIMEOUT_ENV = String(PROMPT_TIMEOUT_MS + 60_000);
 
 export const PERMISSION_TOOL = 'mcp__shipline_ui__approve';
 
-// Flags the UI must never pass: the user's committed settings, hooks, agents and MCP servers apply as in
+// Flags the UI must never pass to a chat: the user's committed settings, hooks, agents and MCP servers apply as in
 // the terminal.
+//
+// The one documented exception is --allowedTools on the Shipline-internal Jira ticket fetch (fetchArgs below, run by
+// tickets.mjs): it lists only the Jira read/search tools and it never reaches a chat. buildArgs, the chat's argv,
+// still refuses it.
 export const FORBIDDEN_FLAGS = [
   '--bare',
   '--settings',
@@ -158,4 +162,50 @@ export function buildArgs({ sessionId, resume = false, mcpConfig, controls }) {
       throw new Error(`Refusing to pass ${a} to claude`);
   }
   return argv;
+}
+
+// The MCP tool prefix Claude Code gives a server: every character other than a letter, digit, _ or - becomes _.
+export const mcpToolPrefix = (serverName) =>
+  `mcp__${String(serverName).replace(/[^A-Za-z0-9_-]/g, '_')}__`;
+
+// The read-only Jira search tools allowed on the ticket fetch: the Atlassian MCP's two and the self-hosted server's one.
+// A name the connected server doesn't have is simply never used.
+export function jiraSearchTools(serverName) {
+  const prefix = mcpToolPrefix(serverName);
+  return [
+    `${prefix}searchJiraIssuesUsingJql`,
+    `${prefix}getAccessibleAtlassianResources`,
+    `${prefix}jira_search`,
+  ];
+}
+
+// The argv of the internal Jira ticket fetch: one cheap, session-less run that prints a single JSON envelope. The
+// prompt goes in on stdin (--allowedTools takes a list, so a positional prompt after it would be swallowed). This is
+// the only place --allowedTools is passed, and only with jiraSearchTools(serverName).
+export function fetchArgs({ serverName }) {
+  return [
+    '-p',
+    '--model',
+    'haiku',
+    '--output-format',
+    'json',
+    '--no-session-persistence',
+    '--allowedTools',
+    jiraSearchTools(serverName).join(','),
+  ];
+}
+
+// The argv of the MCP probe: a stream-json run that is killed as soon as its system/init event arrives, before any
+// model turn. The prompt goes in on stdin and is never answered. The model request can already be on its way when
+// init arrives, so the probe runs on haiku to keep a leaked turn cheap.
+export function probeArgs() {
+  return [
+    '-p',
+    '--model',
+    'haiku',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--no-session-persistence',
+  ];
 }

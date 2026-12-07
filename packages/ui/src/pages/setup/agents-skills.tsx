@@ -24,17 +24,6 @@ import type { AgentsChange, ConfigModel, SetupData } from '@/lib/types';
 
 const agentPath = (name: string) => `.claude/agents/${name}.md`;
 
-/** "workflow.stage" for every stage whose agent is one of `names`. */
-function affectedStages(data: SetupData, names: string[]): string[] {
-  const out: string[] = [];
-  for (const wf of data.workflows) {
-    for (const s of wf.model?.stages ?? []) {
-      if (s.agent && names.includes(s.agent)) out.push(`${wf.id}.${s.id}`);
-    }
-  }
-  return out;
-}
-
 /**
  * Setup > Agents & skills. Shipline's agents are added or removed through their own
  * preview-and-confirm save (POST /api/setup/agents); the repo's skills go into the config.yml
@@ -120,8 +109,6 @@ export function AgentsSkills({
     onConfigChange(next);
   };
 
-  const removing = change?.remove ?? [];
-  const stages = affectedStages(data, removing);
   const previewData = preview.data;
   const applyError = apply.error;
   const conflict = applyError instanceof ApiError && applyError.status === 409;
@@ -224,7 +211,7 @@ export function AgentsSkills({
             Your skills
           </h3>
           <p className="text-xs text-muted-foreground">
-            Skills from this repo's .claude/skills. The ones you tick are listed at every stage, so
+            Skills from this repo's .claude/skills. The ones you tick are listed at every step, so
             Claude knows it can use them. Saved in config.yml with Review and save at the top.
           </p>
         </div>
@@ -283,15 +270,6 @@ export function AgentsSkills({
           </DialogHeader>
           <ScrollArea className="max-h-[60vh]">
             <div className="flex flex-col gap-4 pr-3">
-              {stages.length > 0 && (
-                <Alert>
-                  <AlertTitle>Stages that use a removed agent</AlertTitle>
-                  <AlertDescription>
-                    {stages.join(', ')}. The save goes ahead; these stages show "agent not
-                    installed" in the stage editor until you pick another agent.
-                  </AlertDescription>
-                </Alert>
-              )}
               {previewData && <FileNotes files={previewData.files} />}
               {previewData && (
                 <ChangesView changes={previewChanges(previewData.files)} defaultExpanded />

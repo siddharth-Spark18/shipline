@@ -6,6 +6,7 @@ import type {
   ChatEntry,
   ChatEvent,
   ContextUsage,
+  DevLive,
   ModelOption,
   PickedControls,
   QueuedMessage,
@@ -56,7 +57,20 @@ export interface ChatLive {
   pending?: PickedControls | null;
   /** The latest context reading. */
   context?: ContextUsage;
+  /** The Preview tab's dev server: state and log from SSE (`dev`, `dev-log`) and the tab's own fetch. */
+  dev?: DevLive;
 }
+
+/** The most log lines the page keeps of a dev server (the server keeps 500). */
+const DEV_LOG_LINES = 500;
+const NO_DEV: DevLive = {
+  state: 'stopped',
+  url: null,
+  embeddable: true,
+  exitCode: null,
+  startedAt: null,
+  log: [],
+};
 
 // SSE `chat` events are streams, not cache entries, and the Chat tab unmounts when another tab is
 // open. So the events are folded here, at module level, and the page reads them back.
@@ -177,6 +191,26 @@ function ingest(e: ChatEvent) {
         pending: e.pending ?? null,
       };
     if (e.kind === 'context') return { context: e.context ?? s.context };
+    if (e.kind === 'dev') {
+      const cur = s.dev ?? NO_DEV;
+      const state = e.state ?? cur.state;
+      // A new run starts with an empty log; the lines of the last one stay until then.
+      return {
+        dev: {
+          ...cur,
+          state,
+          url: e.url ?? null,
+          embeddable: e.embeddable ?? true,
+          exitCode: e.exitCode ?? null,
+          startedAt: state === 'starting' ? new Date().toISOString() : cur.startedAt,
+          log: state === 'starting' ? [] : cur.log,
+        },
+      };
+    }
+    if (e.kind === 'dev-log') {
+      const cur = s.dev ?? NO_DEV;
+      return { dev: { ...cur, log: [...cur.log, ...(e.lines ?? [])].slice(-DEV_LOG_LINES) } };
+    }
     // 'task' only refreshes queries (events.ts); it carries no entries.
     if (e.kind !== 'event' && e.kind !== 'user' && e.kind !== 'tools_cancelled') return {};
     if (!e.entries || e.entries.length === 0) return {};
@@ -322,6 +356,8 @@ export const chatStore = {
   resumed: (id: string) => update(id, () => ({ ended: false, fatal: undefined, orphans: false })),
   clearOrphans: (id: string) => update(id, () => ({ orphans: false })),
   setQueue: (id: string, queue: QueuedMessage | null) => update(id, () => ({ queue })),
+  /** The dev server as the server reports it (a fetch or the answer to Start / Stop). */
+  setDev: (id: string, dev: DevLive) => update(id, () => ({ dev })),
 };
 
 /** The cost and usage line source of a chat. */

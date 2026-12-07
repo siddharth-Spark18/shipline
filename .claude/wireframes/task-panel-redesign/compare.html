@@ -1,0 +1,287 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Task panel: compare layouts</title>
+<link rel="stylesheet" href="tokens.css"><script src="theme.js"></script>
+<style>
+.hd{min-height:44px;padding:0 6px 0 8px}.hd .ib{width:32px;height:32px}
+.sub{display:flex;align-items:center;gap:8px;padding:4px 8px;border-bottom:1px solid var(--border);min-height:40px;flex:none}
+.bk{height:28px;padding:0 10px;font-size:12px}
+.body{overflow:auto}.body{padding:12px}.card.compact{width:360px}.card.side{height:720px}.two{overflow:auto}.two .l,.two .r{overflow:auto}.card.compact .tab{padding:12px 8px;font-size:13px}.card.compact .sg{font-size:12px;padding:5px 3px}
+.tl{list-style:none;margin:10px 0 0;padding:0;position:relative}
+.st{position:relative;display:flex;gap:10px;align-items:flex-start;padding:5px 0;min-height:28px}
+.st .dot{margin-top:5px}.cb{min-width:0;flex:1}.cb.one{line-height:20px}
+.skip{color:var(--stage-skipped);text-decoration:line-through}
+.chip{display:inline-block;border-radius:999px;background:var(--secondary);padding:0 8px;font-size:11.5px;color:var(--foreground)}
+.chip.warn{background:color-mix(in srgb,var(--enf-warn) 16%,transparent);color:var(--enf-warn);font-weight:600}
+.det{margin-top:6px;display:flex;flex-direction:column;gap:6px}
+.docrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.lnk{color:var(--primary);font-size:12px;text-decoration:underline;margin-left:auto}
+.needs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.appv{margin:0;display:flex;flex-direction:column;gap:2px;font-size:12.5px}.appv div{display:flex;justify-content:space-between;gap:8px}.appv dt{color:var(--muted-foreground)}.appv dd{margin:0}.yes{color:var(--stage-done);font-weight:600}
+code.ic{background:var(--muted);border-radius:4px;padding:0 4px;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
+.doc h1,.doc h2{color:var(--foreground)}.doc .box{margin-top:3px}
+.dl{list-style:none;margin:0;padding:0}.drow{display:flex;gap:10px;align-items:center;padding:9px 6px;border-bottom:1px solid var(--border);min-height:44px}.di{font-size:18px;color:var(--muted-foreground);width:22px;text-align:center}.dm{flex:1;min-width:0}.path{overflow-wrap:anywhere}
+.gh{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);margin:10px 0 2px;font-weight:600}
+.two{display:grid;gap:0;height:100%}.two .l{padding:0 12px 0 0;border-right:1px solid var(--border);overflow:hidden}.two .r{padding:0 0 0 16px;overflow:hidden}
+.insp .chip{margin-right:4px}
+.psheet{width:320px;background:#8884;padding-top:10px;border-radius:16px 16px 0 0}.grab{width:36px;height:4px;border-radius:2px;background:var(--muted-foreground);margin:0 auto 8px;opacity:.6}
+.phone .hd{padding:0}.phone .hd .ib{width:44px;height:44px}
+.appr.tint{background:var(--accent);color:var(--accent-foreground)}.appr.float{margin:0 12px 12px;border:1px solid var(--border);border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.15)}
+.pv{display:flex;flex-direction:column}.pv.pcard{border:1px solid var(--border);border-radius:12px;padding:12px}
+.empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:28px 12px}.eico{width:44px;height:44px;border-radius:12px;background:var(--muted);display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--muted-foreground)}
+.stat{display:flex;align-items:center;gap:8px}.url{margin:8px 0;padding:8px 10px;background:var(--muted);border-radius:8px;overflow-wrap:anywhere}
+.acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.tgl{display:inline-flex;align-items:center;gap:8px;font-size:13px;min-height:32px}.sw{width:34px;height:20px;border-radius:10px;background:var(--input);position:relative;display:inline-block;transition:background .16s}.sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--card);box-shadow:0 1px 2px #0004;transition:transform .16s}.sw.on{background:var(--primary)}.sw.on::after{transform:translateX(14px)}
+.logs{border:1px solid var(--border);border-radius:8px;margin-top:8px}.logs summary{padding:8px 10px;font-size:12.5px;font-weight:500;cursor:pointer;min-height:36px}.logs pre{margin:0;padding:8px 10px;border-top:1px solid var(--border);background:var(--muted);font-size:11.5px;line-height:1.5;white-space:pre-wrap;overflow:auto;max-height:150px;border-radius:0 0 8px 8px}
+.badge.bad{background:color-mix(in srgb,var(--destructive) 14%,transparent);color:var(--destructive);font-weight:600;padding:3px 10px}
+@keyframes sp{to{transform:rotate(360deg)}}.spin{width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;display:inline-block;animation:sp .8s linear infinite}
+.emb{border:1px solid var(--border);border-radius:10px;overflow:hidden;margin:6px 0;background:#fff;color:#16191f}.ebar{display:flex;align-items:center;gap:6px;padding:2px 6px;background:var(--muted);border-bottom:1px solid var(--border)}.eapp{padding:14px 18px;height:190px;background:#faf9f7}.tdh{font-size:22px;font-weight:700;margin-bottom:10px}.tdi{display:flex;gap:10px;align-items:center;padding:8px 10px;background:#fff;border:1px solid #e5e2da;border-radius:10px;margin-bottom:6px;font-size:14px}.tcb{width:16px;height:16px;border-radius:50%;border:2px solid #8b8478;display:inline-flex;align-items:center;justify-content:center;font-size:10px}.tcb.y{background:#4b3fd6;border-color:#4b3fd6;color:#fff}
+.tb{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:10px;flex-wrap:wrap}.tb .btn{height:30px}
+.strip{display:flex;gap:3px;margin-top:10px}.strip i{flex:1;height:6px;border-radius:3px;background:var(--stage-pending);opacity:.35}.strip .sg-d{background:var(--stage-done);opacity:1}.strip .sg-s{background:var(--stage-skipped);opacity:.7}.strip .sg-c{background:var(--stage-progress);opacity:1}
+.phone .strip i{min-width:0}
+/* motion annotations */
+.tab::after{display:none}.tabs,.seg{position:relative}.ink{position:absolute;pointer-events:none;transition:left .16s ease-out,width .16s ease-out}
+.tabs .ink{bottom:-1px;height:2px;background:var(--foreground)}.seg .ink{top:3px;bottom:3px;background:var(--card);border-radius:8px;box-shadow:0 1px 3px #0003}.sg.on{background:transparent!important;box-shadow:none!important}.sg{position:relative;z-index:1}.tab{z-index:1}
+@keyframes sin{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}}@keyframes sout{to{transform:translateX(24px);opacity:0}}@keyframes fin{from{opacity:0}to{opacity:1}}
+.slidein{animation:sin .2s ease-out}.slideout{animation:sout .16s ease-in forwards}.fadein{animation:fin .12s ease-out}
+/* V1: continuous 1px rail at x=4.5, current details indented, tinted left bar, no box */
+.tl.v1::before{content:"";position:absolute;left:4px;top:14px;bottom:14px;width:2px;background:var(--input)}
+.tl.v1 .cur .cb{border-left:2px solid var(--stage-progress);padding-left:10px;margin-left:-2px;background:color-mix(in srgb,var(--stage-progress) 6%,transparent);border-radius:0 8px 8px 0;padding-top:4px;padding-bottom:6px}
+.tl.v1 .cur .dot{position:relative;z-index:1}.tl.v1 .st .dot{position:relative;z-index:1;background-clip:padding-box}
+.appv.v1{padding-bottom:10px;border-bottom:1px solid var(--border)}
+.hd.v1 .tab{padding:12px 10px}.phone .hd.v1 .tab{flex:1;text-align:center;padding:0 2px;font-size:12px;display:flex;align-items:center;justify-content:center}/* V2: segmented pill tabs, stepper strip, 2px accent edge on rail, floating approval bar */
+.hd.v2{padding:6px 8px}.seg{display:flex;gap:2px;background:var(--muted);border-radius:10px;padding:3px;flex:1}.sg{flex:1;text-align:center;padding:5px 6px;border-radius:8px;font-weight:500;font-size:13px;color:var(--muted-foreground);min-height:28px;display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}.sg.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 3px #0003}
+.phone .sg{flex-direction:column;font-size:11px;min-height:44px;gap:0;padding:2px 0}.phone .sg i{font-style:normal;font-size:15px}
+.phone .hd.v2{padding:4px 0 4px 4px}.card.compact .sg i{display:none}
+.tl.v2::before{content:"";position:absolute;left:4px;top:14px;bottom:14px;width:2px;background:var(--input)}
+.tl.v2 .cur .cb{border-left:2px solid var(--primary);padding-left:10px;margin-left:-2px}.tl.v2 .st .dot{position:relative;z-index:1}
+.appv.v2{background:var(--muted);border-radius:10px;padding:8px 10px}
+.crumb .bk{border-radius:999px}/* V3: underline tabs, document-first, inline current block, docked step footer */
+.tl.v3::before{content:"";position:absolute;left:4px;top:14px;bottom:14px;width:2px;background:var(--input)}.tl.v3 .st .dot{position:relative;z-index:1}
+.hd.v3 .tab{padding:12px 10px}.phone .hd.v3 .tab{display:flex;align-items:center;justify-content:center;gap:4px;min-width:44px;min-height:44px;padding:0 8px;font-size:12px}.phone .hd.v3 .tab i{font-style:normal;font-size:16px}.phone .hd.v3 .tab.on::after{left:6px;right:6px}.phone .hd.v3 .tabs{gap:0}
+.appv.v3{flex-direction:row;gap:16px;flex-wrap:wrap}
+.pathchip{background:var(--muted);border-radius:6px;padding:2px 8px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.card.side .two[style*="220px"] .st{font-size:13px}.card.side .tl.v3{font-size:13px}
+.dock{border-top:1px solid var(--border);background:var(--card);padding:8px 12px;font-size:13px;display:flex;gap:8px;align-items:center;flex:none;min-height:44px}
+body{padding:12px 16px 24px;background:var(--background)}body.dark{background:#000}
+.top{display:flex;flex-direction:column;gap:8px;margin-bottom:10px;padding-right:130px}
+.grp{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.lbl{font-size:12px;font-weight:600;color:var(--muted-foreground);width:56px}
+.sw2{border:1px solid var(--input);background:var(--card);color:var(--foreground);border-radius:999px;padding:5px 12px;font:500 13px 'Inter Variable',Inter,system-ui;cursor:pointer;min-height:32px}.sw2 i{font-style:normal;color:var(--muted-foreground);margin-right:6px;font-size:11px}
+.sw2.on{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}.sw2.on i{color:inherit;opacity:.8}
+#sum{font-size:14px;margin:0;color:var(--foreground)}
+details{font-size:13px;margin-top:2px;max-width:980px;color:var(--foreground)}summary{cursor:pointer;font-weight:600;min-height:28px}details p,details li{color:var(--muted-foreground);margin:4px 0}details h3{font-size:13px;margin:10px 0 2px}
+.chkb{font-size:12.5px;display:inline-flex;gap:6px;align-items:center;color:var(--muted-foreground);margin-left:12px}
+#box{margin:12px auto 0;position:relative}#stage{transform-origin:top left;position:absolute;left:0;top:0}
+.new{outline:none}body.hl .new{outline:2px dashed var(--primary);outline-offset:2px}
+.app{display:flex;width:1440px;height:900px;background:var(--background);border:1px solid var(--border);overflow:hidden;font-size:14px}
+.sb{width:256px;flex:none;background:var(--sidebar,#fbfaf7);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:8px;gap:2px}.dark .sb{background:#0a0a0a}.sbh{display:flex;gap:8px;align-items:center;padding:8px;font-size:15px}.logo{color:var(--primary)}
+.sbnew{justify-content:center;margin:4px 0 8px;height:36px}.sbn{display:flex;flex-direction:column;gap:2px}.sbi{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;font-size:13.5px}.sbi.on{background:var(--accent);color:var(--accent-foreground)}.sbc{margin-left:auto;background:var(--primary);color:var(--primary-foreground);border-radius:8px;font-size:10px;padding:0 6px;min-width:16px;text-align:center}.sbg{font-size:12px;color:var(--muted-foreground);padding:12px 8px 4px}
+.mainc{flex:1;min-width:0;display:flex;flex-direction:column}.tbar{height:48px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px;padding:0 12px;flex:none;background:var(--card)}.tbar h2{margin:0;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cchip{display:inline-flex;align-items:center;gap:4px;height:24px;border:1px solid var(--border);border-radius:6px;padding:0 8px;font-size:12px;background:var(--card);white-space:nowrap}
+.rowc{flex:1;display:flex;min-height:0;position:relative}.chatc{flex:1;min-width:0;display:flex;flex-direction:column;padding:0 16px 14px}.msgs{flex:1;max-width:760px;width:100%;margin:0 auto;padding-top:16px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.um{align-self:flex-end;max-width:85%;border:1px solid color-mix(in srgb,var(--primary) 25%,transparent);background:color-mix(in srgb,var(--primary) 10%,transparent);border-radius:16px 16px 4px 16px;padding:8px 14px}.am{max-width:85%}.tool{display:flex;gap:8px;border:1px solid var(--border);background:var(--card);border-radius:8px;padding:6px 10px;font-size:13px;font-family:ui-monospace,Menlo,monospace}
+.comp{max-width:760px;width:100%;margin:0 auto;display:flex;gap:8px;align-items:flex-end}.ta{flex:1;border:1px solid var(--input);background:var(--card);border-radius:10px;padding:10px 12px;min-height:56px;color:var(--muted-foreground)}
+.cdock{max-width:760px;width:100%;margin:0 auto 8px;border:1px solid var(--enf-warn);background:var(--card);border-radius:10px;padding:10px 12px}
+.sep{width:1px;background:var(--border);flex:none}.aside{flex:none;display:flex;min-height:0;box-shadow:-8px 0 24px rgba(0,0,0,.08)}.aside .card{width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
+.floatc{position:absolute;top:12px;right:12px;max-height:calc(100% - 24px);display:flex;z-index:5}.floatc .card.compact{height:auto;max-height:100%;min-height:360px}
+.phone-frame{width:390px;height:844px;border:8px solid #222;border-radius:44px;background:var(--background);position:relative;overflow:hidden;display:flex;flex-direction:column}.status{height:30px;display:flex;justify-content:space-between;padding:8px 24px 0;font-size:12px;font-weight:600;flex:none}.mtop{display:flex;align-items:center;border-bottom:1px solid var(--border);background:var(--card);flex:none;padding:0 4px}.mchat{flex:1;padding:0 12px;overflow:hidden;font-size:13px}.mchat .msgs{padding-top:12px}
+.sheetw{position:absolute;left:0;right:0;bottom:0;top:30px;background:#6b6b6b;padding-top:8px;border-radius:20px 20px 0 0;display:flex;flex-direction:column}.sheetw .grab{margin:0 auto 6px;background:#fff;opacity:.8;width:36px;height:4px;border-radius:2px}.sheetw .card.phone{flex:1;width:100%;height:auto;border-radius:16px 16px 0 0;border-width:1px 0 0}
+.docl{display:flex;gap:6px;color:var(--primary);padding:4px 0;font-size:12.5px}.docl .mono{text-decoration:underline}
+.bl .tl{margin:0}.btl{list-style:none;margin:0;padding:0}.btl li{position:relative;display:flex;gap:12px;padding:8px 0}.btl li:not(:last-child):not(.bcur)::before{content:"";position:absolute;top:24px;bottom:-8px;left:4.5px;width:1px;background:var(--border)}.btl li.bcur{margin:0 -4px;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.06)}.btl .dot{margin-top:6px}.trow{border:1px solid var(--border);border-radius:10px;background:var(--card)}
+.appv.v0{margin:0}
+.docl,.drow,[data-tab],[data-act]{cursor:pointer}
+</style></head><body>
+<div class="top">
+<div class="grp"><span class="lbl">Layout</span><span class="grp" id="lay"></span><label class="chkb"><input type="checkbox" id="hl"> Highlight new elements</label></div>
+<div class="grp"><span class="lbl">Scene</span><span class="grp" id="sc"></span></div>
+<p id="sum"></p>
+<details><summary>Details</summary>
+<h3>Variant 1: tabs-only header, rail timeline</h3><p>Smallest change from the code (Tabs, StepDot, ReviewViewer reused). Back row is a second band only with an open item. On phone the four tabs share the row (about 69px each at 320px), so "Documents" is tight.</p>
+<h3>Variant 2: segmented pill tabs, stepper strip</h3><p>Clearest progress at a glance. The step inspector goes beyond "current step only" (read-only; needs sign-off). Phone uses icon-over-label segments, 44px tall. The strip is decorative (aria-hidden) with a text line below.</p>
+<h3>Variant 3: underline tabs, document-first</h3><p>Best reading space. Phone tabs are icon-only when inactive (aria-labels), so they rely on icons. The docked step footer is a third persistent bar on phone (44px of height). Step names stay visible in the rail for touch and accessible names. The path chip shows the task folder under ~/.shipline/projects/&lt;key&gt;/tasks/&lt;task&gt;/.</p>
+<h3>WCAG 2.1 AA</h3><p>App tokens (4.5:1 text, 3:1 non-text, light and dark); visible 2px focus ring; 44px phone targets; reflow at 320px (the phone frame here is 390px); state is never colour only (dot shapes, "Needs you" text, check glyphs).</p>
+<h3>Motion (all off under prefers-reduced-motion)</h3><p>Step progress: dot fill, line growth, new current step eases in, 180ms. Tabs: underline or pill slides 160ms with a 120ms cross-fade. Open item slides in from the right 200ms; Back slides out 160ms. Current dot: primary heartbeat while working; amber pulse while Claude waits; still when idle. Click a tab or a document to try them. No bounce.</p>
+<h3>Paths</h3><p>Plan: docs/plans/&lt;task&gt;.md. Wireframes: docs/plans/&lt;task&gt;.wireframes.html. Other task files live under ~/.shipline/projects/&lt;key&gt;/tasks/&lt;task&gt;/.</p>
+</details></div>
+<div id="box"><div id="stage"></div></div>
+<script>const STEPS=[['Understand','d'],['Explore','s','Empty repo'],['Plan','d'],['Build','d'],['Test','d','No commands are configured'],['Verify','c'],['Self-review','p'],['Commit & PR','p'],['PR follow-up','p']];
+const ICON={task:'&#x2611;',changes:'&#xB1;',documents:'&#x25A4;',preview:'&#x25B6;'};
+const LAB={task:'Task',changes:'Changes',documents:'Documents',preview:'Preview'};
+const TABS=['task','changes','documents','preview'];
+const A=(t)=>`<div class="anno">${t}</div>`;
+const NEW='new';
+/* ---------- shared content ---------- */
+const approvals=(cls='')=>`<dl class="appv ${cls}"><div><dt>Plan approved by you</dt><dd class="yes">&#x2713; Yes</dd></div><div><dt>Commit approved</dt><dd class="mut">Not asked yet</dd></div></dl>`;
+const verifyDoc=`<div class="doc"><h1 style="font-size:20px;line-height:1.3;font-weight:600">Verification</h1>
+<h2 style="font-size:16px;font-weight:600">Checks run by Claude</h2>
+<ul class="chk"><li><span class="box y">&#x2713;</span><span>App builds and starts with <code class="ic">npm run dev</code></span></li><li><span class="box y">&#x2713;</span><span>Adding a todo shows it at the top of the list</span></li><li><span class="box y">&#x2713;</span><span>Completed todos are struck through</span></li></ul>
+<h2 style="font-size:16px;font-weight:600">Still to check</h2>
+<ul class="chk"><li><span class="box"></span><span>Todos persist after a reload</span></li><li><span class="box"></span><span>Layout holds at 320px width</span></li><li><span class="box"></span><span>Keyboard: Enter adds, Space toggles</span></li></ul></div>`;
+const stepDetail=(state)=>`<div class="det"><div class="docrow"><span aria-hidden>&#x25A4;</span><span class="mono">verification.md</span><span class="mut xs">written 2 min ago</span><span class="lnk">Open</span></div>
+${state==='waiting'?`<div class="needs"><span class="chip warn">Needs you</span><span class="xs">Claude asked how to run the app. Answer in the chat.</span></div>`:`<div class="xs mut">Claude is working: checking the todo list in the browser.</div>`}
+<div class="xs mut">Checks: none configured</div></div>`;
+function stepRows(state,{names=true}={}){return STEPS.map(([n,s,r])=>{
+ if(s==='c'){const k=state==='waiting'?'w':'c';return `<li class="st cur" aria-current="step"><span class="dot ${k} live ${NEW}" title="${state==='waiting'?'amber pulse':'heartbeat'}"></span><div class="cb"><b>${n}</b>${stepDetail(state)}</div></li>`}
+ const txt=s==='s'?`<span class="skip">${n}</span> <span class="xs mut">Empty repo</span>`:s==='p'?`<span class="mut">${n}</span>`:`<span>${n}</span>${r?` <span class="xs mut">${r}</span>`:''}`;
+ return `<li class="st"><span class="dot ${s}"></span><div class="cb one">${txt}</div></li>`}).join('')}
+const docRows=(v)=>[['brief.md','Understand','38 min ago',null],['plan.md','Plan','22 min ago','docs/plans/simple-todo-app.md'],['wireframes','Plan','22 min ago','docs/plans/simple-todo-app.wireframes.html'],['verification.md','Verify','2 min ago',null]]
+ .map(([n,s,u,p])=>`<li class="drow" data-doc="${n}" tabindex="0"><span class="di" aria-hidden>${n==='wireframes'?'&#x25A3;':'&#x25A4;'}</span><div class="dm"><div><b class="mono" style="font-weight:500">${n}</b> <span class="chip">${s}</span></div><div class="xs mut">updated ${u}</div>${p?`<div class="xs mono mut path">${p}</div>`:''}</div><span class="mut" aria-hidden>&#x203A;</span></li>`).join('');
+const docsGrouped=()=>[['Understand',[['brief.md','38 min ago',null]]],['Plan',[['plan.md','22 min ago','docs/plans/simple-todo-app.md'],['wireframes','22 min ago','docs/plans/simple-todo-app.wireframes.html']]],['Verify',[['verification.md','2 min ago',null]]]]
+ .map(([s,rs])=>`<div class="gh">${s}</div><ul class="dl">${rs.map(([n,u,p])=>`<li class="drow" data-doc="${n}" tabindex="0"><span class="di">${n==='wireframes'?'&#x25A3;':'&#x25A4;'}</span><div class="dm"><b class="mono" style="font-weight:500">${n}</b><div class="xs mut">updated ${u}${p?` &middot; <span class="mono path">${p}</span>`:''}</div></div><span class="mut">&#x203A;</span></li>`).join('')}</ul>`).join('');
+const apprBar=(v)=>`<div class="appr ${v==='2'?'float':''} ${v==='3'?'tint':''}" role="group" aria-label="Your approval"><p>Approve the commit?</p><span class="xs mut">4:52</span><button class="btn p">&#x2713; Yes, commit</button><button class="btn">Not yet</button></div>`;
+/* ---------- preview states ---------- */
+const LOG=`<span class="mut">&gt; todo-app@0.1.0 dev</span>\n<span class="mut">&gt; vite --port 5174</span>\n\n  VITE v6.0.3  ready in 412 ms\n  &#x279C;  Local:   http://localhost:5174/`;
+const CRASH=`<span class="mut">&gt; vite --port 5174</span>\nerror when starting dev server:\nError: Cannot find module 'vite'\n    at Module._resolveFilename (node:internal)\nnpm ERR! code ELIFECYCLE`;
+const logs=(t,open=true,tail)=>`<details class="logs" ${open?'open':''}><summary>Logs${tail?' (last 5 lines)':''}</summary><pre class="mono">${t}</pre></details>`;
+function pv(state,v,{phone=false}={}){
+ const cmd='<code class="ic">npm run dev</code>';
+ const box=(inner)=>`<div class="pv ${v==='2'?'pcard':''}">${inner}</div>`;
+ if(state==='nocmd')return box(`<div class="empty"><div class="eico" aria-hidden>&#x25B6;</div><b>No dev command set</b><p class="mut xs">Add a <code class="ic">commands.dev</code> command in Setup to run and preview the app from here.</p><button class="btn p ${NEW}">Open Setup</button></div>`);
+ if(state==='stopped')return box(`<div class="empty"><div class="eico" aria-hidden>&#x25A0;</div><b>Dev server stopped</b><p class="mut xs">Runs ${cmd} in this chat's checkout (feat/todo-app) on a free port.</p><button class="btn p ${NEW}">&#x25B6; Start</button></div>`);
+ if(state==='starting')return box(`<div class="stat"><span class="spin ${NEW}" role="img" aria-label="Starting"></span><b>Starting ${cmd}</b></div><p class="xs mut" style="margin:6px 0">Waiting for a localhost URL in the output.</p>${logs(`<span class="mut">&gt; vite --port 5174</span>\n  Pre-bundling dependencies...`,true,1)}`);
+ if(state==='crashed')return box(`<div class="stat"><span class="badge bad ${NEW}">Exited with code 1</span></div><p class="xs mut" style="margin:6px 0">The dev server stopped on its own.</p>${logs(CRASH,true,1)}<div style="margin-top:10px"><button class="btn p ${NEW}">&#x21BB; Restart</button></div>`);
+ // running
+ const url=`<div class="url"><span class="mono">http://localhost:5174</span></div>`;
+ const open=`<button class="btn p ${NEW}">Open &#x2197;</button>`;
+ const stop=`<button class="btn">Stop</button>`;
+ const tog=`<label class="tgl ${NEW}" data-act="embed"><span class="sw ${state==='embed'?'on':''}" role="switch" aria-checked="${state==='embed'}" tabindex="0"></span>Show preview</label>`;
+ const run=`<span class="dot d"></span><span class="xs b" style="color:var(--stage-done)">Running</span>`;
+ const embed=state==='embed'?`<div class="emb ${NEW}"><div class="ebar"><button class="ib" aria-label="Reload">&#x21BB;</button><span class="mono xs mut" style="flex:1">localhost:5174</span><span class="xs mut">live preview</span></div><div class="eapp"><div class="tdh">Todos</div><div class="tdi"><span class="tcb y">&#x2713;</span><s>Buy oat milk</s></div><div class="tdi"><span class="tcb"></span>Write the plan</div><div class="tdi"><span class="tcb"></span>Ship it</div></div></div>`:'';
+ if(v==='3')return box(`<div class="tb">${run}<span class="mono xs" style="flex:1;overflow:hidden;text-overflow:ellipsis">http://localhost:5174</span>${open}${stop}</div>${phone?'':`<div style="margin:8px 0">${tog}</div>`}${embed}${logs(LOG,state!=='embed')}`);
+ return box(`<div class="stat">${run}</div>${url}<div class="acts">${open}${stop}${phone?'':tog}</div>${embed}${logs(LOG,state!=='embed')}`);
+}
+/* ---------- headers ---------- */
+function header(v,active,{phone=false,item=null,wide=false}={}){
+ const exp=phone?'':`<button class="ib" data-act="expand" aria-label="Full width" title="Full width">&#x26F6;</button>`;
+ const close=`<button class="ib" aria-label="Close">&#x2715;</button>`;
+ let tabs;
+ if(v==='1')tabs=`<div class="tabs" role="tablist">${TABS.map(t=>`<span role="tab" tabindex="0" data-tab="${t}" class="tab ${t===active?'on':''}" aria-selected="${t===active}">${LAB[t]}${t==='preview'&&active!=='preview'?'':''}</span>`).join('')}<i class="ink"></i></div>`;
+ if(v==='2')tabs=`<div class="seg" role="tablist">${TABS.map(t=>`<span role="tab" tabindex="0" data-tab="${t}" class="sg ${t===active?'on':''}" aria-selected="${t===active}">${phone?`<i aria-hidden>${ICON[t]}</i>`:''}<span>${LAB[t]}</span></span>`).join('')}<i class="ink"></i></div>`;
+ if(v==='3')tabs=`<div class="tabs" role="tablist">${TABS.map(t=>`<span role="tab" tabindex="0" data-tab="${t}" aria-label="${LAB[t]}" class="tab ${t===active?'on':''}" aria-selected="${t===active}">${phone?`<i aria-hidden>${ICON[t]}</i>${t===active?`<span>${LAB[t]}</span>`:''}`:LAB[t]}</span>`).join('')}<i class="ink"></i></div>`;
+ const sub=item?(v==='2'?`<div class="sub crumb ${NEW}"><button class="btn bk" data-act="back">&larr; ${LAB[active]}</button><span class="mono xs b" style="flex:1;overflow:hidden;text-overflow:ellipsis">${item}</span><button class="btn bk">Quote</button></div>`
+  :v==='3'?`<div class="sub ${NEW}"><button class="ib" data-act="back" aria-label="Back">&larr;</button><span class="pathchip mono xs">~/.shipline/projects/SHP-42/tasks/simple-todo-app/${item}</span><span style="flex:1"></span><button class="btn bk">Copy path</button></div>`
+  :`<div class="sub ${NEW}"><button class="btn bk" data-act="back">&larr; Back</button><span class="mono xs b" style="flex:1;overflow:hidden;text-overflow:ellipsis">${item}</span><button class="btn bk">Quote</button></div>`):'';
+ return `<div class="hd v${v}">${tabs}${exp}${close}</div>${sub}`;
+}
+const wrap=(v,cls,hd,body,foot='')=>`<div class="card ${cls} pv${v}">${hd}<div class="body">${body}</div>${foot}</div>`;
+/* ---------- views ---------- */
+function compactTask(v,state){return wrap(v,'compact',header(v,'task'),
+ `${approvals('v'+v)}${v==='2'?strip():''}<ol class="tl v${v}">${stepRows(state)}</ol>`)}
+function strip(){return `<div class="strip ${NEW}" aria-hidden="true">${STEPS.map(([n,s])=>`<i class="sg-${s}"></i>`).join('')}</div><div class="xs mut" style="margin:4px 0 8px">Step 6 of 9: Verify</div>`}
+function wideTask(v){
+ const tl=`${approvals('v'+v)}${v==='2'?strip():''}<ol class="tl v${v}">${stepRows('waiting')}</ol>`;
+ const colw=v==='3'?'220px':'300px';
+ const right=v==='2'?`<div class="insp"><div class="xs mut" style="margin-bottom:6px">Step inspector: Verify (select a done step to preview its document)</div><span class="chip ${NEW}">Verify</span><span class="chip">Plan</span><span class="chip">Understand</span>${verifyDoc}</div>`:`<div class="insp"><div class="xs mut mono" style="margin-bottom:6px">verification.md</div>${verifyDoc}</div>`;
+ return wrap(v,'side',header(v,'task',{wide:true}),`<div class="two" style="grid-template-columns:${colw} 1fr"><div class="l">${tl}</div><div class="r">${right}</div></div>`)}
+function docsList(v){return wrap(v,'compact',header(v,'documents'),v==='2'?docsGrouped():`<ul class="dl">${docRows(v)}</ul>`)}
+function openDoc(v){return wrap(v,'side',header(v,'documents',{item:'verification.md'}),`<div style="max-width:640px;margin:0 auto;padding:4px 8px">${verifyDoc}</div>`,apprBar(v))}
+function phoneTask(v){return `<div class="psheet"><div class="grab"></div>${wrap(v,'phone',header(v,'task',{phone:true}),`${approvals('v'+v)}<ol class="tl v${v}">${stepRows('working')}</ol>`)}</div>`}
+function phonePrev(v){return `<div class="psheet"><div class="grab"></div>${wrap(v,'phone',header(v,'preview',{phone:true}),pv('running',v,{phone:true}))}</div>`}
+function previewCard(v,st){return wrap(v,'compact',header(v,'preview'),pv(st,v))}
+function previewWide(v){return wrap(v,'side',header(v,'preview'),pv('embed',v))}
+const fig=(cap,html,note)=>`<div><div class="cap">${cap}</div>${html}${note?A(note):''}</div>`;
+
+/* ===== compare app ===== */
+const LAYOUTS=[['cur','Current'],['1','Variant 1'],['2','Variant 2'],['3','Variant 3']];
+const SCENES=[['1','Compact, Task'],['2','Expanded, Needs you'],['3','Documents'],['4','Open verification.md'],['5','Preview: link'],['6','Preview: embedded'],['7','Preview: crashed'],['8','Phone']];
+const SUM={cur:"Today: title, ticket and branch repeat in the panel, a collapsible task row, and the boxed current step breaks the line.",
+'1':"Tabs-only header with sliding underline; continuous rail with a borderless current step; wide mode splits timeline and document.",
+'2':"Pill tabs, a 9-segment progress strip, a read-only step inspector when wide, grouped documents, floating approval bar.",
+'3':"Underline tabs; a narrow 220px timeline gives the document the width; merged Back row and a docked step footer."};
+const SCENE_P={
+ '1':{size:'compact',tab:'task',wait:'working'},
+ '2':{size:'wide',tab:'task',wait:'waiting'},
+ '3':{size:'compact',tab:'documents'},
+ '4':{size:'wide',tab:'documents',item:'verification.md'},
+ '5':{size:'compact',tab:'preview',pstate:'running'},
+ '6':{size:'wide',tab:'preview',pstate:'embed'},
+ '7':{size:'compact',tab:'preview',pstate:'crashed'},
+ '8':{size:'phone',tab:'task',wait:'working'}};
+let S={layout:'1',scene:'1'},P={};
+try{const m=(location.hash||localStorage.getItem('tp-compare')||'').replace('#','').match(/^(cur|1|2|3)-([1-8])$/);if(m)S={layout:m[1],scene:m[2]}}catch(e){}
+const reduce=()=>matchMedia('(prefers-reduced-motion:reduce)').matches;
+/* ---- Current (baseline) panel builders ---- */
+function curSteps(wait){return STEPS.map(([n,s,r])=>{
+ if(s==='c')return `<li class="bcur"><span class="dot c"></span><div><b>${n}</b>${wait==='waiting'?' <span class="xs b" style="color:var(--enf-warn);margin-left:6px">Needs you</span>':''}<p class="xs mut" style="margin:8px 0 0">Document: <span class="mono" style="color:var(--foreground)">verification.md</span> (written)</p></div></li>`;
+ const txt=s==='s'?`<span class="skip">${n}</span> <span class="xs mut">Skipped: ${r}</span>`:s==='p'?`<span class="mut">${n} <span class="xs">Pending</span></span>`:`<span>${n} <span class="xs mut">Done</span></span>${r?`<div class="xs mut" style="margin-top:8px">${r}.</div>`:''}`;
+ return `<li><span class="dot ${s}"></span><div>${txt}</div></li>`}).join('')}
+const curTaskBody=(wait)=>`<div class="trow"><div style="display:flex;gap:8px;padding:8px 12px;align-items:center"><span class="mut">&#x25BE;</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>Simple, visually polished todo app</b><span class="mut"> &middot; feat &middot; 5/9 steps</span></span></div><div style="border-top:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:12px"><div><b>Simple, visually polished todo app</b> <span class="badge">feat</span><div class="mono xs mut">feat/todo-app</div></div><dl class="appv v0"><div><dt>Plan approved by you</dt><dd class="yes">Yes</dd></div><div><dt>Commit approved</dt><dd>Not asked yet</dd></div></dl><ol class="btl">${curSteps(wait)}</ol></div></div>`;
+const curDocs=`<ul style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px">${['brief.md','plan.md','wireframes','verification.md'].map(n=>`<li class="docl" data-doc="${n}" tabindex="0"><span aria-hidden>&#x25A4;</span> <span class="mono">${n==='wireframes'?'simple-todo-app.wireframes.html':n}</span></li>`).join('')}</ul>`;
+const curDocBody=`<div class="doc" style="padding:8px 4px"><h1 style="font-size:30px;line-height:1.2">Verification</h1><h2 style="font-size:22px">Checks</h2><ul style="padding-left:20px;margin:0"><li><span style="opacity:.45">&#x2610;</span> App builds and starts</li><li><span style="opacity:.45">&#x2610;</span> Adding a todo shows it in the list</li><li><span style="opacity:.45">&#x2610;</span> Todos persist after reload</li></ul></div>`;
+function curTabs(active,three=true){return `<div class="tabs" role="tablist">${['task','changes','documents'].map(t=>`<span role="tab" data-tab="${t}" class="tab ${t===active?'on':''}" aria-selected="${t===active}">${LAB[t]}</span>`).join('')}<i class="ink"></i></div>`}
+function curPanel(P){
+ const wide=P.size==='wide'||P.item,phone=P.size==='phone';
+ const tab=P.tab==='preview'?'task':P.tab;
+ const body=tab==='task'?curTaskBody(P.wait||'working'):tab==='documents'?(P.item?curDocBody:curDocs):`<div class="mut xs" style="padding:8px">Changes tab.</div>`;
+ const apprb=P.item?`<div class="appr"><p>Do you approve the commit?</p><span class="xs mut">4:52</span><button class="btn p">&#x2713; Yes, commit</button><button class="btn">Not yet</button></div>`:'';
+ if(wide){return `<div class="card side bl"><div class="hd" style="padding:6px 8px;gap:8px;flex-wrap:nowrap"><button class="btn" style="height:28px;border:0" data-act="back">&larr; Back</button><span class="mono xs b" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${P.item||'SHP-42'}</span>${curTabs(tab)}<button class="ib" data-act="expand" aria-label="Full width">&#x26F6;</button><button class="ib" aria-label="Close">&#x2715;</button></div><div class="body ${P.fade?'fadein':''}" style="max-width:none"><div class="${P.slide?'slidein':''}">${body}</div></div>${apprb}</div>`}
+ return `<div class="card ${phone?'phone':'compact'} bl"><div class="hd" style="padding:10px 12px;gap:8px"><span class="b" style="flex:1">SHP-42</span><span class="pill" style="max-width:62%"><span aria-hidden>&#x2387;</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">feat/todo-app</span><span class="mut">&middot;</span><span class="add">+312</span><span class="del">&minus;4</span></span>${phone?'':'<button class="ib" data-act="expand" aria-label="Expand">&#x26F6;</button>'}<button class="ib" aria-label="Close">&#x2715;</button></div><div class="hd" style="padding:6px 8px 0">${curTabs(tab)}</div><div class="body ${P.fade?'fadein':''}" style="overflow:auto">${body}</div></div>`}
+/* ---- Variant panel ---- */
+const dock3=(w)=>`<div class="dock"><span class="dot ${w==='waiting'?'w':'c'} live"></span><b>Verify</b>${w==='waiting'?'<span class="chip warn">Needs you</span>':'<span class="xs mut">Claude is working</span>'}<span class="lnk">Jump to step</span></div>`;
+function otherDoc(n){const t=n==='brief.md'?'Brief':n==='plan.md'?'Plan':'Wireframes';return `<div class="doc"><h1 style="font-size:20px;font-weight:600;line-height:1.3">${t}: Simple, visually polished todo app</h1><h2 style="font-size:16px;font-weight:600">Scope</h2><p>A single-page todo app: add, complete and delete todos, saved in local storage.</p><h2 style="font-size:16px;font-weight:600">Done when</h2><ul class="chk"><li><span class="box y">&#x2713;</span><span>Todos can be added and completed</span></li><li><span class="box"></span><span>Layout holds on phones</span></li></ul></div>`}
+function vPanel(v,P){
+ const phone=P.size==='phone',wide=P.size==='wide';
+ const inItem=P.tab==='documents'&&P.item;
+ const hd=header(v,P.tab,{phone,item:inItem?P.item:null});
+ let body='',foot='';
+ const w=P.wait||'working';
+ if(P.tab==='task'){
+  const tl=`${approvals('v'+v)}${v==='2'?strip():''}<ol class="tl v${v}">${stepRows(w)}</ol>`;
+  if(wide){const right=v==='2'?`<div class="insp"><div class="xs mut" style="margin-bottom:6px">Step inspector</div><span class="chip">Understand</span><span class="chip">Plan</span><span class="chip" style="background:var(--accent);color:var(--accent-foreground)">Verify</span>${verifyDoc}</div>`:`<div class="insp"><div class="xs mut mono" style="margin-bottom:6px">verification.md</div>${verifyDoc}</div>`;
+   body=`<div class="two" style="grid-template-columns:${v==='3'?'240px':'320px'} 1fr"><div class="l">${tl}</div><div class="r">${right}</div></div>`}
+  else{body=tl;if(v==='3')foot=dock3(w)}
+ }else if(P.tab==='changes')body=`<div class="mut xs" style="padding:8px">Changes tab.</div>`;
+ else if(P.tab==='documents'){
+  if(inItem){const doc=P.item==='verification.md'?verifyDoc:otherDoc(P.item);body=`<div class="${P.slide?'slidein':''}" style="max-width:640px;margin:0 auto;padding:4px 8px">${doc}</div>`;foot=(v==='3'?'':'')+apprBar(v)}
+  else body=v==='2'?docsGrouped():`<ul class="dl">${docRows(v)}</ul>`;
+ }else body=pv(P.pstate==='embed'&&!wide?'running':P.pstate,v,{phone});
+ return `<div class="card ${phone?'phone':wide?'side':'compact'} pv${v}">${hd}<div class="body ${P.fade?'fadein':''}">${body}</div>${foot}</div>`}
+/* ---- App screen ---- */
+const SIDEBAR=`<aside class="sb"><div class="sbh"><span class="logo">&#x25C6;</span><b>Shipline</b></div><button class="btn p sbnew">+ New chat</button><nav class="sbn"><div class="sbi">&#x25A6; All projects <span class="sbc">1</span></div><div class="sbi">&#x2699; Setup</div><div class="sbi">&#x2665; Health</div></nav><div class="sbg">Chats</div><div class="sbi on"><div><div class="b" style="font-size:13px">Simple, visually polished todo app</div><div class="xs mut">todo-app &middot; feat/todo-app</div></div></div><div class="sbi"><div><div style="font-size:13px">Fix flaky date parsing</div><div class="xs mut">api-server &middot; main</div></div></div><div class="sbi"><div><div style="font-size:13px">Dark mode for settings</div><div class="xs mut">todo-app &middot; Ended</div></div></div></aside>`;
+const topbar=`<header class="tbar"><h2>Simple, visually polished todo app</h2><span class="cchip mono">&#x2756; SHP-42</span><span style="flex:1"></span><span class="cchip">&#x2387; feat/todo-app</span><button class="ib" aria-label="Task panel" style="width:32px;height:32px">&#x25E7;</button></header>`;
+const chatMsgs=(waiting)=>`<div class="msgs"><div class="um">Build a simple, visually polished todo app. Plain React, saved in local storage.</div><div class="am">I have the plan approved and the build is done. The test step has no commands configured, so I am moving on to <b>Verify</b>.</div><div class="tool"><b>Bash</b><span class="mut">npm run dev</span></div><div class="tool"><b>Write</b><span class="mut">verification.md</span></div><div class="am">The dev server is up. ${waiting?'I need to know how you would like me to check the layout.':'I am checking the todo list in the browser now.'}</div></div>`;
+const composer=(waiting)=>`${waiting?`<div class="cdock"><b>Claude is asking</b><div class="xs" style="margin:2px 0 8px">How should I check the layout?</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn p">Resize the browser</button><button class="btn">Skip it</button></div></div>`:''}<div class="comp"><div class="ta">${waiting?'Or type an answer...':'Message Claude...'}</div>${waiting?'':'<button class="btn">Stop</button>'}</div>`;
+function panelHtml(P){return S.layout==='cur'?curPanel(P):vPanel(S.layout,P)}
+function desktop(){
+ const wait=P.wait==='waiting';
+ let side='',card='';
+ const ph=panelHtml(P);
+ if(P.size==='wide'||(S.layout==='cur'&&P.item))side=`<div class="sep"></div><aside class="aside" style="width:734px">${ph}</aside>`;
+ else card=`<div class="floatc">${ph}</div>`;
+ return `<div class="app">${SIDEBAR}<div class="mainc">${topbar}<div class="rowc"><div class="chatc">${chatMsgs(wait)}${composer(wait)}</div>${side}${card}</div></div></div>`}
+function phone(){const wait=P.wait==='waiting';
+ return `<div class="phone-frame"><div class="status"><span>9:41</span><span>&#x25CF;&#x25CF;&#x25CF;</span></div><div class="mtop"><span class="ib" style="width:44px;height:44px">&#x2630;</span><b style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px">Simple, visually polished todo app</b></div><div class="mchat">${chatMsgs(wait)}</div><div class="sheetw"><div class="grab"></div>${panelHtml({...P,size:'phone'})}</div></div>`}
+/* ---- render ---- */
+function snapInk(){const i=document.querySelector('#stage .ink');return i?{l:i.style.left,w:i.style.width}:null}
+function placeInk(prev){document.querySelectorAll('#stage .tabs,#stage .seg').forEach(c=>{const ink=c.querySelector('.ink'),on=c.querySelector('.on');if(!ink||!on)return;const pill=c.classList.contains('seg');const L=on.offsetLeft+(pill?0:8)+'px',W=on.offsetWidth-(pill?0:16)+'px';
+ if(prev&&!reduce()){ink.style.transition='none';ink.style.left=prev.l;ink.style.width=prev.w;ink.offsetWidth;ink.style.transition='';}
+ ink.style.left=L;ink.style.width=W})}
+function fit(){const st=document.getElementById('stage'),box=document.getElementById('box');const isP=S.scene==='8';const w=isP?390:1440,h=isP?844:900;
+ const s=Math.min(1,(innerWidth-32)/w,isP?Math.max(.55,(innerHeight-250)/h):9);st.style.transform=`scale(${s})`;st.style.width=w+'px';st.style.height=h+'px';box.style.width=w*s+'px';box.style.height=h*s+'px'}
+function render(prev){document.getElementById('stage').innerHTML=S.scene==='8'?phone():desktop();P.fade=P.slide=false;fit();placeInk(prev)}
+function reset(){P={...SCENE_P[S.scene]}}
+function ui(){document.getElementById('lay').innerHTML=LAYOUTS.map(([k,l])=>`<button class="sw2 ${S.layout===k?'on':''}" data-lay="${k}" aria-pressed="${S.layout===k}">${l}</button>`).join('');
+ document.getElementById('sc').innerHTML=SCENES.map(([k,l])=>`<button class="sw2 ${S.scene===k?'on':''}" data-sc="${k}" aria-pressed="${S.scene===k}"><i>${k}</i>${l}</button>`).join('');
+ const noPrev=S.layout==='cur'&&['5','6','7'].includes(S.scene);
+ document.getElementById('sum').textContent=noPrev?"Today there is no Preview tab; the dev server is not shown in the panel.":SUM[S.layout];
+ document.querySelectorAll('.dt').forEach(d=>d.hidden=d.dataset.l!==S.layout&&d.dataset.l!=='all')}
+function save(){const k=S.layout+'-'+S.scene;try{history.replaceState(null,'','#'+k)}catch(e){}try{localStorage.setItem('tp-compare',k)}catch(e){}}
+document.addEventListener('click',e=>{
+ const L=e.target.closest('[data-lay]'),Sc=e.target.closest('[data-sc]');
+ if(L){S.layout=L.dataset.lay;reset();ui();save();render();return}
+ if(Sc){S.scene=Sc.dataset.sc;reset();ui();save();render();return}
+ const st=document.getElementById('stage');if(!st.contains(e.target))return;
+ const prev=snapInk();
+ const t=e.target.closest('[data-tab]');
+ if(t){const nt=t.dataset.tab;if(nt!==P.tab){P.tab=nt;P.item=null;P.fade=true;if(nt==='preview'&&!P.pstate)P.pstate='running';render(prev)}return}
+ const d=e.target.closest('[data-doc]');
+ if(d){P.item=d.dataset.doc;P.tab='documents';P.slide=true;if(S.layout==='cur')P.size='wide';render(prev);return}
+ const a=e.target.closest('[data-act]');
+ if(a){const act=a.dataset.act;
+  if(act==='back'){const pane=st.querySelector('.slidein,.item,.body > div');const go=()=>{P.item=null;if(S.layout==='cur'&&S.scene!=='4'&&P.size==='wide'&&SCENE_P[S.scene].size==='compact')P.size='compact';P.fade=true;render(prev)};
+   if(P.item&&!reduce()){const el=st.querySelector('.card .body > div');if(el)el.classList.add('slideout');setTimeout(go,160)}else go()}
+  else if(act==='expand'){P.size=P.size==='compact'?'wide':'compact';render(prev)}
+  else if(act==='embed'){if(P.size==='phone')return;if(P.pstate==='embed'){P.pstate='running'}else{P.pstate='embed';P.size='wide'}render(prev)}
+ }});
+document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('[data-doc],[role=tab],[data-act=embed] .sw')){e.preventDefault();e.target.click()}});
+addEventListener('resize',fit);
+document.getElementById('hl').addEventListener('change',e=>document.body.classList.toggle('hl',e.target.checked));
+reset();ui();render();
+</script></body></html>

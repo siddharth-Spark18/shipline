@@ -461,28 +461,145 @@
   }
 }
 
-/*
- * Chat split. The task panel slides in by animating the flex-grow of the two resizable panels:
- * closed forces 100 / 0 (the library's percentages sum to 100, so the motion is linear), open
- * hands control back to the library, so the panel stays resizable. No transition while dragging.
- */
-.chat-split > [data-panel] {
-  transition: flex-grow 250ms ease-out;
+/* The working line: the text carries a soft highlight that moves across it. */
+.shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--muted-foreground) 30%,
+    var(--foreground) 50%,
+    var(--muted-foreground) 70%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer 2s linear infinite;
 }
-.chat-split:has([data-separator='active']) > [data-panel] {
-  transition: none;
-}
-.chat-split[data-closed='true'] > [data-panel]:first-child {
-  flex-grow: 100 !important;
-}
-.chat-split[data-closed='true'] > [data-panel]:last-child {
-  flex-grow: 0 !important;
-}
-.chat-split[data-closed='true'] > [data-separator] {
-  display: none;
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .chat-split > [data-panel] {
+  .shimmer {
+    animation: none;
+    background: none;
+    color: var(--muted-foreground);
+  }
+}
+
+/* The minimap rail and the ticket tiles' skeleton share this soft pulse. */
+.minimap-tick {
+  transition: width 120ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .minimap-tick {
     transition: none;
+  }
+}
+
+/*
+ * The task panel's motion (3.0.0): 120 to 200 ms, ease-out, no bounce. The current step's dot beats while Claude works
+ * (primary colour) and pulses in amber while Claude waits for an answer; both are off under reduced motion, where the dot
+ * keeps its static colour and shape.
+ */
+@keyframes dot-heartbeat {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--stage-progress) 55%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--stage-progress) 0%, transparent);
+  }
+}
+@keyframes dot-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--enf-warn) 60%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--enf-warn) 0%, transparent);
+  }
+}
+.step-dot-working {
+  animation: dot-heartbeat 1.6s ease-out infinite;
+}
+.step-dot-waiting {
+  animation: dot-pulse 1.4s ease-out infinite;
+}
+/* The new current step's block eases in; a document or the approval bar slides or eases in; tab content cross-fades. */
+@keyframes panel-ease-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes panel-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes panel-slide-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+}
+@keyframes panel-slide-out {
+  to {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+}
+.panel-ease-in {
+  animation: panel-ease-in 180ms ease-out;
+}
+.panel-fade-in {
+  animation: panel-fade-in 120ms ease-out;
+}
+.panel-slide-in {
+  animation: panel-slide-in 200ms ease-out;
+}
+.panel-slide-out {
+  animation: panel-slide-out 160ms ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-dot-working,
+  .step-dot-waiting,
+  .panel-ease-in,
+  .panel-fade-in,
+  .panel-slide-in,
+  .panel-slide-out {
+    animation: none;
+  }
+}
+
+/*
+ * Accessibility (WCAG 2.1 AA).
+ * Focus: every keyboard focus gets a 2px ring in --ring, which is at least 3:1 against the surfaces in all five palettes,
+ * light and dark. It is unlayered on purpose: it wins over component classes such as outline-none and the half-opacity
+ * ring-ring/50, which are not enough on their own.
+ */
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* A control on a filled surface keeps the ring visible against it. */
+:is(.bg-primary, .bg-sidebar-primary, .bg-destructive):focus-visible {
+  outline-color: var(--ring);
+  outline-offset: 2px;
+}
+/* Reduced motion: no shimmer, no panel or sheet animation, no smooth scrolling, no transitions. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

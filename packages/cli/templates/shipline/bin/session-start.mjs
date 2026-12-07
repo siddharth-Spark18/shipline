@@ -1,28 +1,12 @@
 // SessionStart hook: injects a resume summary of unfinished tasks and exposes the session id to
 // Bash (so stage.mjs knows which session it belongs to). A session with no task that starts on the branch of exactly one
-// open task is bound to it (so /clear, a new session or a second terminal keep enforcement). Tasks idle longer than
+// open task is bound to it (so /clear, a new session or a second terminal keep the progress). Tasks idle longer than
 // stale_task_days are listed as a count. Fails open with a visible warning.
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+import { appendFileSync } from 'node:fs';
 import {
-  findRoot, loadConfig, listOpenTasks, currentBranch, readSession, readStdinJson, safeId, stateDir, out, failOpen,
-  loadWorkflow, bindSession, activeOtherOwner, ownerWarning, writeOwner,
+  findRoot, loadConfig, listOpenTasks, currentBranch, readSession, readStdinJson, safeId, out, failOpen,
+  bindSession, activeOtherOwner, ownerWarning, writeOwner,
 } from './lib.mjs';
-
-// Until /shipline-setup has written `setup: done`, tell each developer once (a marker in the store) that the
-// default rules are in use. Any error here means no message.
-function setupNudge(root, cfg) {
-  try {
-    if (cfg.setup === 'done') return null;
-    const marker = path.join(stateDir(root), 'setup-nudged');
-    if (existsSync(marker)) return null;
-    mkdirSync(path.dirname(marker), { recursive: true });
-    writeFileSync(marker, new Date().toISOString() + '\n');
-    return 'Shipline is using its default rules here. Run /shipline-setup to tailor them to this repo.';
-  } catch {
-    return null;
-  }
-}
 
 try {
   const input = await readStdinJson();
@@ -46,23 +30,25 @@ try {
   lines.push(`Shipline is installed. Session id: ${safeId(sid)} (stage commands read $SHIPLINE_SESSION, or pass --session ${safeId(sid)}).`);
   const active = readSession(root, sid);
   if (active && active.task_dir) {
-    lines.push(`This session is already working on task ${active.task_dir} (${active.workflow} workflow). Run: node .shipline/bin/stage.mjs status`);
+    lines.push(`This session is already working on task ${active.task_dir}. Run: node .shipline/bin/stage.mjs status`);
   } else {
     // Detached HEAD (mid-rebase, a checked-out tag) or no git: no auto-bind. Tasks without a branch never match.
+    // A chat started in the Shipline UI (SHIPLINE_UI_CHAT) isn't bound either: it may be about another ticket, and the
+    // UI shows a chat's task as its own. It gets one when it runs `stage.mjs start` or `resume`.
     const onBranch = open.filter((t) => t.onBranch && branch !== 'HEAD');
+    const uiChat = process.env.SHIPLINE_UI_CHAT === '1';
     let bound = null;
-    if (sid && onBranch.length === 1) {
+    if (sid && !uiChat && onBranch.length === 1) {
       const t = onBranch[0];
       try {
-        const wf = loadWorkflow(root, t.workflow);
         const other = activeOtherOwner(t.dir, sid);
-        bindSession(root, sid, t.dir, wf.id);
+        bindSession(root, sid, t.dir);
         writeOwner(t.dir, sid);
         bound = t;
-        lines.push(`Shipline: continuing task ${t.slug} (${wf.id} workflow), current stage "${t.next}". Run: node .shipline/bin/stage.mjs status`);
+        lines.push(`Shipline: continuing task ${t.slug} (${t.type || 'task'}), current step "${t.next}". Run: node .shipline/bin/stage.mjs status`);
         if (other) lines.push(ownerWarning(other));
       } catch {
-        // The task can't be bound (broken workflow, unwritable store): it is listed below instead.
+        // The task can't be bound (unwritable store): it is listed below instead.
       }
     }
     if (!bound && open.length) {
@@ -75,7 +61,7 @@ try {
         for (const t of shown) {
           const a = age(t);
           lines.push(
-            `- ${t.slug} [${t.workflow}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, next: ${t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
+            `- ${t.slug} [${t.type || 'task'}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, current step: ${t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
           );
         }
         lines.push('To resume: node .shipline/bin/stage.mjs resume <task folder>');
@@ -83,10 +69,7 @@ try {
       if (hidden) lines.push(`+${hidden} older tasks (idle over ${days} days): node .shipline/bin/stage.mjs status --all`);
     }
   }
-  const result = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } };
-  const nudge = setupNudge(root, cfg);
-  if (nudge) result.systemMessage = nudge;
-  out(result);
+  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lines.join('\n') } });
   process.exit(0);
 } catch (e) {
   failOpen(e);

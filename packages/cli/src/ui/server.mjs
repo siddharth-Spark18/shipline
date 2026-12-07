@@ -16,9 +16,11 @@ import { createRemote } from './remote.mjs';
 import { routes as remoteRoutes } from './remote-routes.mjs';
 import { resolveRepo } from './repo.mjs';
 import { removeServerRecord, serverFile, writeServerRecord } from './server-record.mjs';
+import { stopEverything as stopAllDevServers } from './dev-server.mjs';
 import { stopEverything as stopAllShells } from './shell.mjs';
 import { createHub } from './sse.mjs';
 import { storeDir } from '../store.mjs';
+import { routes as worktreeRoutes } from './worktrees.mjs';
 
 const UI_DIST = fileURLToPath(new URL('../../ui-dist/', import.meta.url));
 const UI_VERSION = JSON.parse(
@@ -263,7 +265,7 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
         throw new HttpError(404, 'not-found', 'Not found');
       }
       const body =
-        req.method === 'POST' || req.method === 'PUT'
+        req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE'
           ? parseJsonBody(await readBody(req, { max: route.maxBody }))
           : undefined;
       const result = await withLogger(logger, () =>
@@ -296,6 +298,7 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   app.projects = createProjects(app);
   app.table = [
     ...app.projects.routes(),
+    ...worktreeRoutes(app),
     ...remoteRoutes(app),
     {
       method: 'GET',
@@ -349,6 +352,7 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   // After http, so shutdown stops every claude process group and releases the locks before the server closes.
   closers.push({ name: 'chats', close: () => app.projects.closeChats() });
   closers.push({ name: 'shell', close: () => stopAllShells() });
+  closers.push({ name: 'dev-servers', close: () => stopAllDevServers() });
   // Last pushed, first closed: take the phone mapping down before anything else stops.
   closers.push({ name: 'remote', close: () => app.remote.stop() });
 

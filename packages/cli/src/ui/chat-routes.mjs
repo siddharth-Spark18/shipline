@@ -5,13 +5,14 @@
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { listCommands } from './commands.mjs';
 import { readDefaults, validateControls } from './controls.mjs';
+import * as devServer from './dev-server.mjs';
 import { HttpError, MAX_IMAGE_BODY } from './http.mjs';
 import { getChat, listChats, liveLock } from './sessions.mjs';
 import { startShell, stopRun } from './shell.mjs';
-import { sameStage } from '../../templates/shipline/bin/lib.mjs';
 import { chatTasks } from './tasks.mjs';
-import { ticketStatus } from './tracker.mjs';
 import { trustRepo } from './trust.mjs';
+import { hasUncommitted } from './worktrees.mjs';
+import { findProject } from '../registry.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTranscriptImage } from './transcript.mjs';
 
@@ -95,10 +96,37 @@ async function requireClaude() {
   return h;
 }
 
+// The note put in front of a worktree chat's first message (`--append-system-prompt` is never passed to UI chats).
+export function worktreeNote({ root, branch, copied = [], headFallback = false }) {
+  const parts = [
+    `Shipline: this chat runs in a fresh git worktree at ${root} on branch ${branch}`,
+    `you're on ${branch}, so create the task branch from it as usual`,
+    headFallback
+      ? "it started from the main checkout's HEAD because the default branch could not be found"
+      : 'it uses the committed Shipline rules',
+  ];
+  if (copied.length) parts.push(`copied from the main checkout: ${copied.join(', ')}`);
+  parts.push('install dependencies before running commands');
+  return `(${parts.join('; ')}.)`;
+}
+
 export function routes(app) {
   const root = app.repo.root;
-  const ghCache = {}; // the 60 s `gh auth status` result, per server
-
+  // `commands.dev` of this checkout's config.yml, read now ('' when unset or unreadable).
+  const devCommand = () => {
+    try {
+      const c = app.repo.lib.loadConfig(root).commands;
+      return c && typeof c.dev === 'string' ? c.dev.trim() : '';
+    } catch {
+      return '';
+    }
+  };
+  // The Preview tab's view of a chat's dev server: 'none' when nothing runs and no command is configured.
+  const devView = (chatId) => {
+    const command = devCommand();
+    const st = devServer.status(chatId);
+    return { command, ...st, state: st.state === 'stopped' && !command ? 'none' : st.state };
+  };
   const preflight = async () => {
     app.repo.requireWritable();
     const activeId = app.chats.activeId();
@@ -109,12 +137,34 @@ export function routes(app) {
     return requireClaude();
   };
 
+  // A chat is already running in this checkout: the new one gets a worktree of its own (projects.mjs), unless that
+  // isn't possible, which is today's 409 chat-active.
+  async function startInWorktree(body, images) {
+    const chatId = app.chats.activeId();
+    try {
+      return await app.startWorktreeChat({ message: body.message, images });
+    } catch (e) {
+      if (e instanceof HttpError && e.code === 'worktree-unavailable')
+        throw new HttpError(409, 'chat-active', 'A chat is already active here.', { chatId });
+      if (e instanceof HttpError && e.code === 'worktree-no-shipline')
+        throw new HttpError(409, e.code, e.message, { chatId });
+      throw e;
+    }
+  }
+
   return [
     {
       method: 'GET',
       path: '/api/chats',
       handler: () => ({
+        // The session index is shared by a repo's worktrees: a worktree lists its own chats, and the checkout the rest
+        // (the chats of a worktree that is gone included).
         chats: listChats(root)
+          .filter((c) =>
+            app.worktreeOf
+              ? c.worktree_id === app.id
+              : !c.worktree_id || c.worktree_id === app.id || !findProject(c.worktree_id),
+          )
           .map((c) => withStatus(app, c))
           .sort((a, b) => String(b.last_active).localeCompare(String(a.last_active))),
       }),
@@ -129,14 +179,43 @@ export function routes(app) {
         const images = parseImages(body.images);
         if (!body.message.trim() && images.length === 0)
           throw new HttpError(400, 'bad-request', 'message is required');
-        const health = await preflight();
-        const id = await app.chats.start({
-          message: body.message,
-          images,
-          claudeVersion: health.version,
-        });
-        return { id };
+        app.repo.requireWritable();
+        const health = await requireClaude();
+        if (app.chats.activeId()) return startInWorktree(body, images);
+        // The checkout holds another task's uncommitted work: the new chat gets a worktree so the two don't mix.
+        // `inCheckout` (Resume on an unfinished task) means the chat is meant to continue that work right here. When a
+        // worktree can't be made, the chat starts in the checkout as before.
+        if (body.inCheckout !== true && (await hasUncommitted(root))) {
+          try {
+            return await app.startWorktreeChat({ message: body.message, images });
+          } catch (e) {
+            if (
+              !(e instanceof HttpError) ||
+              (e.code !== 'worktree-unavailable' && e.code !== 'worktree-no-shipline')
+            )
+              throw e;
+          }
+        }
+        try {
+          const id = await app.chats.start({
+            message: body.message,
+            images,
+            claudeVersion: health.version,
+          });
+          return { id, repoId: app.id };
+        } catch (e) {
+          // Another request got in first: this one is "a chat started while another is active".
+          if (e instanceof HttpError && e.code === 'chat-active' && app.chats.activeId())
+            return startInWorktree(body, images);
+          throw e;
+        }
       },
+    },
+    {
+      // What the New chat screen shows: how many chats run in this project and whether the next one gets a worktree.
+      method: 'GET',
+      path: '/api/chats/new-info',
+      handler: () => app.worktreeInfo(),
     },
     {
       method: 'GET',
@@ -148,16 +227,7 @@ export function routes(app) {
         const { log, unavailable } = app.chats.log(chat.id);
         const entries = log.slice(undefined, limit);
         const first = entries.length ? entries[0].pos : log.lastPos + 1;
-        const init = app.chats.initInfo(chat.id);
         const tasks = chatTasks(app, chat.task_dirs);
-        const { cfg } = app.repo.getConfig();
-        const current = tasks.find((t) => t.dir === chat.task_dir);
-        const stage =
-          current && current.stages.find((s) => s.status !== 'done' && s.status !== 'skipped');
-        const ticket = await ticketStatus((cfg && cfg.tracker) || 'none', init, {
-          atTicketStage: Boolean(stage && sameStage(stage.id, 'ticket')),
-          ghCache,
-        });
         return {
           chat,
           epoch: log.epoch,
@@ -167,7 +237,6 @@ export function routes(app) {
           has_earlier: first > 1,
           queue: app.chats.queue(chat.id),
           ...(unavailable ? { unavailable: true } : {}),
-          ticket,
           tasks,
         };
       },
@@ -287,6 +356,54 @@ export function routes(app) {
     },
     {
       method: 'GET',
+      path: '/api/chats/:id/dev',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        return devView(params.id);
+      },
+    },
+    {
+      // Runs `commands.dev` in this chat's checkout or worktree. Nothing starts by itself.
+      method: 'POST',
+      path: '/api/chats/:id/dev',
+      handler: async ({ params }) => {
+        requireChat(app, params.id);
+        app.repo.requireWritable();
+        const command = devCommand();
+        if (!command)
+          throw new HttpError(
+            400,
+            'no-dev-command',
+            'No dev command is set (commands.dev in config.yml).',
+          );
+        if (devServer.isActive(params.id))
+          throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+        try {
+          await devServer.start({
+            chatId: params.id,
+            root,
+            command,
+            onEvent: (payload) => app.hub.send('chat', payload),
+          });
+        } catch (e) {
+          if (devServer.isActive(params.id))
+            throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+          throw e;
+        }
+        return devView(params.id);
+      },
+    },
+    {
+      method: 'DELETE',
+      path: '/api/chats/:id/dev',
+      handler: async ({ params }) => {
+        requireChat(app, params.id);
+        await devServer.stop(params.id);
+        return devView(params.id);
+      },
+    },
+    {
+      method: 'GET',
       path: '/api/chat/commands',
       handler: ({ url }) => {
         const chatId = url && url.searchParams.get('chat');
@@ -331,9 +448,15 @@ export function routes(app) {
     {
       method: 'POST',
       path: '/api/chats/:id/stop',
-      handler: async ({ params }) => {
+      handler: async ({ params, body }) => {
         requireChat(app, params.id);
         await app.chats.stop(params.id);
+        if (body && body.removeWorktree === true) {
+          const worktree = app.worktreeOf
+            ? await app.removeOwnWorktree({ force: body.force === true })
+            : { removed: false, reason: 'This chat does not run in a worktree' };
+          return { ok: true, worktree };
+        }
         return { ok: true };
       },
     },
@@ -360,7 +483,12 @@ export function routes(app) {
       method: 'POST',
       path: '/api/chats/:id/continue',
       handler: async ({ params, body }) => {
-        requireChat(app, params.id);
+        const chat = requireChat(app, params.id);
+        if (chat.worktree_id && chat.worktree_id !== app.id) {
+          if (!findProject(chat.worktree_id))
+            throw new HttpError(409, 'worktree-removed', "This chat's worktree was removed.");
+          throw new HttpError(409, 'wrong-project', 'This chat belongs to a worktree project.');
+        }
         const health = await preflight();
         // `sendQueued`: the message queued before the chat ended goes out as soon as claude is running again.
         await app.chats.resume({

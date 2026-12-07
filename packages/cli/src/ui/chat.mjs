@@ -20,6 +20,7 @@ import {
 import { HttpError } from './http.mjs';
 import { stateDir } from '../store.mjs';
 import { log } from './log.mjs';
+import { stop as stopDevServer } from './dev-server.mjs';
 import { stopAll as stopShells } from './shell.mjs';
 import {
   acquireLock,
@@ -38,7 +39,6 @@ import {
   isInit,
   isResult,
   isUsageLimit,
-  jiraStatus,
   parseLine,
   userMessage,
 } from './stream.mjs';
@@ -120,6 +120,8 @@ export function createChats(app) {
   // chatId -> { mcpServers, slashCommands, terminalSlashCommands } from the chat's last system/init. Kept after the
   // chat ends (until the server stops) so the Jira notice and the command list still work.
   const inits = new Map();
+  // { at, mcpServers } of the most recent system/init of any chat, for the Jira ticket picker's detection.
+  let latestInit = null;
   // chatId -> { log, folder, sig, live }: the ordered log of each chat opened or run since the server started. A chat that is
   // not running keeps its log only while its transcript file is unchanged (sig), so a terminal session in between
   // shows up on the next open.
@@ -394,6 +396,8 @@ export function createChats(app) {
   }
 
   function onInit(chat, event) {
+    if (Array.isArray(event.mcp_servers))
+      latestInit = { at: Date.now(), mcpServers: event.mcp_servers };
     inits.set(chat.id, {
       mcpServers: Array.isArray(event.mcp_servers) ? event.mcp_servers : [],
       slashCommands: Array.isArray(event.slash_commands) ? event.slash_commands : [],
@@ -548,6 +552,7 @@ export function createChats(app) {
       entry.sig = transcriptSignature(root, chat.id);
     }
     if (chat.stateWatch) chat.stateWatch.close();
+    stopDevServer(chat.id).catch(() => {}); // before the shells: it is told it is being stopped
     stopShells(chat.id).catch(() => {});
     bindTask(chat);
     app.prompts.denyAll(chat.id);
@@ -595,6 +600,7 @@ export function createChats(app) {
   async function stopChat(chat) {
     if (chat.done) return;
     chat.stopping = true;
+    stopDevServer(chat.id).catch(() => {}); // the Preview tab's dev server ends with its chat too
     stopShells(chat.id).catch(() => {}); // `!` commands end with their chat
     try {
       try {
@@ -618,7 +624,15 @@ export function createChats(app) {
 
   // Takes the lock and spawns claude. `message` (and `images`) is the first user message for a new chat.
   // `claudeVersion` is only for the log.
-  async function begin({ id, resume, message, images, claudeVersion, sendQueued: withQueue }) {
+  async function begin({
+    id,
+    resume,
+    message,
+    title,
+    images,
+    claudeVersion,
+    sendQueued: withQueue,
+  }) {
     if (active)
       throw new HttpError(409, 'chat-active', 'A chat is already active here.', {
         chatId: active.id,
@@ -680,7 +694,9 @@ export function createChats(app) {
       chat.models = defaults.models;
       const mcpConfig = app.prompts.writeMcpConfig(id, app.port);
       const argv = buildArgs({ sessionId: id, resume, mcpConfig, controls: chat.picked });
-      const env = { ...process.env, SHIPLINE_SESSION: id };
+      // SHIPLINE_UI_CHAT: the session-start hook doesn't bind a UI chat to the branch's open task on its own; the chat
+      // gets a task when it starts or resumes one (the Resume button asks for that).
+      const env = { ...process.env, SHIPLINE_SESSION: id, SHIPLINE_UI_CHAT: '1' };
       // Verified 2026-11-05 (claude 2.1.317): Bash sees SHIPLINE_SESSION with the UI's value under -p.
       if (MCP_TOOL_TIMEOUT_ENV) env.MCP_TOOL_TIMEOUT = MCP_TOOL_TIMEOUT_ENV;
       log('spawn', { argv, claudeVersion, sessionId: id, resume });
@@ -715,12 +731,17 @@ export function createChats(app) {
     else
       addChat(root, {
         id,
-        title: (message.replace(/\r\n|\r|\n/g, ' ').trim() || 'Image').slice(0, TITLE_LIMIT),
+        title: ((title ?? message).replace(/\r\n|\r|\n/g, ' ').trim() || 'Image').slice(
+          0,
+          TITLE_LIMIT,
+        ),
         created: now,
         last_active: now,
         task_dir: null,
         task_dirs: [],
         status: 'active',
+        // Set when this context is a chat worktree: the shared session list tells its chats apart by it.
+        ...(app.worktreeOf ? { worktree_id: app.id } : {}),
         ...(Object.keys(chat.picked).length ? { controls: { ...chat.picked } } : {}),
       });
     const known = getChat(root, id);
@@ -803,6 +824,9 @@ export function createChats(app) {
     // { mcpServers, slashCommands, terminalSlashCommands } from the chat's last system/init, or null.
     initInfo: (id) => inits.get(id) || null,
 
+    // { at, mcpServers } from the most recent system/init of any chat in this repo, or null.
+    latestInit: () => latestInit,
+
     // GET /api/chat/controls: the chat's values (running, or from its sessions.json entry), else the repo defaults.
     getControls(id) {
       const defaults = readDefaults(root);
@@ -865,8 +889,16 @@ export function createChats(app) {
     },
 
     // New chat; the UI makes the session uuid.
-    start({ message, images, claudeVersion }) {
-      return begin({ id: crypto.randomUUID(), resume: false, message, images, claudeVersion });
+    // `id` (a uuid) and `title` are given for a worktree chat, whose message starts with a note.
+    start({ message, images, claudeVersion, id, title }) {
+      return begin({
+        id: id || crypto.randomUUID(),
+        resume: false,
+        message,
+        title,
+        images,
+        claudeVersion,
+      });
     },
 
     // Existing chat, same uuid, --resume.

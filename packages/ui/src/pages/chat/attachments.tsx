@@ -1,4 +1,4 @@
-import { useRef, type ChangeEvent } from 'react';
+import { useRef, type ChangeEvent, type ReactNode } from 'react';
 import { PaperclipIcon, XIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { ImageData } from '@/lib/types';
@@ -74,10 +74,15 @@ export function AttachButton({
   onFiles,
   className,
   label,
+  variant = 'outline',
+  icon,
 }: {
   disabled: boolean;
   onFiles: (files: File[]) => void;
   className?: string;
+  variant?: 'outline' | 'ghost';
+  /** Replaces the paperclip (the composer's round + button). */
+  icon?: ReactNode;
   /** Shows this text next to the icon (the phone's chat options sheet). Icon only when omitted. */
   label?: string;
 }) {
@@ -101,7 +106,7 @@ export function AttachButton({
       />
       <Button
         type="button"
-        variant="outline"
+        variant={variant}
         size={label ? 'default' : 'icon'}
         className={className}
         disabled={disabled}
@@ -109,7 +114,7 @@ export function AttachButton({
         aria-label={label ? undefined : 'Attach'}
         title="Attach images"
       >
-        <PaperclipIcon />
+        {icon ?? <PaperclipIcon />}
         {label}
       </Button>
     </>

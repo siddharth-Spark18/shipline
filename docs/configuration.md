@@ -1,118 +1,84 @@
 # Configuration reference
 
-`config.yml`, workflow files, checks, confirmations and rules files.
+`config.yml`, `rules.md`, checks, and the files Shipline owns.
 
 [Back to the README](../README.md)
 
 **`.shipline/config.yml`**
 
 ```yaml
-branch_pattern: "{type}/{key}-{slug}"   # {key} = PROJ-12 (Jira) or issue-123 (GitHub), dropped with no ticket
-tracker: none                           # none (skip the ticket stage), github (the gh CLI) or jira (Atlassian MCP); read-only
-commands:                               # filled by init from the repo; the Verify stage runs only these
+branch_pattern: "{type}/{key}-{slug}"   # {key} = PROJ-12 or issue-123, dropped with no ticket; {type} = feat, fix, chore, docs or refactor
+commands:                               # filled by init from the repo; `stage.mjs check` (the Test step) runs only these
   test: "pnpm test"
   lint: "pnpm run lint"
   build: "pnpm run build"
-non_interactive: deny                    # deny | checks_pass: only when SHIPLINE_NONINTERACTIVE=1 (see Daily use, Headless runs)
-stale_task_days: 14                      # session start lists tasks idle longer than this as a count only
-confirmations: standard                 # standard | light: how often Claude asks before advancing (see Confirmations)
-skills: []                              # your own .claude/skills/<name> that Claude may use at any stage
-setup: done                             # written by /shipline-setup; stops the setup reminder
+  dev: "pnpm run dev"                   # started from the chat's Preview tab (never by `check`); init fills it from package.json
+stale_task_days: 14                     # session start lists tasks idle longer than this as a count only
+# plans_dir: docs/plans                 # where a task's plan and wireframes are written (in the repo); false keeps them in ~/.shipline
+skills: []                              # your own .claude/skills/<name> that Claude may use at any step
+# jira_project: PROJ                    # optional: the UI's New chat ticket list shows only this Jira project
 rails: { ... }                          # always-on guardrails, deny | ask | off each (see Guardrails)
-protected_paths: [ ... ]                # globs that ask before an edit, in any stage
-scope_check: { enabled: true }          # Verify: flag edits to tests, lint and CI, and files outside the plan
+protected_paths: [ ... ]                # globs that ask before an edit, in any step
+scope_check: { enabled: true }          # `stage.mjs check`: flag edits to tests, lint and CI, and files outside the plan
 rails_commands:                         # extra commands that count as a deploy, a migration or a package install
   deploy: []                            #   plain prefixes, for example "make ship"
   migrate: []
   install_packages: []                  #   for example "make deps" (see the install_packages rail)
-fail_first:                             # bugfixes: require a test that fails before the fix (see Guardrails)
-  level: off                            #   off | note | section | proof
-  workflows: [bugfix]                   #   workflows it applies to; each needs a `reproduce` stage
 ```
 
-**Workflow files** (`.shipline/workflows/<id>.yml`): `id`, `name`, `description` and a list of `stages`. Stage fields:
+**`jira_project`** is optional and committed (the template ships it commented out). A Jira project key (capital letters,
+digits and `_`, starting with a letter, such as `PROJ`): the UI's New chat ticket list then shows only that project's
+open tickets assigned to you. Left out, it lists them from every project. The hooks ignore it. Edit it in Setup,
+Commands.
 
-| Field | Meaning |
-| --- | --- |
-| `id`, `name` | The stage's id (also the rules file name) and label |
-| `artifact` | File in the task folder that must exist to finish the stage |
-| `optional` | The stage may be skipped |
-| `condition: ui_only` | Runs only when the task is flagged as UI work |
-| `agent` | Suggested subagent |
-| `confirm_to_advance` | Ask the developer before moving on |
-| `checkpoint: true` | With `confirm_to_advance`: the stage still asks in light mode (see Confirmations) |
-| `enforcement` | `guide`, `warn` or `block` |
-| `sections` | Headings the artifact must contain, each with some text under it, before the stage can finish (the defaults: Plan needs `Scope`, `Files to touch`, `Verification`; Verify needs `Checklist`; Root cause needs `Cause`, `Evidence`; Feasibility needs `Risks`) |
-| `checks: true` | The stage (Verify, by default) can't finish until `stage.mjs check` has run the test, lint and build commands on the current code and they passed, or you accepted the failures |
-| `blocks` | What is held back until this stage is done: `{ tools: 'Edit\|Write', allow_paths: [globs] }`, `{ bash: 'regex' }` or `{ actions: [commit, pr] }` (see [Guardrails](guardrails.md)) |
+**`plans_dir`** is where a task's plan and wireframes are written, relative to the repo root. Left out, it is `docs/plans`:
+Claude writes `docs/plans/<task>.md` and `docs/plans/<task>.wireframes.html`, they are committed with the PR, and the PR
+description links them. Set `plans_dir: false` to keep them in the task folder under `~/.shipline`, as before. The value
+must be a folder inside the repo: no absolute path, no `..`, and not `.git/`, `.shipline/`, `.ssh/` or `.aws/`. An invalid
+value makes the hooks use `docs/plans`, and Setup shows the error. When a file of that name already exists in the checkout
+the task uses `<task>-2` (then `-3`, ...) for both files; an existing file is never overwritten. Tasks started before
+3.0.0 keep their plan in the task folder. Edit it in Setup, Plans.
 
-**Shipped workflows.** Four are installed by default: `feature`, `bugfix`, `hotfix` and `small`. Five more are offered
-but unticked in the install wizard and `init`, and listed under Setup → Add shipped workflow: `spike` (Question,
-Research), `refactor` (Plan, Implement, Verify), `docs` (Outline, Write, Review; the Write stage uses
-`allow_paths` so docs edits are allowed while source edits stay blocked), `deps` (Assess, Upgrade, Verify) and
-`release` (Prepare, Verify, Publish; no release or deploy before Verify is done). Each has rules files for its new
-stage ids (`question`, `research`, `outline`, `write`, `review`, `assess`, `upgrade`, `prepare`, `publish`). Copies of
-all nine are kept in `.shipline/bin/shipped/` (Shipline-owned, refreshed by `upgrade`) so Claude can offer the ones this
-repo doesn't have.
+There are no settings for the flow itself: every task follows the same nine steps, wireframes are made only for UI work,
+the QA question and "Ready to commit and raise the PR?" are always asked, and plan approval is asked beyond small changes.
+A team changes any of that by editing `rules.md` (below).
 
-**Workflow designer.** `/shipline-workflow-designer` creates or changes a workflow from a plain-words description: it
-reads the repo, interviews you, drafts `workflow.yml` plus a rules file for every new stage, and validates them. It uses
-only the fields above and only agents already in `.claude/agents/`; `config.yml` stays with `/shipline-setup`. With
-`--draft` (what Setup starts) it leaves a draft in the repo's task store (`<store>/drafts/<workflow id>/`) for review in
-Setup; without it, in a terminal, it writes `.shipline/workflows/<id>.yml` and the rules files after you approve a
-summary. `--edit <workflow-id>` changes an existing workflow. It uses these `stage.mjs` commands, which you can run
-yourself:
+**Keys Shipline 2.x had and 3.0 removed:** `tracker`, `confirmations`, `fail_first`, `ci` (and its `missing_block`,
+`skip_label`, `stale_checks`), `setup` and `non_interactive`. `upgrade` removes them from your `config.yml`, printing each
+one, and keeps everything else byte for byte. An unknown key is kept and ignored.
 
-| Command | What it does |
-| --- | --- |
-| `stage.mjs validate <path>` | Checks a folder with `workflow.yml` and `rules/`, a single `.yml` file, or `.shipline` (every workflow). Prints `ok` and exits 0, or one `<file>: <field>: <message>` line per error and exits 1. A stage with no rules file is a `warning:` line, not an error. |
-| `stage.mjs draft --tmp` | Prints a fresh scratch folder in the store (folders over 24 hours old are removed). |
-| `stage.mjs draft <id> --from <folder>` | Validates a scratch folder and stores it as the draft for that workflow, replacing an older one. Only folders inside the store's scratch area are accepted. |
-| `stage.mjs workflows --shipped` | Lists the shipped workflows this repo doesn't have yet. |
+**The standard path.** The steps are `understand`, `explore`, `plan`, `build`, `test`, `verify`, `review`, `pr` and
+`followup`. A task's progress is a version 2 manifest in the task store: `steps` (each `pending`, `current`, `done` or
+`skipped`, with a reason when skipped), the task `type`, and `answers` (the recorded plan approval and commit answer).
+Nothing in the hooks reads progress to allow or deny anything.
 
-**Checks and PR evidence.** `stage.mjs check` runs `commands.test`, `commands.lint` and `commands.build` itself, records each
-exit code, duration and output tail in the task, and fingerprints the code it ran on (a git tree id that includes
-uncommitted files; your real index is never touched). On a `checks: true` stage, `advance` refuses a missing run or a run
-on code that has since changed. When a command failed, it asks you whether to finish anyway. `pr-summary` then shows a
-Checks line plus the plan's scope and the verification checklist in collapsed sections. The CI check compares the
-summary's fingerprint with the PR's git tree. `ci.allow_non_interactive: true` (default false) lets the PR check accept stages a headless run advanced on passing checks.
-With `ci.stale_checks` in `config.yml` set to `warn` (the default) it warns
-when they differ, with `fail` it fails. A command that failed and wasn't accepted fails the check either way. A hand-edited
-summary can still lie: this is evidence for reviewers, not a signature.
+**`rules.md`** (`.claude/skills/shipline-workflow/rules.md`): one `## <Step>` section per step, in plain Markdown:
+`## Understand`, `## Explore`, `## Plan`, `## Build`, `## Test`, `## Verify`, `## Self-review`, `## Commit & PR` and
+`## PR follow-up`. `stage.mjs start` and `stage.mjs step` print the step's section when they run (so an edit takes effect
+at once and costs no tokens per request); if the file or the section is missing they print a one-line built-in default.
+It ships with default guidance. It is a Shipline-owned file: `upgrade` replaces it only while it is still the shipped
+version and otherwise writes the new one next to it as `rules.md.shipline-new`. Keep the headings as they are; change the
+text under them, or run `/shipline-setup` to do it with Claude. When `upgrade` carries your old `.shipline/rules/*.md` over
+from 2.x, it appends them to the matching section under "From your old rules (review)".
 
-**The `ci:` block.** Optional; it sets what the PR check (`ci-check.mjs`) does. The values shown are the defaults:
+**Checks and the scope line.** `stage.mjs check` runs `commands.test`, `commands.lint` and `commands.build` itself, records
+each exit code, duration and output tail in the task, and fingerprints the code it ran on (a git tree id that includes
+uncommitted files; your real index is never touched). The task panel shows the results, marked out of date once the code
+changes. It also prints the scope of the change: the test, lint and CI files it edits and the files outside the plan's
+"Files to touch" in `plan.md`.
 
-```yaml
-ci:
-  missing_block: fail-unless-label   # fail-unless-label | warn | fail: a PR without the Shipline summary block
-  skip_label: shipline:skip          # the PR label that skips the check under fail-unless-label
-  stale_checks: warn                 # warn | fail: the summary's checks ran on different code than the PR's
-```
+**The dev server.** `commands.dev` is the command the chat's Preview tab starts (in the chat's checkout or worktree, with
+a free port in `PORT`); `stage.mjs check` never runs it. `init` fills it with `<package manager> run dev`, else `run start`,
+from `package.json`. While the UI runs a dev server for a checkout, `stage.mjs` prints `Dev app running at <url> (started
+from Shipline); check the UI there` in the Verify step (the entry lives in `<store>/ui/dev-servers.json`, keyed by the
+checkout's real path, and is ignored once its process is gone).
 
-**Confirmations.** `confirmations` in `config.yml` sets how often Claude asks before moving to the next stage, for the
-whole repo.
-
-- `standard` (the default, and what a missing key means): Claude asks at every stage with `confirm_to_advance: true`.
-- `light`: Claude asks only at stages that also have `checkpoint: true`, which the shipped Feature workflow sets on Plan
-  and Bugfix on Root cause. The other stages advance on the deterministic checks. A workflow with no checkpoint stage
-  never asks to advance in light mode; Setup shows a note when that is the case.
-
-In both modes Claude still asks before skipping a required stage, before finishing with failed checks, and when the
-Verify scope check flags something. The rule is shared by the hooks, the CI check and the UI, and a change takes effect
-on the next `advance`. Pick it in Setup, in the install wizard, or in `/shipline-setup`.
-
-**Rules files** (`.shipline/rules/<stage>.md`): plain Markdown that Claude reads before each stage. They ship
-with default guidance; `upgrade` replaces a rules file only while it is still an untouched shipped version.
-
-With `tracker: none` (the default) the ticket stage is skipped automatically, with no question; a `--ticket` given
-at start still goes into the branch name. With `tracker: github`, a task started from issue #123 gets the branch `feature/issue-123-…`, the ticket stage
-reads the issue with `gh issue view`, and `pr-summary` starts with `Closes #123`.
-
-**`.shipline/bin/VERSION`**: JSON recording the package version, the interface version, a hash of each
-Shipline-owned file (so `upgrade` knows what you edited) and `excluded` (agents you kept as your own).
+**`.shipline/bin/VERSION`**: JSON recording the package version, the interface version (3), a hash of each
+Shipline-owned file (so `upgrade` knows what you edited) and `excluded` (agents you kept as your own, or that were not
+installed, such as `wireframe-proposer` without a UI).
 
 **`SHIPLINE_HOME`**: where task data lives. Default `~/.shipline`. With a custom value Claude asks permission
-for artifact writes, because the allow rules cover `~/.shipline/**`.
+for document writes, because the allow rules cover `~/.shipline/**`.
 
-The config files are YAML read by a small built-in parser (a constrained subset) so hooks have no dependencies.
+The config file is YAML read by a small built-in parser (a constrained subset) so hooks have no dependencies.
 Line endings are kept: a CRLF file stays CRLF when Shipline saves it.

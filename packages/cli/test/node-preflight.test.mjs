@@ -6,7 +6,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CLI_ROOT, cleanEnv, homeFor, makeRepo, removeDir, stage, tmpDir } from './helpers.mjs';
 import { HOOK_NODE } from './helpers.mjs';
@@ -29,7 +29,7 @@ const payload = (event) => {
   if (event === 'SessionStart') return { ...base, source: 'startup' };
   if (event === 'UserPromptSubmit') return { ...base, prompt: 'Add a CSV export' };
   if (event === 'PostToolUse') return { ...base, tool_name: 'AskUserQuestion', tool_input: { questions: [] }, tool_response: {} };
-  return { ...base, tool_name: 'Edit', tool_input: { file_path: path.join(dir, 'src', 'a.js'), old_string: 'a', new_string: 'b' } };
+  return { ...base, tool_name: 'Bash', tool_input: { command: 'cat .env' } };
 };
 const hookEnv = (PATH) => ({ ...cleanEnv({ CLAUDE_PROJECT_DIR: dir, SHIPLINE_HOME: homeFor(dir) }), PATH });
 
@@ -52,11 +52,8 @@ function viaShell(command, event, PATH) {
 before(() => {
   dir = makeRepo({ commitInit: true });
   scratch = tmpDir('shipline-preflight-');
-  // No once-per-developer setup nudge: otherwise the first SessionStart run prints it and writes its marker, and the
-  // second (the one compared with it) doesn't.
-  appendFileSync(path.join(dir, '.shipline', 'config.yml'), '\nsetup: done\n');
-  // A started task, so the guard has something to say about an Edit.
-  assert.equal(stage(dir, ['start', '--workflow', 'feature', '--title', 'Add export'], SESSION).code, 0);
+  // A started task, so the hooks run with a bound session.
+  assert.equal(stage(dir, ['start', '--title', 'Add export'], SESSION).code, 0);
 });
 after(() => {
   removeDir(dir);
@@ -108,7 +105,7 @@ describe('the hook wrappers (sh -c)', { skip: process.platform === 'win32' && 'P
       assert.equal(wrapped.stdout, direct.stdout, h.event);
       assert.ok(!wrapped.stdout.includes('Shipline needs Node.js'), `${h.event}: no warning with a working node`);
     }
-    // The guard really ran: an Edit before the Plan stage is denied.
+    // The guard really ran: printing credentials is denied (a rail).
     const guard = HOOKS.find((h) => h.script === 'guard.mjs');
     const out = JSON.parse(viaShell(guard.command, guard.event, PATH).stdout);
     assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
@@ -145,12 +142,12 @@ describe('lib.mjs on a Node older than 18', () => {
   });
 
   test('stage.mjs is not a hook and is left alone', () => {
-    const r = spawnSync(HOOK_NODE, ['--require', preload, path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'workflows'], {
+    const r = spawnSync(HOOK_NODE, ['--require', preload, path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'status', '--all'], {
       cwd: dir,
       env: cleanEnv({ SHIPLINE_HOME: homeFor(dir) }),
       encoding: 'utf8',
     });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /^feature: /m);
+    assert.match(r.stdout, /^No tasks\.$|^add-export \(feat\)/m);
   });
 });

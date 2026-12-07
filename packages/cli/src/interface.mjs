@@ -8,10 +8,15 @@ import path from 'node:path';
 // 1 = the 1.0.0 shape.
 // 2 = hooks run through run-hook.mjs (crash warnings); Bash writes count against stage blocks; the task store is
 //     keyed <encoded main checkout>-<hash> and shared by worktrees (1 = the encoded checkout path).
-export const INTERFACE = 2;
+// 3 = the standard path: stage.mjs start/step/finish with a version 2 task manifest (steps, answers, type); no
+//     workflows, stage blocks, side pass or CI check; rules live in .claude/skills/shipline-workflow/rules.md.
+export const INTERFACE = 3;
 
 // What repos older than an interface lack, for banner text: { interface, missing }, oldest first.
-export const MISSING_BEFORE = [{ interface: 2, missing: 'hook crash warnings, Bash write blocking, task auto-bind, abandon, side pass, explain, status --all and a task store shared by every worktree of a repo' }];
+export const MISSING_BEFORE = [
+  { interface: 2, missing: 'hook crash warnings, Bash write blocking, task auto-bind, abandon, side pass, explain, status --all and a task store shared by every worktree of a repo' },
+  { interface: 3, missing: 'the standard path (nine steps and progress in the task panel, no workflows) and the single rules.md; the files removed in 3.0 (workflows, rules, the CI check, the workflow designer) are still here' },
+];
 
 // Returns { package, interface, files, excluded }, or { legacy: true, interface: 1 } when the file is missing or unreadable.
 export function readRepoVersion(root) {

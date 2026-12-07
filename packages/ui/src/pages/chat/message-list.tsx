@@ -1,25 +1,31 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cn } from 'cn';
+import { ChevronRightIcon, GitBranchIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { PromptEvent } from '@/lib/types';
 import { Markdown } from '@/components/markdown';
 import { ChatImages } from '@/components/image-viewer';
+import { ActivityGroup } from '@/pages/chat/activity-group';
+import { Minimap } from '@/pages/chat/minimap';
 import { CompactedNotice, NoticeItem } from '@/pages/chat/notices';
 import { ShellBlock } from '@/pages/chat/shell-block';
-import type { Item } from '@/pages/chat/timeline';
+import { userAnchors, type Item } from '@/pages/chat/timeline';
 import { ToolCall } from '@/pages/chat/tool-call';
-import { WorkingIndicator } from '@/pages/chat/working-indicator';
+import { WorkingIndicator, formatElapsed } from '@/pages/chat/working-indicator';
 
 /** How close to the top (px) a scroll has to be for the earlier entries to load by themselves. */
 const TOP_EDGE = 40;
+/** `(Shipline: this chat runs in a fresh git worktree …)` followed by a blank line, at the start of a user message. */
+const WORKTREE_NOTE = /^\((Shipline: this chat runs in a fresh git worktree[^\n]*)\)\n\n/;
 const ANNOUNCE_CHARS = 400;
 
 /**
- * The chat's items, then the working indicator while a turn runs. Sticks to the bottom while new items arrive. At the
- * top, "Load earlier" (also when scrolled to the top) adds older entries without moving what is on screen; when there are
- * none the list starts with "Start of chat". Waiting questions and approvals are not here: the decision dock above the
- * composer shows them.
+ * The chat's items in a centered column (Claude's text unboxed, your messages as bubbles, tool calls as quiet activity
+ * lines), then the working line while a turn runs. Sticks to the bottom while new items arrive. At the top, "Load earlier"
+ * (also when scrolled to the top) adds older entries without moving what is on screen; when there are none the list starts
+ * with "Start of chat". The minimap rail on the left jumps to your messages. Waiting questions and approvals are not
+ * here: the decision dock attached to the composer shows them.
  *
  * It is a `log` landmark whose own announcements are off (a streamed reply would be read word by word); a finished
  * assistant message is announced once, politely, through a hidden live region.
@@ -34,9 +40,7 @@ export function MessageList({
   loaded,
   hasEarlier,
   loadingEarlier,
-  interrupting,
   onLoadEarlier,
-  onInterrupt,
   onSendToClaude,
 }: {
   items: Item[];
@@ -49,16 +53,30 @@ export function MessageList({
   loaded: boolean;
   hasEarlier: boolean;
   loadingEarlier: boolean;
-  /** An interrupt request is in flight. */
-  interrupting: boolean;
   onLoadEarlier: () => void;
-  onInterrupt: () => void;
   onSendToClaude: (text: string) => Promise<boolean>;
 }) {
   const mobile = useIsMobile();
   const working = busy && prompts.length === 0 && !ended;
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const anchors = useMemo(() => userAnchors(items), [items]);
+
+  // "Worked for Ns" opens every group of its turn; closing it leaves a group open only if it was opened by hand.
+  const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(new Set());
+  const forced = useMemo(() => {
+    const ids = new Set<string>();
+    for (const it of items) {
+      if (it.kind === 'worked' && openTurns.has(it.id)) for (const g of it.groupIds) ids.add(g);
+    }
+    return ids;
+  }, [items, openTurns]);
+  const toggleTurn = (id: string) =>
+    setOpenTurns((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
 
   const last = items[items.length - 1];
   const grow =
@@ -115,92 +133,132 @@ export function MessageList({
   }, [lastDone, loaded]);
 
   return (
-    <div
-      ref={box}
-      role="log"
-      aria-live="off"
-      aria-label="Conversation"
-      // Block layout, not flex-col: as flex items, cards with overflow-hidden shrank to their
-      // title inside this scroll box and hid the questions.
-      className={cn(
-        'min-h-0 flex-1 space-y-3 overflow-y-auto pr-1',
-        mobile && 'overscroll-contain',
-      )}
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        if (hasEarlier && !loadingEarlier && el.scrollTop < TOP_EDGE) loadEarlier();
-      }}
-    >
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement}
-      </div>
-      {loaded && hasEarlier && (
-        <div className="flex justify-center">
-          <Button variant="outline" size="xs" disabled={loadingEarlier} onClick={loadEarlier}>
-            {loadingEarlier ? 'Loading...' : 'Load earlier'}
-          </Button>
-        </div>
-      )}
-      {loaded && !hasEarlier && items.length > 0 && (
-        <p className="text-center text-xs text-muted-foreground">Start of chat</p>
-      )}
-      {loaded && items.length === 0 && !working && (
-        <p className="text-sm text-muted-foreground">No messages yet.</p>
-      )}
-      {items.map((item) => {
-        switch (item.kind) {
-          case 'user':
-            return (
-              <div key={item.id} className="ml-auto flex w-fit max-w-[85%] flex-col gap-2">
-                {item.images && item.images.length > 0 && (
-                  <ChatImages chatId={chatId} refs={item.images} />
-                )}
-                {item.text.trim() && (
-                  <div className="ml-auto w-fit rounded-2xl rounded-br-sm border border-primary/25 bg-primary/10 px-3.5 py-2 text-sm whitespace-pre-wrap break-words text-foreground">
-                    {item.text}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {!mobile && <Minimap anchors={anchors} boxRef={box} />}
+      <div
+        ref={box}
+        role="log"
+        aria-live="off"
+        aria-label="Conversation"
+        // A scroll box has to be reachable by keyboard (arrow keys scroll it once it has focus).
+        tabIndex={0}
+        className={cn('min-h-0 flex-1 overflow-y-auto', mobile && 'overscroll-contain')}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          if (hasEarlier && !loadingEarlier && el.scrollTop < TOP_EDGE) loadEarlier();
+        }}
+      >
+        {/* Block layout, not flex-col: as flex items, cards with overflow-hidden shrank to their title in a scroll box. */}
+        <div
+          className={cn(
+            'mx-auto w-full max-w-[760px] space-y-4',
+            mobile ? 'px-3 py-3' : 'px-6 py-5',
+          )}
+        >
+          <div className="sr-only" aria-live="polite" aria-atomic="true">
+            {announcement}
+          </div>
+          {loaded && hasEarlier && (
+            <div className="flex justify-center">
+              <Button variant="outline" size="xs" disabled={loadingEarlier} onClick={loadEarlier}>
+                {loadingEarlier ? 'Loading...' : 'Load earlier'}
+              </Button>
+            </div>
+          )}
+          {loaded && !hasEarlier && items.length > 0 && (
+            <p className="text-center text-xs text-muted-foreground">Start of chat</p>
+          )}
+          {loaded && items.length === 0 && !working && (
+            <p className="text-sm text-muted-foreground">No messages yet.</p>
+          )}
+          {items.map((item) => {
+            switch (item.kind) {
+              case 'user':
+                return (
+                  <div
+                    key={item.id}
+                    data-anchor={item.id}
+                    className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2"
+                  >
+                    {(() => {
+                      // The worktree note Shipline put in front of a worktree chat's first message: shown as a quiet
+                      // line above the bubble, not as part of what you typed.
+                      const m = WORKTREE_NOTE.exec(item.text);
+                      const text = m ? item.text.slice(m[0].length) : item.text;
+                      return (
+                        <>
+                          {m && (
+                            <p className="flex max-w-full items-start gap-1.5 text-xs text-muted-foreground">
+                              <GitBranchIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+                              <span className="break-words">{m[1]}</span>
+                            </p>
+                          )}
+                          {text.trim() && (
+                            <div className="w-fit rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-foreground">
+                              {text}
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
+                    {item.images && item.images.length > 0 && (
+                      <ChatImages chatId={chatId} refs={item.images} />
+                    )}
                   </div>
-                )}
-              </div>
-            );
-          case 'image':
-            return (
-              <div key={item.id} className="ml-auto w-fit max-w-[85%]">
-                <ChatImages chatId={chatId} refs={[item.ref]} />
-              </div>
-            );
-          case 'shell':
-            return (
-              <ShellBlock
-                key={item.id}
-                item={item}
-                chatId={chatId}
-                busy={busy}
-                ended={ended}
-                onSendToClaude={onSendToClaude}
-              />
-            );
-          case 'text':
-            return <Markdown key={item.id}>{item.text}</Markdown>;
-          case 'tool':
-            return <ToolCall key={item.id} item={item} />;
-          case 'notice':
-            return <NoticeItem key={item.id} level={item.level} text={item.text} />;
-          case 'compact':
-            return <CompactedNotice key={item.id} text={item.text} />;
-          default:
-            return null;
-        }
-      })}
-      {working && (
-        <WorkingIndicator
-          items={items}
-          busySince={busySince}
-          mobile={mobile}
-          interrupting={interrupting}
-          onInterrupt={onInterrupt}
-        />
-      )}
+                );
+              case 'image':
+                return (
+                  <div key={item.id} className="ml-auto w-fit max-w-[85%]">
+                    <ChatImages chatId={chatId} refs={[item.ref]} />
+                  </div>
+                );
+              case 'shell':
+                return (
+                  <ShellBlock
+                    key={item.id}
+                    item={item}
+                    chatId={chatId}
+                    busy={busy}
+                    ended={ended}
+                    onSendToClaude={onSendToClaude}
+                  />
+                );
+              case 'text':
+                return <Markdown key={item.id}>{item.text}</Markdown>;
+              case 'tool':
+                return <ToolCall key={item.id} item={item} />;
+              case 'activity':
+                return <ActivityGroup key={item.id} item={item} forceOpen={forced.has(item.id)} />;
+              case 'worked': {
+                const open = openTurns.has(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-expanded={open}
+                    className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => toggleTurn(item.id)}
+                  >
+                    Worked for {formatElapsed(item.durationMs / 1000)}
+                    <ChevronRightIcon
+                      className={cn('size-3 transition-transform', open && 'rotate-90')}
+                      aria-hidden
+                    />
+                  </button>
+                );
+              }
+              case 'notice':
+                return <NoticeItem key={item.id} level={item.level} text={item.text} />;
+              case 'compact':
+                return <CompactedNotice key={item.id} text={item.text} />;
+              default:
+                return null;
+            }
+          })}
+          {working && <WorkingIndicator items={items} busySince={busySince} />}
+        </div>
+      </div>
     </div>
   );
 }

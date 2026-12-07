@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chat baseline: current Shipline chat page (desktop, mocha)</title><link rel="stylesheet" href="tokens.css"><script src="theme.js"></script></head>
+<body>
+<!-- baseline: code-only capture from packages/ui/src/pages/chat/* and components/task-panel.tsx; no browser screenshot -->
+<h1 class="sheet">Baseline: current chat page, desktop, mocha</h1>
+<p class="sheet">Reconstructed from source (code-only) with the real mocha tokens from index.css. Toggle light/dark top right. Every tool call is its own bordered card; controls are split across header, dock and composer footer.</p>
+<p class="cap">1. Chat, mid-task, task panel open</p>
+<div class="app">
+<div class="side"><b>Shipline</b><div class="it on" style="margin-top:10px">Chats</div><div class="it">Overview</div><div class="it">Health</div><div class="it">Setup</div></div>
+<div class="main">
+<!-- ChatView header row (chat-page.tsx) -->
+<div class="bar"><h2>Add due dates to todos</h2><span class="badge">Active</span><span class="mut xs">shipline</span><span style="flex:1"></span><span class="btn">Notifications</span><span class="btn">End chat</span><span class="btn">Panel</span></div>
+<div style="display:flex;flex:1;min-height:0">
+<div style="flex:1;display:flex;flex-direction:column;min-width:0">
+<div class="scroll">
+<!-- MessageList: user bubble -->
+<div class="user">Add a due date to each todo and show overdue ones first.</div>
+<!-- Markdown -->
+<div>I'll start with the data model, then the list ordering. First, where todos are defined:</div>
+<!-- ToolCall x3, each its own card -->
+<div class="tool"><div class="t"><span class="mut">&#8250;</span><b>Read</b><span class="s">src/todos.js</span></div></div>
+<div class="tool"><div class="t"><span class="mut">&#8250;</span><b>Grep</b><span class="s">sortTodos</span></div></div>
+<div class="tool"><div class="t"><span class="mut">&#8250;</span><b>Edit</b><span class="s">src/todos.js</span></div></div>
+<div class="tool"><div class="t"><span class="mut">&#9002;_</span><b class="mono">npm test</b><span class="s"></span><span class="badge" style="color:var(--notice-denied)">Denied</span></div></div>
+<!-- WorkingIndicator: boxed, with Interrupt button -->
+<div class="tool" style="background:var(--muted)"><div class="t"><span style="color:var(--primary)">&#9679;</span><span class="s">Editing src/todos.js... 42s</span><span class="btn">Interrupt</span></div></div>
+</div>
+<!-- DecisionDock: separate card above the composer -->
+<div class="dock"><b>Claude wants to run:</b> <span class="mono">npm test</span> <div style="display:flex;gap:6px;margin-top:8px"><span class="btn p">Allow</span><span class="btn">Deny</span></div></div>
+<!-- Composer -->
+<div class="composer"><div class="crow"><span class="btn" style="height:36px">&#128206;</span><div class="ta">Message Claude, / for commands, ! to run a command</div><span class="btn p" style="height:36px">Send</span></div>
+<!-- ChatControls -->
+<div class="ctl"><span class="btn">Model: Sonnet</span><span class="btn">Effort: Medium</span><span class="btn">Mode: Ask</span><span class="btn">Compact</span></div></div>
+</div>
+<!-- TaskPanel (components/task-panel.tsx), docked -->
+<div class="panel"><h3>Task steps</h3>
+<div class="step"><span class="dot d"></span>Brief</div><div class="step"><span class="dot d"></span>Wireframes</div><div class="step"><span class="dot p"></span><b>Plan</b></div><div class="step"><span class="dot"></span>Build</div><div class="step"><span class="dot"></span>Verify</div>
+<h3 style="margin-top:14px">Changes</h3><div>3 files &middot; <span class="add">+42</span> <span class="del">-7</span></div></div>
+</div></div></div>
+<p class="note">Notes: PROJ-12 ticket, branch, PR and editor link appear nowhere today. The new-chat screen has no ticket list (users type the key). Variants build on this baseline.</p>
+</body></html>

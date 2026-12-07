@@ -1,12 +1,11 @@
 <!-- shipline:start -->
-## Shipline workflow
+## Shipline standard path
 
-This repo uses Shipline: tasks follow a defined workflow (Feature, Bugfix, Hotfix or Small change) with stages, per-stage rules and saved artifacts. Config lives in `.shipline/` (workflows, rules, config.yml); task artifacts and progress are stored outside the repo, in the task folder that `stage.mjs` prints (under `~/.shipline`).
+This repo uses Shipline: every task follows one standard path (understand, explore, plan, build, test, verify, review, commit & PR, PR follow-up), each step scaled to the size of the task. Config lives in `.shipline/` (config.yml); the per-step rules are in `.claude/skills/shipline-workflow/rules.md`; task documents and progress are stored outside the repo, in the task folder that `stage.mjs` prints (under `~/.shipline`).
 
-- For any request to build, fix or change something, use the `shipline-workflow` skill: say which workflow you will follow, get the developer's OK (for a small change, just announce "Using the Small change workflow" and start), then work stage by stage and record progress with `node .shipline/bin/stage.mjs`.
-- Read `.shipline/rules/<stage>.md` before each stage and follow it.
-- If a hook denies a tool call, finish the missing stage or tell the developer; never work around it.
-- Confirmations (a stage that needs the developer's OK, or skipping a required stage) work only through the AskUserQuestion that `stage.mjs` prints; never pass `--confirmed` or `--force`, and never edit progress files in the task store.
-- Quick questions and chatter do not start a workflow.
-- Customize with `/shipline-setup` or `npx @forgeyard/shipline ui`; add or change a workflow with `/shipline-workflow-designer`. The hooks need Node 18+; the `shipline` CLI and UI need Node 22+.
+- For any request to build, fix or change something, use the `shipline-workflow` skill: start the task with `node .shipline/bin/stage.mjs start`, work step by step and record progress with `stage.mjs step <id>`. Skip a step only when you say why (`step <id> --skip "<reason>"`). A small change still goes through the path: state a one-line plan instead of asking for approval.
+- Always ask the developer "Ready to commit and raise the PR?" (the question `stage.mjs` prints, word for word) before committing.
+- If a hook denies a tool call or asks for permission, it is a guardrail: tell the developer what you wanted to do; never work around it. Never edit progress files in the task store.
+- Quick questions and chatter are not tasks.
+- Customize with `/shipline-setup` or `npx @forgeyard/shipline ui`. The hooks need Node 18+; the `shipline` CLI and UI need Node 22+.
 <!-- shipline:end -->

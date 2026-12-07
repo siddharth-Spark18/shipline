@@ -1,6 +1,6 @@
 {
   "name": "@forgeyard/shipline",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "Install a repo-committed Claude Code workflow (stages, rules, enforcement hooks, task artifacts stored outside the repo) with `npx @forgeyard/shipline init`.",
   "type": "module",
   "bin": {
@@ -19,9 +19,6 @@
     "test:hooks": "node scripts/run-tests.mjs hooks",
     "prepack": "node scripts/build-ui.mjs",
     "check:ui": "node scripts/check-ui.mjs"
-  },
-  "dependencies": {
-    "@inquirer/prompts": "^8.7.5"
   },
   "engines": {
     "node": ">=22"

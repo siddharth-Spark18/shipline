@@ -96,27 +96,14 @@ export function removeDir(dir) {
   }
 }
 
-// `shipline init` through the real bin. The children have no terminal, and init refuses to ask questions without
-// one, so --yes (install the defaults) is passed unless the flags start with { yes: false }.
+// `shipline init` through the real bin. It asks nothing, so the children (which have no terminal) just run it.
 export function runInit(dir, ...flags) {
-  let yes = true;
-  if (flags.length && typeof flags[0] === 'object' && flags[0] !== null) yes = flags.shift().yes !== false;
-  return run(process.execPath, [BIN, 'init', '--dir', dir, ...(yes ? ['--yes'] : []), ...flags], { cwd: dir });
+  return run(process.execPath, [BIN, 'init', '--dir', dir, ...flags], { cwd: dir });
 }
 
-// `shipline init` with everything chosen (every workflow with its UI stages, every agent, the standalone
-// `reviewer` too): test/fixtures/init-all.mjs, which runs init's own code with the questions answered.
-// Since 0.12.0 `init --yes` installs only what the chosen workflows use, so this is the full install.
-// With a selection, init gets those answers instead (it fills what they leave out).
-export function runInitAll(dir, selection = null) {
-  const args = [path.join(FIXTURES, 'init-all.mjs'), dir, ...(selection ? [JSON.stringify(selection)] : [])];
-  return run(process.execPath, args, { cwd: dir });
-}
-
-// A temporary git repo with one commit, then `shipline init` with everything chosen (runInitAll), or with
-// opts.yes the real bin's `init --yes` (trimmed to what the workflows use, and to no UI stages here).
-// opts.commitInit: also commit the files init wrote, so `git status` starts clean.
-export function makeRepo({ init = true, commitInit = false, yes = false } = {}) {
+// A temporary git repo with one commit, then `shipline init` (the defaults: no UI is detected in it, so no
+// wireframe-proposer agent). opts.commitInit: also commit the files init wrote, so `git status` starts clean.
+export function makeRepo({ init = true, commitInit = false } = {}) {
   const dir = tmpDir();
   git(dir, 'init', '-q');
   git(dir, 'checkout', '-q', '-b', 'main');
@@ -129,7 +116,7 @@ export function makeRepo({ init = true, commitInit = false, yes = false } = {}) 
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'initial');
   if (init) {
-    const r = yes ? runInit(dir) : runInitAll(dir);
+    const r = runInit(dir);
     if (r.code !== 0) throw new Error(`init failed: ${r.stderr}`);
     if (commitInit) {
       git(dir, 'add', '-A');

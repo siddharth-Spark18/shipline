@@ -61,11 +61,11 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
       <button
         type="button"
         className="flex min-h-11 w-full items-center gap-2 rounded-md text-left"
-        aria-label={`Show the full ${prompt.tool} request`}
         aria-expanded={mobile ? undefined : open}
         onClick={() => setOpen(!open || mobile)}
       >
         <PermissionSummary prompt={prompt} />
+        <span className="sr-only">: show the full {prompt.tool} request</span>
         {!mobile && open ? (
           <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         ) : (
@@ -102,7 +102,8 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
 }
 
 /**
- * The place for a chat's waiting prompts, on desktop and phone: above the composer, so one is never out of sight.
+ * The place for a chat's waiting prompts, on desktop and phone: a card joined to the top edge of the composer, so one is
+ * never out of sight.
  * Shows the oldest one (the cache keeps arrival order) with "1 of N" when more wait. Keyed by prompt, so the
  * sheet it opened (phone) goes away with the prompt (answered elsewhere, timed out) and the next one takes over.
  */
@@ -117,7 +118,9 @@ export function DecisionDock({ prompts }: { prompts: PromptEvent[] }) {
     const el = document.activeElement;
     if (el && el !== document.body && !el.closest('[data-composer]')) return;
     dock.current
-      ?.querySelector<HTMLElement>('[data-permission-actions], [data-question-card]')
+      ?.querySelector<HTMLElement>(
+        '[data-permission-actions] [role="radio"][tabindex="0"], [data-question-card]',
+      )
       ?.focus({ preventScroll: true });
   }, [currentId]);
   if (!current) return null;
@@ -128,12 +131,12 @@ export function DecisionDock({ prompts }: { prompts: PromptEvent[] }) {
       ref={dock}
       role="region"
       aria-label="Waiting for your answer"
-      className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-xl border bg-card p-3 shadow-sm ring-2 ring-primary/40"
+      className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
     >
-      <div key={`alert-${current.id}`} role="alert" className="sr-only">
+      <div key={`alert-${current.id}`} role="status" aria-live="polite" className="sr-only">
         {questions
-          ? `Claude has a question: ${questions[0].header?.trim() || questions[0].question}`
-          : `Claude wants to use ${current.tool}: ${inputSummary(current.tool, current.input)}`}
+          ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
+          : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
       </div>
       {questions ? (
         <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />

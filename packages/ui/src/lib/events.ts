@@ -12,7 +12,7 @@ import type {
   Project,
   ShellEvent,
   TasksData,
-  WorkflowDraftInfo,
+  TicketsData,
 } from '@/lib/types';
 
 /** The query keys of one repo's data. Events carry a repoId and write to these, whichever repo is on screen. */
@@ -20,7 +20,8 @@ export const keysFor = (repoId: string) => ({
   status: ['status', repoId] as const,
   setup: ['setup', repoId] as const,
   tasks: ['tasks', repoId] as const,
-  drafts: ['drafts', repoId] as const,
+  tickets: ['tickets', repoId] as const,
+  pr: ['pr', repoId] as const,
   banners: ['banners', repoId] as const,
   chats: ['chats', repoId] as const,
   chat: (id: string) => ['chat', repoId, id] as const,
@@ -43,8 +44,11 @@ export const queryKeys = {
   get tasks() {
     return cur().tasks;
   },
-  get drafts() {
-    return cur().drafts;
+  get tickets() {
+    return cur().tickets;
+  },
+  get pr() {
+    return cur().pr;
   },
   get banners() {
     return cur().banners;
@@ -57,13 +61,17 @@ export const queryKeys = {
   /** Pending prompts of every repo; each carries its repoId. */
   prompts: ['prompts'] as const,
   remote: ['remote'] as const,
-  /** Server-wide UI preferences (the palette). */
+  /** Server-wide UI preferences (the palette and the editor). */
   preferences: ['preferences'] as const,
   projects: ['projects'] as const,
   overview: ['overview'] as const,
   /** The flat chat list across every project. (`chats` above is one project's own list.) */
   allChats: ['all-chats'] as const,
   health: ['health'] as const,
+  /** Chat worktrees (Health). */
+  worktrees: ['worktrees'] as const,
+  /** What the new-chat screen says about worktrees. */
+  newInfo: ['new-info'] as const,
   /** One project's diagnostics, for its Health row. */
   diagnostics: (repoId: string) => ['diagnostics', repoId] as const,
   /** One project's status, for its Health row. */
@@ -132,7 +140,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // After a reconnect (ours, or the browser's own retry), anything missed in between is picked up by refetching.
       // The chat logs catch up by version (lib/chat-sync.ts), which also takes busy / ended from the server.
       if (opened) {
-        for (const key of ['tasks', 'drafts', 'status', 'chats', 'chat', 'banners'])
+        for (const key of ['tasks', 'tickets', 'pr', 'status', 'chats', 'chat', 'banners'])
           void queryClient.invalidateQueries({ queryKey: [key] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
         void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
@@ -153,17 +161,20 @@ export function connectEvents(queryClient: QueryClient): () => void {
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
       // The health dot follows registration, state and waiting changes.
       void queryClient.invalidateQueries({ queryKey: queryKeys.health });
+      // Chats starting and ending change what the new-chat screen says, and Health's worktree list.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.newInfo });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.worktrees });
     });
 
     // The palette was changed (by this browser, another tab or a phone).
     es.addEventListener('preferences', (e) => {
       const data = parse<Preferences>(e as MessageEvent);
       if (!data || !isPaletteId(data.palette)) return;
-      queryClient.setQueryData(queryKeys.preferences, { palette: data.palette });
+      queryClient.setQueryData(queryKeys.preferences, data);
       applyPalette(data.palette);
     });
 
-    // The flat chat list: a chat was added, a task's stage or a waiting state changed.
+    // The flat chat list: a chat was added, a task's step or a waiting state changed.
     es.addEventListener('chats', (e) => {
       const data = parse<ChatListItem[]>(e as MessageEvent);
       if (data) queryClient.setQueryData(queryKeys.allChats, data);
@@ -178,11 +189,12 @@ export function connectEvents(queryClient: QueryClient): () => void {
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
     });
 
-    // Workflow drafts: one was made, replaced, saved or discarded.
-    es.addEventListener('drafts', (e) => {
-      const data = parse<{ repoId?: string; drafts: WorkflowDraftInfo[] }>(e as MessageEvent);
-      if (!data || !data.repoId || !Array.isArray(data.drafts)) return;
-      queryClient.setQueryData(keysFor(data.repoId).drafts, data.drafts);
+    // A Jira ticket fetch ended (or its state changed): the New chat picker's list.
+    es.addEventListener('tickets', (e) => {
+      const data = parse<TicketsData & { repoId?: string }>(e as MessageEvent);
+      if (!data || !data.repoId) return;
+      queryClient.setQueryData(keysFor(data.repoId).tickets, data);
+      queryClient.setQueryData([...keysFor(data.repoId).tickets, 'peek'], data);
     });
 
     es.addEventListener('banner', (e) => {
@@ -207,6 +219,8 @@ export function connectEvents(queryClient: QueryClient): () => void {
       if (
         data.kind === 'controls' ||
         data.kind === 'context' ||
+        data.kind === 'dev' ||
+        data.kind === 'dev-log' ||
         data.kind === 'busy' ||
         data.kind === 'user' ||
         data.kind === 'queue' ||

@@ -3,10 +3,14 @@ import { CheckIcon, MessageCircleQuestionIcon } from 'lucide-react';
 import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import {
+  ChoiceChecks,
+  ChoiceRows,
+  OtherRow,
+  PreviewLayout,
+  splitRecommended,
+  type ChoiceOption,
+} from '@/components/choice-rows';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { PromptEvent } from '@/lib/types';
@@ -15,6 +19,8 @@ import { Countdown, useAnswerPrompt } from '@/pages/chat/permission-card';
 export interface QuestionOption {
   label: string;
   description?: string;
+  /** Shown in a side panel while the option is hovered or focused. */
+  preview?: string;
 }
 
 export interface QuestionItem {
@@ -40,6 +46,7 @@ export function parseQuestions(input: unknown): QuestionItem[] | null {
           .map((o) => ({
             label: o.label as string,
             description: typeof o.description === 'string' ? o.description : undefined,
+            preview: typeof o.preview === 'string' && o.preview ? o.preview : undefined,
           }))
       : [];
     out.push({
@@ -87,6 +94,7 @@ export function QuestionCard({
   /** 0..n-1 are the questions; n is the Submit tab (only when there is more than one question). */
   const [tab, setTab] = useState(0);
   const box = useRef<HTMLDivElement>(null);
+  const [activeOption, setActiveOption] = useState<string | null>(null);
 
   const get = (q: QuestionItem): Selection => sel[q.question] ?? { labels: [], other: '' };
   const valueOf = (q: QuestionItem) => get(q).other.trim() || get(q).labels.join(', ');
@@ -110,6 +118,15 @@ export function QuestionCard({
     if (!el || el === document.body) box.current?.focus({ preventScroll: true });
   }, [tab]);
 
+  /** Enter (or a field's Enter): on to the next tab, or send when this is the last one and everything is answered. */
+  const advance = () => {
+    if (pending) return;
+    if (!multi || onSubmitTab) {
+      if (complete) submit();
+    } else if (valueOf(questions[tab]) !== '') next();
+  };
+
+  /** Chooses one option (a click, Enter on its row or its number key). */
   const pick = (q: QuestionItem, label: string) => {
     const s = get(q);
     if (q.multiSelect) {
@@ -122,14 +139,23 @@ export function QuestionCard({
     } else {
       set(q, { labels: [label], other: '' });
       if (multi) next();
+      // The only question, one answer: choosing it is answering.
+      else if (!pending) void answer({ decision: 'allow', answers: { [q.question]: label } });
     }
   };
 
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     const t = e.target as HTMLElement;
-    if (!multi || t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
-    // Handled here, before Radix moves a radio or a tab on its own.
+    // Inside a field the arrows move the caret; inside the rows (a radio group) they move between the rows.
+    if (
+      !multi ||
+      t instanceof HTMLInputElement ||
+      t instanceof HTMLTextAreaElement ||
+      t.closest('[role="radiogroup"]')
+    )
+      return;
+    // Handled here, before Radix moves a tab on its own.
     e.preventDefault();
     e.stopPropagation();
     goto(tab + (e.key === 'ArrowRight' ? 1 : -1));
@@ -151,99 +177,67 @@ export function QuestionCard({
       return;
     }
     if (e.key === 'Enter') {
-      // A focused button (Skip, Send, Next) does its own thing on Enter.
-      if (
-        t instanceof HTMLButtonElement &&
-        role !== 'radio' &&
-        role !== 'tab' &&
-        role !== 'checkbox'
-      )
-        return;
+      // A focused button does its own thing on Enter (a row chooses, Skip and Submit press); a checkbox and a tab
+      // go on instead.
+      if (t instanceof HTMLButtonElement && role !== 'tab' && role !== 'checkbox') return;
       if (pending) return;
       e.preventDefault();
-      if (!multi || onSubmitTab) {
-        if (complete) submit();
-      } else if (valueOf(questions[tab]) !== '') next();
+      advance();
     }
   };
 
   const questionBody = (q: QuestionItem, qi: number) => {
     const s = get(q);
-    const name = `q${qi}-${prompt.id}`;
-    const optionLabel = (o: (typeof q.options)[number], oi: number) => (
-      <>
-        <span>
-          {oi < 9 && (
-            <span className="mr-1.5 font-mono text-xs text-muted-foreground">{oi + 1}</span>
-          )}
-          {o.label}
-        </span>
-        {o.description && (
-          <span className="text-xs font-normal text-muted-foreground">{o.description}</span>
-        )}
-      </>
-    );
+    const options: ChoiceOption[] = q.options.map((o) => {
+      const r = splitRecommended(o.label);
+      return {
+        value: o.label,
+        label: r.label,
+        description: o.description,
+        recommended: r.recommended,
+        preview: o.preview,
+      };
+    });
+    const hasPreview = options.some((o) => o.preview);
+    const previewText = hasPreview
+      ? (options.find((o) => o.value === activeOption)?.preview ??
+        'Hover or focus an option to see its preview.')
+      : null;
     return (
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex min-w-0 flex-col gap-2">
         <legend className="mb-1 text-sm font-medium">{q.question}</legend>
-        {q.multiSelect ? (
-          q.options.map((o, oi) => (
-            <div
-              key={o.label}
-              className={cn('flex items-start gap-2', mobile && 'min-h-11 items-center')}
-            >
-              <Checkbox
-                id={`${name}-${oi}`}
-                checked={s.labels.includes(o.label)}
-                onCheckedChange={(on) =>
-                  set(q, {
-                    other: '',
-                    labels: on ? [...s.labels, o.label] : s.labels.filter((l) => l !== o.label),
-                  })
-                }
-              />
-              <Label
-                htmlFor={`${name}-${oi}`}
-                className={cn('flex flex-col items-start gap-0', mobile && 'flex-1 py-2')}
-              >
-                {optionLabel(o, oi)}
-              </Label>
-            </div>
-          ))
-        ) : (
-          <RadioGroup
-            value={s.other.trim() ? '' : (s.labels[0] ?? '')}
-            onValueChange={(v) => set(q, { labels: [v], other: '' })}
-          >
-            {q.options.map((o, oi) => (
-              <div
-                key={o.label}
-                className={cn('flex items-start gap-2', mobile && 'min-h-11 items-center')}
-              >
-                {/* Moving on happens on click, not on selection, so arrow keys inside the group don't skip ahead. */}
-                <RadioGroupItem
-                  value={o.label}
-                  id={`${name}-${oi}`}
-                  onClick={() => multi && next()}
-                />
-                <Label
-                  htmlFor={`${name}-${oi}`}
-                  className={cn('flex flex-col items-start gap-0', mobile && 'flex-1 py-2')}
-                >
-                  {optionLabel(o, oi)}
-                </Label>
-              </div>
-            ))}
-          </RadioGroup>
-        )}
-        <Input
+        <PreviewLayout preview={previewText}>
+          {q.multiSelect ? (
+            <ChoiceChecks
+              label={q.question}
+              options={options}
+              values={s.labels}
+              big={mobile}
+              onToggle={(label, on) =>
+                set(q, {
+                  other: '',
+                  labels: on ? [...s.labels, label] : s.labels.filter((l) => l !== label),
+                })
+              }
+            />
+          ) : (
+            <ChoiceRows
+              label={q.question}
+              options={options}
+              value={s.other.trim() ? null : (s.labels[0] ?? null)}
+              onChoose={(label) => pick(q, label)}
+              onActive={setActiveOption}
+              numberKeys={false}
+              big={mobile}
+            />
+          )}
+        </PreviewLayout>
+        <OtherRow
           value={s.other}
-          onChange={(e) =>
-            set(q, { other: e.target.value, labels: e.target.value.trim() ? [] : s.labels })
-          }
-          placeholder="Other (type your own answer)"
-          className={cn(mobile && 'h-11')}
-          aria-label={`Other answer for: ${q.question}`}
+          onChange={(v) => set(q, { other: v, labels: v.trim() ? [] : s.labels })}
+          onSubmit={advance}
+          label={`Other answer for: ${q.question}`}
+          big={mobile}
         />
       </fieldset>
     );
@@ -251,7 +245,7 @@ export function QuestionCard({
 
   const sendButton = (
     <Button size="sm" className={btn} disabled={pending || !complete} onClick={submit}>
-      Send answer
+      Submit
     </Button>
   );
 

@@ -226,17 +226,13 @@ export interface HealthCardData {
   version: { package: string | null; interface: number } | null;
   uiVersion: string;
   upgradeAvailable: boolean;
-  setupDone: boolean;
   message: string | null;
 }
 type Health = HealthCardData;
 
 /** The card a repo's state gets: why it isn't served, or how it differs from this UI. Null when there is nothing to say. */
 function healthText(
-  h: Pick<
-    Health,
-    'state' | 'message' | 'upgradeAvailable' | 'uiVersion' | 'version' | 'setupDone' | 'root'
-  >,
+  h: Pick<Health, 'state' | 'message' | 'upgradeAvailable' | 'uiVersion' | 'version' | 'root'>,
 ) {
   const current = h.version?.package ?? 'an unknown version';
   if (h.state === 'ok' && h.upgradeAvailable)
@@ -246,7 +242,7 @@ function healthText(
 }
 
 /**
- * One repo's health: its Shipline version, "setup not done", and the upgrade, restart-with-the-newer-version, reinstall
+ * One repo's health: its Shipline version and the upgrade, restart-with-the-newer-version, reinstall
  * or folder-not-found card. A folder that is gone can be removed from the list (the folder and task data aren't touched).
  */
 export function HealthCard({
@@ -282,9 +278,6 @@ export function HealthCard({
           <span className={cn('text-xs', bad ? 'text-destructive' : 'text-muted-foreground')}>
             {STATE_LABEL[health.state]}
           </span>
-        )}
-        {health.state === 'ok' && !health.setupDone && (
-          <span className="text-xs text-notice-reminder">Setup not done</span>
         )}
       </div>
       <div className="truncate text-xs text-muted-foreground" title={health.root}>

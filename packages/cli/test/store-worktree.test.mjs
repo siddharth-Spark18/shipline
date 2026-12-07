@@ -33,13 +33,13 @@ describe('worktrees of an installed repo', () => {
     const repo = keep(makeRepo({ commitInit: true }));
     const wt = path.join(repo, 'wt'); // under the repo's temp dir, so the test helpers give both the same SHIPLINE_HOME
     git(repo, 'worktree', 'add', '-q', '-b', 'feat/side', wt);
-    const main = stage(repo, ['start', '--workflow', 'bugfix', '--title', 'Main bug'], 'm2');
+    const main = stage(repo, ['start', '--title', 'Main bug'], 'm2');
     assert.equal(main.code, 0, main.stderr);
     // The worktree's hooks resolve the same store (its home is the main checkout's temp home).
     const r = stage(wt, ['status', '--all'], 'w1');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /main-bug/);
-    const w = stage(wt, ['start', '--workflow', 'hotfix', '--title', 'Side fix'], 'w2');
+    const w = stage(wt, ['start', '--title', 'Side fix'], 'w2');
     assert.equal(w.code, 0, w.stderr);
     assert.ok(existsSync(path.join(storeOf(repo), 'tasks', 'side-fix', 'manifest.json')));
     assert.match(stage(repo, ['status', '--all'], 'm3').stdout, /side-fix/);

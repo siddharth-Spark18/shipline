@@ -17,7 +17,7 @@ const registry = (home) => JSON.parse(readFileSync(path.join(home, 'projects.jso
 // An installed repo with one task, then moved to a new folder inside the same temp dir (so both share a SHIPLINE_HOME).
 function movedRepo() {
   const repo = keep(makeRepo({ commitInit: true }));
-  assert.equal(stage(repo, ['start', '--workflow', 'bugfix', '--title', 'Fix crash'], 's1').code, 0);
+  assert.equal(stage(repo, ['start', '--title', 'Fix crash'], 's1').code, 0);
   const oldStore = storeOf(repo);
   const home = homeFor(repo);
   const parent = keep(tmpDir());
@@ -73,7 +73,7 @@ describe('shipline relink', () => {
 
   test('refuses when this repo\'s store already has tasks', () => {
     const { oldPath, moved, oldStore, home } = movedRepo();
-    assert.equal(run(HOOK_NODE, [path.join(moved, '.shipline', 'bin', 'stage.mjs'), 'start', '--workflow', 'bugfix', '--title', 'Newer', '--session', 's9'], { cwd: moved, env: { SHIPLINE_HOME: home } }).code, 0);
+    assert.equal(run(HOOK_NODE, [path.join(moved, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'Newer', '--session', 's9'], { cwd: moved, env: { SHIPLINE_HOME: home } }).code, 0);
     const r = rl(moved, home, '--from', oldPath);
     assert.equal(r.code, 1);
     assert.match(r.stderr, /already has 1 task/);

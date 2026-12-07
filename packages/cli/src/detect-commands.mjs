@@ -59,7 +59,10 @@ function node(root) {
   if (has('lint')) out.lint = `${pm} run lint`;
   if (has('build')) out.build = `${pm} run build`;
   else if (has('typecheck')) out.build = `${pm} run typecheck`;
-  return { files: { test: 'package.json', lint: 'package.json', build: 'package.json' }, commands: out };
+  // The Preview tab's dev server: the `dev` script, else `start` (never run by `stage.mjs check`).
+  if (has('dev')) out.dev = `${pm} run dev`;
+  else if (has('start')) out.dev = `${pm} run start`;
+  return { files: { test: 'package.json', lint: 'package.json', build: 'package.json', dev: 'package.json' }, commands: out };
 }
 
 function python(root) {
@@ -105,15 +108,15 @@ function make(root) {
   return { files: all(name), commands: out };
 }
 
-// detectCommands(root) -> { test, lint, build, sources: { test: 'package.json', ... } }
+// detectCommands(root) -> { test, lint, build, dev, sources: { test: 'package.json', ... } }
 // A command that no detector finds is '' (and has no entry in sources). For each command the first detector with an
 // answer wins, in the order Node, Python, Go, Rust, Make.
 export function detectCommands(root) {
-  const result = { test: '', lint: '', build: '', sources: {} };
+  const result = { test: '', lint: '', build: '', dev: '', sources: {} };
   for (const detect of [node, python, go, rust, make]) {
     const found = detect(root);
     if (!found) continue;
-    for (const key of ['test', 'lint', 'build']) {
+    for (const key of ['test', 'lint', 'build', 'dev']) {
       if (!result[key] && found.commands[key]) {
         result[key] = found.commands[key];
         result.sources[key] = found.files[key];

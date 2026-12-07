@@ -8,9 +8,9 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlin
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
-import { changeStatus, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
+import { changeStatus, clearDiffStatCache, isSecretFile, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
 
-let TASK; // the absolute store path of the feature task
+let TASK; // the absolute store path of the first task
 let dir;
 let outside;
 let ui;
@@ -36,16 +36,12 @@ async function quiet(ms = 600, limit = 5000) {
 
 before(async () => {
   dir = makeRepo({ commitInit: true });
-  // The feature task below starts at its ticket stage, so this repo has a tracker (none skips it on start).
-  const cfgFile = path.join(dir, '.shipline', 'config.yml');
-  writeFileSync(cfgFile, readFileSync(cfgFile, 'utf8').replace(/^tracker: none$/m, 'tracker: jira'));
-  git(dir, 'commit', '-q', '-am', 'tracker: jira');
   outside = tmpDir();
   writeFileSync(path.join(outside, 'secret.txt'), 'outside the repo\n');
   TASK = path.join(storeOf(dir), 'tasks', 'add-export');
   ui = await startUi(dir);
   ev = await openEvents(ui);
-  const r = stage(dir, ['start', '--workflow', 'feature', '--title', 'Add export'], 's1');
+  const r = stage(dir, ['start', '--title', 'Add export'], 's1');
   assert.equal(r.code, 0, r.stderr);
 });
 
@@ -57,7 +53,7 @@ after(async () => {
 });
 
 describe('GET /api/tasks', () => {
-  test('lists the open task with stage names from the workflow, its files, and the changes', async () => {
+  test('lists the open task with its type, the nine steps, the answers, its files, and the changes', async () => {
     const r = await api(ui, 'GET', '/api/tasks');
     assert.equal(r.status, 200);
     assert.equal(r.json.configError, undefined);
@@ -66,42 +62,73 @@ describe('GET /api/tasks', () => {
     assert.equal(t.dir, TASK);
     assert.equal(t.slug, 'add-export');
     assert.equal(t.title, 'Add export');
-    assert.equal(t.workflow, 'feature');
-    assert.equal(t.branch, 'feature/add-export');
-    assert.deepEqual(t.stages[0], { id: 'ticket', name: 'Ticket', status: 'in_progress', artifact: 'ticket.md' }); // `jira` before 0.10.0
-    assert.deepEqual(t.stages.map((s) => s.id), ['ticket', 'feasibility', 'questions', 'plan', 'wireframes', 'implement', 'verify', 'pr']);
-    assert.equal(t.stages[3].name, 'Plan');
+    assert.equal(t.type, 'feat');
+    assert.equal(t.branch, 'feat/add-export');
+    assert.equal(t.workflow, undefined);
+    assert.equal(t.stages, undefined);
+    assert.deepEqual(t.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
+    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup']);
+    assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Explore', 'Plan', 'Build', 'Test', 'Verify', 'Self-review', 'Commit & PR', 'PR follow-up']);
+    assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', null, 'plan.md', null, null, 'verification.md', null, null, null]);
+    assert.deepEqual(t.answers, {});
     assert.deepEqual(t.files.map((f) => f.name), ['manifest.json']);
     assert.equal(typeof t.files[0].size, 'number');
     assert.equal(typeof t.files[0].mtime, 'number');
+    assert.equal(t.legacy, undefined);
     // The task lives in the store, so starting it changes nothing in the repo (success criterion 2).
     assert.deepEqual(r.json.changes, []);
     assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=all'), '');
   });
 
-  test('a skipped stage carries its reason; finished tasks are not listed', async () => {
-    assert.equal(stage(dir, ['start', '--workflow', 'hotfix', '--title', 'Quick'], 's2').code, 0);
-    assert.equal(stage(dir, ['skip', '--reason', 'no ticket'], 's2').code, 0);
+  test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
+    assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
+    assert.equal(stage(dir, ['step', 'explore', '--skip', 'one-line fix'], 's2').code, 0);
+    hook(dir, 'record-answer.mjs', {
+      session_id: 's2',
+      cwd: dir,
+      hook_event_name: 'PostToolUse',
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question: 'Approve this plan and start building?', header: 'Shipline', options: [{ label: 'Approve' }], multiSelect: false }] },
+      tool_response: { answers: { 'Approve this plan and start building?': 'Approve' } },
+    });
     let r = await api(ui, 'GET', '/api/tasks');
     const quick = r.json.tasks.find((t) => t.slug === 'quick');
-    assert.deepEqual(quick.stages[0], { id: 'ticket', name: 'Ticket', status: 'skipped', reason: 'no ticket', artifact: 'ticket.md' });
-    rmSync(path.join(storeOf(dir), 'tasks', 'quick'), { recursive: true });
+    assert.deepEqual(quick.steps[1], { id: 'explore', name: 'Explore', status: 'skipped', reason: 'one-line fix', document: null });
+    assert.equal(quick.answers.plan.answer, 'Approve');
+    assert.ok(Date.parse(quick.answers.plan.at) > 0);
+    assert.equal(quick.answers.commit, undefined);
+    assert.equal(stage(dir, ['finish'], 's2').code, 0);
     r = await api(ui, 'GET', '/api/tasks');
-    assert.deepEqual(r.json.tasks.map((t) => t.slug), ['add-export']);
+    assert.deepEqual(r.json.tasks.map((t) => t.slug), ['add-export'], 'a finished task is not listed');
+    rmSync(path.join(storeOf(dir), 'tasks', 'quick'), { recursive: true });
+  });
+
+  test('a task from Shipline 2.x is not unfinished work; its view is abandoned, with its old stages as plain data', async () => {
+    const folder = path.join(storeOf(dir), 'tasks', 'two-x');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({
+      version: 1,
+      task: { slug: 'two-x', title: 'Old task', workflow: 'feature', branch: 'feature/two-x' },
+      flags: { ui: null },
+      complete: false,
+      stages: [{ id: 'plan', status: 'done' }, { id: 'implement', status: 'skipped', reason: 'n/a' }],
+    }));
+    try {
+      const r = await api(ui, 'GET', '/api/tasks');
+      assert.ok(!r.json.tasks.some((t) => t.slug === 'two-x'));
+      const { readTask, makeTaskView } = await import('../../src/ui/tasks.mjs');
+      const t = makeTaskView({ repo: { root: dir } })(readTask(dir, folder));
+      assert.equal(t.type, null);
+      assert.deepEqual(t.steps, []);
+      assert.deepEqual(t.abandoned, { at: null, reason: 'Closed by the 3.0 upgrade' });
+      assert.deepEqual(t.legacy, { workflow: 'feature', stages: [{ id: 'plan', status: 'done' }, { id: 'implement', status: 'skipped', reason: 'n/a' }] });
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
   });
 });
 
 describe('abandoned tasks and owners (2.2.0, part D)', () => {
-  const answerQ = (session, question, label) =>
-    hook(dir, 'record-answer.mjs', {
-      session_id: session,
-      cwd: dir,
-      hook_event_name: 'PostToolUse',
-      tool_name: 'AskUserQuestion',
-      tool_input: { questions: [{ question, header: 'Shipline', options: [{ label }], multiSelect: false }] },
-      tool_response: { answers: { [question]: label } },
-    });
-
   test('owner.json is not a task file; the task carries its owner, active within 10 minutes', async () => {
     let r = await api(ui, 'GET', '/api/tasks');
     const t = r.json.tasks.find((x) => x.slug === 'add-export');
@@ -118,12 +145,9 @@ describe('abandoned tasks and owners (2.2.0, part D)', () => {
   });
 
   test('an abandoned task leaves the unfinished list and carries abandoned; resume brings it back', async () => {
-    assert.equal(stage(dir, ['start', '--workflow', 'hotfix', '--title', 'Dropped'], 's9').code, 0);
+    assert.equal(stage(dir, ['start', '--title', 'Dropped'], 's9').code, 0);
     let r = await api(ui, 'GET', '/api/tasks');
     assert.ok(r.json.tasks.some((t) => t.slug === 'dropped'));
-    const first = stage(dir, ['abandon', '--reason', 'not needed'], 's9');
-    assert.equal(first.code, 1);
-    answerQ('s9', 'Abandon task dropped? Reason: not needed', 'Abandon');
     const done = stage(dir, ['abandon', '--reason', 'not needed'], 's9');
     assert.equal(done.code, 0, done.stderr);
     r = await api(ui, 'GET', '/api/tasks');
@@ -132,7 +156,7 @@ describe('abandoned tasks and owners (2.2.0, part D)', () => {
     const { readTask, makeTaskView } = await import('../../src/ui/tasks.mjs');
     const saved = process.env.SHIPLINE_HOME;
     try {
-      const view = makeTaskView({ repo: { root: dir, lib: await import('../../templates/shipline/bin/lib.mjs') } });
+      const view = makeTaskView({ repo: { root: dir } });
       const t = view(readTask(dir, path.join(storeOf(dir), 'tasks', 'dropped')));
       assert.equal(t.abandoned.reason, 'not needed');
       assert.ok(Date.parse(t.abandoned.at) > 0);
@@ -149,15 +173,15 @@ describe('abandoned tasks and owners (2.2.0, part D)', () => {
 });
 
 describe('SSE updates', () => {
-  test('after `stage.mjs advance`, a tasks event arrives within 1 s', async () => {
-    write(`${TASK}/ticket.md`, '# LL-12\n');
+  test('after `stage.mjs step`, a tasks event arrives within 1 s', async () => {
+    write(`${TASK}/brief.md`, '# Brief\n');
     await quiet();
     const since = ev.mark();
-    const r = stage(dir, ['advance'], 's1');
+    const r = stage(dir, ['step', 'explore'], 's1');
     assert.equal(r.code, 0, r.stderr);
     const done = Date.now();
     const hit = await ev.waitFor(
-      (e) => e.type === 'tasks' && e.data.tasks.some((t) => t.dir === TASK && t.stages[0].status === 'done' && t.stages[1].status === 'in_progress'),
+      (e) => e.type === 'tasks' && e.data.tasks.some((t) => t.dir === TASK && t.steps[0].status === 'done' && t.steps[1].status === 'current'),
       1000,
       since,
     );
@@ -178,7 +202,7 @@ describe('SSE updates', () => {
   test('a new task folder in the store (outside the repo) sends a tasks event', async () => {
     await quiet();
     const since = ev.mark();
-    assert.equal(stage(dir, ['start', '--workflow', 'bugfix', '--title', 'Watch me'], 's-watch').code, 0);
+    assert.equal(stage(dir, ['start', '--title', 'Watch me'], 's-watch').code, 0);
     const watched = path.join(storeOf(dir), 'tasks', 'watch-me');
     try {
       await ev.waitFor((e) => e.type === 'tasks' && e.data.tasks.some((t) => t.dir === watched), 3000, since);
@@ -232,9 +256,9 @@ describe('SSE updates', () => {
 
 describe('GET /api/file', () => {
   test('reads a task artifact by its absolute store path', async () => {
-    const r = await file(`${TASK}/ticket.md`);
+    const r = await file(`${TASK}/brief.md`);
     assert.equal(r.status, 200, r.text);
-    assert.deepEqual(r.json, { path: path.join(TASK, 'ticket.md'), content: '# LL-12\n' });
+    assert.deepEqual(r.json, { path: path.join(TASK, 'brief.md'), content: '# Brief\n' });
   });
 
   test('a missing file inside the store tasks/ folder is 404', async () => {
@@ -333,13 +357,21 @@ describe('GET /api/file', () => {
     assert.equal(r.status, 404);
   });
 
-  test('rejects a path that is neither in a task folder nor changed', async () => {
-    for (const p of ['.shipline/config.yml', '.shipline/bin/guard.mjs', 'src/does-not-exist.js']) {
+  test('an unchanged file is readable (not its diff); .shipline/, .git/, secrets and missing files are not', async () => {
+    for (const p of ['.shipline/config.yml', '.shipline/bin/guard.mjs', 'src/does-not-exist.js', '.git/config']) {
       const r = await file(p);
       assert.equal(r.status, 404, p);
     }
-    // README.md is committed and unchanged.
-    assert.equal((await file('README.md')).status, 404);
+    // README.md is committed and unchanged: readable for the review panel, but it has no diff.
+    assert.equal((await file('README.md')).status, 200);
+    assert.equal((await file('README.md', 'diff')).status, 404);
+  });
+
+  test('isSecretFile', () => {
+    for (const p of ['.env', 'a/.env.local', '.env.staging', 'keys/server.key', 'id_rsa', 'x/cert.p12', '.npmrc', 'a/credentials.json', '.docker/config.json', '.git/HEAD', '.shipline/config.yml'])
+      assert.equal(isSecretFile(p), true, p);
+    for (const p of ['README.md', '.env.example', 'id_rsa.pub', 'src/key.ts', 'docs/env.md'])
+      assert.equal(isSecretFile(p), false, p);
   });
 
   test('needs the cookie', async () => {
@@ -481,7 +513,7 @@ describe('a repo with no commits yet', () => {
 // Teams Phase 2, F: the task shape gains `checks` ({ ran_at, stale, results } or null). `stale` compares the
 // recorded fingerprint with the current code's (cached for 5 s per repo, so this test orders its steps to match).
 describe('checks on the task shape (Teams Phase 2)', () => {
-  test('null before a run; then the results with accepted flags, and stale while the code differs from the run', async () => {
+  test('null before a run; then the results, and stale while the code differs from the run', async () => {
     const d = makeRepo({ commitInit: true });
     const scripts = tmpDir('shipline-tasks-scripts-');
     let u;
@@ -491,7 +523,7 @@ describe('checks on the task shape (Teams Phase 2)', () => {
       const cmd = (f) => `'"${process.execPath}" "${path.join(scripts, f)}"'`;
       const cfg = path.join(d, '.shipline', 'config.yml');
       writeFileSync(cfg, readFileSync(cfg, 'utf8').replace('  test: ""\n  lint: ""\n', `  test: ${cmd('pass.js')}\n  lint: ${cmd('fail.js')}\n`));
-      assert.equal(stage(d, ['start', '--workflow', 'small', '--title', 'Checked'], 'c1').code, 0);
+      assert.equal(stage(d, ['start', '--title', 'Checked'], 'c1').code, 0);
       u = await startUi(d);
       const task = async () => (await api(u, 'GET', '/api/tasks')).json.tasks.find((t) => t.slug === 'checked');
       assert.equal((await task()).checks, null, 'no run yet');
@@ -499,29 +531,107 @@ describe('checks on the task shape (Teams Phase 2)', () => {
       assert.equal(stage(d, ['check'], 'c1').code, 1);
       const mf = path.join(storeOf(d), 'tasks', 'checked', 'manifest.json');
       const m = JSON.parse(readFileSync(mf, 'utf8'));
-      // The developer accepted the lint failure for this run (as `advance` stores it on the stage).
-      m.stages.find((s) => s.id === 'verify').accepted = { names: ['lint'], fingerprint: m.checks.fingerprint, ran_at: m.checks.ran_at };
-      writeFileSync(mf, JSON.stringify(m, null, 2));
       // The code changes after the run, before the server first computes the current fingerprint.
       writeFileSync(path.join(d, 'src', 'a.js'), 'export const a = 5;\n');
       let t = await task();
       assert.deepEqual(Object.keys(t.checks).sort(), ['ran_at', 'results', 'stale']);
       assert.equal(t.checks.ran_at, m.checks.ran_at);
       assert.equal(t.checks.stale, true);
-      assert.deepEqual(t.checks.results.map((r) => Object.keys(r).sort()), [0, 1].map(() => ['accepted', 'command', 'duration_ms', 'exit', 'name', 'tail']));
-      assert.deepEqual(t.checks.results.map((r) => [r.name, r.exit, r.accepted, r.tail]), [['test', 0, false, 'ok'], ['lint', 2, true, 'lint says no']]);
+      assert.deepEqual(t.checks.results.map((r) => Object.keys(r).sort()), [0, 1].map(() => ['command', 'duration_ms', 'exit', 'name', 'tail']));
+      assert.deepEqual(t.checks.results.map((r) => [r.name, r.exit, r.tail]), [['test', 0, 'ok'], ['lint', 2, 'lint says no']]);
       assert.equal(t.checks.results[0].command, m.checks.results[0].command);
       assert.equal(typeof t.checks.results[0].duration_ms, 'number');
 
-      // A new run on the current (changed) code: not stale, and the old acceptance no longer applies.
+      // A new run on the current (changed) code: not stale.
       assert.equal(stage(d, ['check'], 'c1').code, 1);
       t = await task();
       assert.equal(t.checks.stale, false);
-      assert.deepEqual(t.checks.results.map((r) => [r.name, r.accepted]), [['test', false], ['lint', false]]);
+      assert.deepEqual(t.checks.results.map((r) => r.name), ['test', 'lint']);
     } finally {
       if (u) await u.close();
       removeDir(d);
       removeDir(scripts);
+    }
+  });
+});
+
+describe('chat redesign fields: Task.key, branch and diffStat', () => {
+  test('a task started from a ticket carries its key; one without carries null', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      assert.equal(stage(d, ['start', '--title', 'Add todos', '--ticket', 'PROJ-12'], 'k1').code, 0);
+      assert.equal(stage(d, ['start', '--title', 'No ticket'], 'k2').code, 0);
+      u = await startUi(d);
+      const r = await api(u, 'GET', '/api/tasks');
+      const byTitle = (t) => r.json.tasks.find((x) => x.title === t);
+      assert.equal(byTitle('Add todos').key, 'PROJ-12');
+      assert.equal(byTitle('No ticket').key, null);
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+
+  test('branch is the checked-out branch, and null on a detached HEAD', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/PROJ-12-todos');
+      u = await startUi(d);
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branch, 'feat/PROJ-12-todos');
+      git(d, 'checkout', '-q', '--detach');
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branch, null);
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+
+  test('diffStat: from the task base_commit to the working tree (commits included), else the uncommitted totals against HEAD', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      assert.equal(stage(d, ['start', '--title', 'Counted'], 'd1').code, 0);
+      const manifestFile = path.join(storeOf(d), 'tasks', 'counted', 'manifest.json');
+      const base = JSON.parse(readFileSync(manifestFile, 'utf8')).task.base_commit;
+      assert.match(base, /^[0-9a-f]{7,}$/);
+      u = await startUi(d);
+      const get = async () => {
+        clearDiffStatCache();
+        const r = await api(u, 'GET', '/api/tasks');
+        return { top: r.json.diffStat, task: r.json.tasks.find((t) => t.slug === 'counted').diffStat };
+      };
+      assert.deepEqual(await get(), { top: { additions: 0, deletions: 0 }, task: { additions: 0, deletions: 0 } });
+
+      // A committed change: the task counts it, the uncommitted totals do not.
+      writeFileSync(path.join(d, 'src', 'a.js'), 'export const a = 1;\nexport const b = 2;\nexport const c = 3;\n');
+      git(d, 'add', 'src/a.js');
+      git(d, 'commit', '-q', '-m', 'work');
+      let r = await get();
+      assert.deepEqual(r.top, { additions: 0, deletions: 0 });
+      assert.deepEqual(r.task, { additions: 2, deletions: 0 }, 'the two lines added by the commit');
+
+      // An uncommitted edit and an untracked file add to the task's totals and form the top-level ones.
+      writeFileSync(path.join(d, 'src', 'a.js'), 'export const a = 1;\nexport const b = 2;\n');
+      writeFileSync(path.join(d, 'new.txt'), 'one\ntwo\n');
+      r = await get();
+      assert.deepEqual(r.top, { additions: 2, deletions: 1 }, 'against HEAD: new.txt added, one line of a.js removed');
+      assert.deepEqual(r.task, { additions: 3, deletions: 0 }, 'against base_commit: one line of a.js and new.txt added');
+
+      // A base_commit that is not in the repo: null for the task, the top-level totals stay.
+      const m = JSON.parse(readFileSync(manifestFile, 'utf8'));
+      m.task.base_commit = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+      writeFileSync(manifestFile, JSON.stringify(m, null, 2));
+      r = await get();
+      assert.equal(r.task, null);
+      assert.deepEqual(r.top, { additions: 2, deletions: 1 });
+      delete m.task.base_commit;
+      writeFileSync(manifestFile, JSON.stringify(m, null, 2));
+      assert.equal((await get()).task, null, 'a missing base_commit is null too');
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
     }
   });
 });

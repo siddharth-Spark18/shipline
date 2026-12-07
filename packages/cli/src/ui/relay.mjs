@@ -1,6 +1,6 @@
 // The permission relay: a standalone MCP stdio server that `claude` starts (--mcp-config). It exposes one
 // tool, `approve`, and passes each call to the UI server and the developer's answer back. It applies no
-// policy: it reads no stage state, workflow files or config. Node 20+, no dependencies.
+// policy: it reads no task progress or config. Node 20+, no dependencies.
 //
 // The wait uses node:http with no timeout, because the built-in global request API stops waiting for response
 // headers after 300 s and a developer may take longer than that to answer.

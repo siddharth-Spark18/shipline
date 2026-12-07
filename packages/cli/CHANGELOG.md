@@ -4,6 +4,180 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-11-30
+
+One standard, guided path replaces the nine workflow files. **The hook contract (INTERFACE) is now 3** and the task
+manifest is version 2: `upgrade` rewrites the hooks, closes your open 2.x tasks and migrates your rules; restart running
+Claude Code sessions afterwards.
+
+### The standard path
+
+- **Every task follows the same nine steps**, each scaled to the size of the task: `understand`, `explore`, `plan`,
+  `build`, `test`, `verify`, `review`, `pr` and `followup`. Claude skips a step only with a reason; a small change still
+  goes through the path with a one-line plan. The task type (`feat`, `fix`, `chore`, `docs` or `refactor`) is picked by
+  Claude: it fills `{type}` in `branch_pattern` and prefixes the commit.
+- **`stage.mjs`** has new commands: `start --title … [--ticket KEY] [--type …]`, `step <id>`, `step <id> --skip "<reason>"`,
+  `finish`, plus `status`, `resume`, `abandon`, `check` and `explain` as before. `start` and `step` print the step's
+  section of `.claude/skills/shipline-workflow/rules.md`, read when the command runs. Going past a pending step is refused
+  with a message naming the steps; moving back is allowed. `workflows`, `advance`, `skip`, `side`, `reopen`, `flag`,
+  `pr-summary`, `validate` and `draft` are gone, and `abandon` no longer asks a question.
+- **Two recorded answers:** at `plan` Claude asks "Approve this plan and start building?" and at `pr` "Ready to commit
+  and raise the PR?", word for word. `record-answer.mjs` stores the answer and its time in the task; the task panel shows
+  "Plan approved by you" and "Commit approved". Nothing is blocked by an answer. At `verify` Claude always asks whether
+  to run the QA agent.
+- **Tickets** are fetched with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can fetch one, Claude
+  asks you to paste it. The `tracker` setting is gone.
+- **No hook blocks a step order.** `guard.mjs` keeps the guardrails (rails, protected paths), the protection of the
+  store's progress files, the non-interactive ask-to-deny and the decision record for `explain`. Stage blocks, the side
+  pass and the setup nudge are removed.
+- **PR follow-up** (only when you ask): Claude reads the PR's comments and checks with `gh`, and before the first fix asks
+  once whether to push fixes as it goes or ask before each push. It never resolves others' threads or merges.
+
+### Plan and wireframes in the repo
+
+- **A task's plan and wireframes are written to `docs/plans/<task>.md` and `docs/plans/<task>.wireframes.html`**, are
+  committed with the PR, and the PR description links them. `brief.md`, `verification.md` and the session state stay in
+  `~/.shipline`. The new `plans_dir` key in `config.yml` picks the folder; `plans_dir: false` keeps them in the task
+  folder as before. `stage.mjs start` records the paths in the manifest (`task.docs`) and prints them; a name that
+  already exists in the checkout gets `-2`, `-3`, ... and nothing is overwritten. Tasks started earlier keep reading
+  `plan.md` from the task folder.
+- **The task's own plan and wireframes are always in scope:** `stage.mjs check` never lists them as outside the plan.
+  They count in the commit fingerprint like any file.
+- **Setup** has a Plans folder field and a "Keep plans out of the repo" switch; an invalid folder (absolute, `..`,
+  `.git/`, `.shipline/`, `.ssh/`, `.aws/`) is an inline error, and the hooks fall back to `docs/plans`.
+- **The task panel and the review panel** open the repo copy; the plan auto-opens from it at the approval question.
+
+### Install, upgrade and the UI
+
+- **`init` asks nothing.** It detects the commands, installs the defaults and installs `wireframe-proposer` only when a UI
+  is detected. `--terminal` and the browser wizard are removed; `--yes` is accepted and does nothing; `--dry-run` still
+  previews. The UI's install screen is one summary (detected commands and the file list) with an Install button.
+- **Installed footprint is smaller:** no `.shipline/workflows/`, no `.shipline/rules/`, no `.shipline/bin/shipped/`, no
+  `ci-check.mjs` or `workflow-check.mjs`, no `researcher` agent, no `shipline-workflow-designer` skill, no
+  `.github/workflows/shipline.yml`. The per-step rules are one file, `.claude/skills/shipline-workflow/rules.md`.
+- **`config.yml`** drops `tracker`, `confirmations`, `fail_first`, `ci`, `setup` and `non_interactive`; `commands`, `rails`,
+  `rails_commands`, `protected_paths`, `scope_check`, `branch_pattern`, `stale_task_days` and `skills` stay.
+- **The task panel** shows the nine steps (done, current, pending, skipped with the reason), the two recorded answers, the
+  documents (`brief.md`, `plan.md`, `verification.md`) and the check results. Chat rows and the overview show the task type.
+  Setup keeps commands, guardrails, agents and skills, phone access and appearance; the Workflows area, the stage and
+  workflow editors, drafts, the CI check, the per-stage rules editor and the tracker notice are removed.
+- **The CI check is removed** (the `ci-check.mjs` script, its GitHub workflow template and the Setup CI page).
+- **No runtime dependencies:** `@inquirer/prompts` is dropped, since `init` no longer asks anything.
+
+### The chat redesign and the Jira ticket picker
+
+- **A calm, document-like chat.** Claude's text flows unboxed in a centered column and your messages are bubbles.
+  Consecutive tool calls become one quiet activity line ("Ran 3 commands, edited 2 files") that expands to the calls; a
+  group with a blocked or denied call starts open. A finished turn ends with "Worked for 32s" (click it to open every
+  group of the turn), a shimmering working line shows what Claude is doing, notices are quiet inline lines (errors stay
+  red), and a thin minimap rail of your messages jumps around long chats.
+- **One floating composer** with **+** (attach), the mode chip, the model and effort chip, the context ring and one round
+  Send/Stop button. Permission and question prompts are a card attached to its top edge.
+- **A slim top bar** with the ticket chip (links to Jira), the step chip ("Plan · 3/9"), the branch, the pull request
+  (`GET /api/pr`, from `gh`), an "Open in editor" button (VS Code, Cursor, Windsurf or VS Code Insiders, chosen in Setup,
+  Appearance), the … menu and the toggles. `GET /api/tasks` gains `branch`, `diffStat` and, per task, `key` and `diffStat`.
+- **A floating task card** with Task, Changes (`<branch> · +N −M` from the task's base commit) and Documents tabs; below
+  1200 px it overlays the chat, and on a phone it is a full-screen sheet.
+- **Pick a Jira ticket on New chat.** With a Jira MCP server connected in Claude Code, New chat lists your open tickets
+  (search, Refresh, two-column tiles) above the message box; picking one fills it with `Work on PROJ-12: <title>`. Each
+  fetch is one internal Haiku `claude -p` run limited to Jira's read and search tools (the one documented exception to
+  "the UI never passes `--allowedTools`", never used for chats), cached for 15 minutes in
+  `~/.shipline/jira-tickets.json`. Shipline stores no Jira credential.
+- **`jira_project`** (optional, in `config.yml`, shipped commented out) limits the list to one Jira project; Setup edits
+  it. The hooks ignore it.
+
+### Parallel chats in worktrees, the review panel, polished options and accessibility
+
+- **Several chats in one project at once.** The first chat uses the checkout; a chat started while another is active gets
+  its own git worktree, made for it: `git worktree add -b chat/<6 hex> <repo>.worktrees/chat-<6 hex> origin/<default>`
+  (the local default branch with no remote; a 10 s best-effort `git fetch` first). Untracked `.env`, `.env.local` and
+  `.env.*` files are copied (mode 0600), nothing else. It needs `.shipline/config.yml` committed on the branch it starts
+  from (otherwise `409 worktree-no-shipline`: "Commit Shipline to main first so worktree chats get its hooks"); a bare
+  repo or no git keeps today's `409 chat-active`. One line is put in front of the first message naming the worktree and
+  branch (the UI never passes `--append-system-prompt`). A failure removes the half-made worktree (`500 worktree-failed`).
+- **Each worktree is its own project** in `projects.json` (`worktreeOf`, `chatWorktree`), with its own chat lock
+  (`lock-<id>.json` in the shared store; the checkout keeps `lock.json`), repo context, watchers and events. Chats are
+  listed under their main project with the branch and a **worktree** badge; worktree projects are hidden from the
+  pickers, All projects and the project cards. `GET /api/projects` gains `worktreeOf`, `GET /api/chats` gains
+  `mainRepoId`, `worktree` and `worktreeRemoved`, `POST /api/chats` answers `{ id, repoId }`, `GET /api/chats/new-info`
+  is new, and `POST /api/chats/:id/stop` takes `{ removeWorktree, force }`.
+- **A new chat also gets a worktree when the checkout has uncommitted work** (tracked changes or untracked files; an
+  untracked `.env` alone doesn't count), so it never starts on top of another task's changes. **Resume** on an
+  unfinished task keeps the chat in the checkout (`POST /api/chats` takes `inCheckout: true`). When no worktree can be
+  made, the chat starts in the checkout as before. `GET /api/chats/new-info` gains `checkoutDirty`.
+- **A UI chat is not bound to the branch's open task on its own.** The session-start hook skips its auto-bind when
+  `SHIPLINE_UI_CHAT=1` (set for every UI chat) and lists the task to offer instead; the chat gets a task when it runs
+  `stage.mjs start` or `resume`. The chat's card shows only its current task.
+- **Toasts in the app's colours** (card surface, border and a coloured stripe per kind; no more bright rich colours),
+  bottom right and lifted clear of the composer and the review panel's approval bar. The notifications banner is now
+  one of them; **Turn on** always closes it and says what happened, including when the browser didn't ask.
+- **Ending a worktree chat** asks "Also remove its worktree?", ticked only when nothing is uncommitted and the branch is
+  merged into the default branch or pushed (or has no changes). Removal is `git worktree remove`, then
+  `git branch -d chat/<id>` only when no other worktree has it checked out (never `-D`; the task branch is never
+  deleted), then the registry entry and the empty `.worktrees` folder. **Health** lists the worktrees (branch, path, disk
+  use, chat state, safe or not) with **Remove** (`GET /api/worktrees`, `DELETE /api/worktrees/:repoId`); a folder
+  deleted by hand is pruned from git and the registry.
+- **A review panel** replaces the modal file viewer, diff dialogs and image dialog. The task card grows into a wide,
+  full-height panel (drag handle 35 to 75%, kept per browser; full width; Back; Close; Esc collapses) showing task
+  documents (Markdown, `wireframes.html` in a sandboxed iframe), a changed file's diff (unified or split, with `j` and `k`
+  to step through the changes), any file in the repo, changed or not, read-only up to 2 MB, never `.env` and other secrets, `.git/` or `.shipline/`
+  (with a File / Diff switch), and images (fit or 100%). File
+  paths in Claude's text and Edit, Write and Read rows open there. `GET /api/file` takes `?raw=1` for HTML and images
+  (under `Content-Security-Policy: sandbox`; scripts allowed for HTML only).
+- **It opens by itself** for the plan question (on `plan.md`), "Ready to commit and raise the PR?" (on the diff) and a
+  written `verification.md` or `wireframes.html`, without moving focus, with a polite announcement, and not again for
+  something you closed. Prompts carry `fixed: 'plan' | 'commit'`, set by the server from the repo's own `FIXED_QUESTIONS`.
+  An **approval bar** at the panel's foot answers the same pending prompt as the composer card. Selecting text offers
+  **Ask Claude about this** (a quote in the composer; nothing is sent). A phone gets a full-screen sheet.
+- **Compact choice rows** for permission prompts (a radio group: arrows move, Enter or 1 to 4 chooses, the rule in mono,
+  Esc acts only on the Deny row) and questions (Recommended mark, option preview, real checkboxes with Submit, an inline
+  Other field). Setup fields share one layout (label, control, one line of help, an inline linked error), sections are
+  cards, and a sticky bar at the bottom shows "N unsaved changes · Discard · Save".
+- **WCAG 2.1 AA.** A skip link and landmarks, a 3:1 focus ring in every palette and theme, named icon buttons, linked
+  field errors, live regions for finished replies, the working line (throttled), a waiting prompt and the auto-opened
+  panel, inert page content behind modals, reduced-motion support, and `pnpm a11y` (axe-core over every page and state in
+  headless Chromium, light and dark, mocha and graphite; `playwright-core` and `axe-core` are root devDependencies and
+  CI runs it). See `docs/accessibility.md`.
+
+### The task panel, the Preview tab and the PR link
+
+- **One compact task panel.** A single header row (Task, Changes, Documents and Preview tabs with a sliding underline,
+  an expand button and Close) in the compact card, the expanded panel and the phone sheet; no title, ticket, branch or
+  diff counts repeated from the chat header. A slim Back row shows only while a document, file or diff is open. The Task
+  tab opens on the two approvals, then the steps on one continuous rail with a tinted block for the current step; Commit &
+  PR and PR follow-up show **PR #n · Open** with its state. At 720 px or wider the expanded panel puts the steps on the
+  left and the current step's document on the right. The Documents tab has a row per document (step chip, updated time,
+  repo path), documents use a compact type scale and task lists show a tick or an empty box. The current step's dot beats
+  while Claude works and pulses amber while it waits; the panel, tabs, documents and approval bar move in 120 to 200 ms,
+  and all of it is off with reduced motion.
+- **Preview tab and `commands.dev`.** New `commands.dev` in `config.yml` (Setup, Commands, Dev server; `init` fills it from
+  `package.json`; `check` never runs it). Start runs it per chat in its checkout or worktree with a free `PORT`, finds the
+  printed localhost URL, keeps the last 500 lines in memory and offers Open and an optional embedded preview (not when the
+  app sends `X-Frame-Options` or a `frame-ancestors` other than `*`; Shipline never proxies the app). Stop, ending the
+  chat, removing its worktree and shutting down the UI all stop it. New `GET`, `POST` and `DELETE /api/chats/:id/dev`, and
+  SSE `chat` events `dev` and `dev-log`. `stage.mjs` prints the dev URL at Verify while one runs, and `rules.md` tells
+  Claude to use it.
+- **The PR link appears at once.** When a Bash call running `gh pr create` finishes in the chat, the UI asks for the PR
+  right away; `GET /api/pr` takes `?fresh=1` to skip its 2-minute cache.
+
+### Upgrading from 2.x
+
+`npx @forgeyard/shipline@latest upgrade` (preview first with `--dry-run`; running it twice is a no-op):
+
+- removes `.shipline/workflows/` (an edited workflow is named in the preview: its content can be moved into `rules.md` by
+  hand), `.shipline/bin/shipped/`, `ci-check.mjs` and `workflow-check.mjs`, and the designer skill and the researcher
+  agent when you did not edit them;
+- removes `.github/workflows/shipline.yml` only when it is unedited; an edited copy is kept, with a note that it no
+  longer does anything and can be deleted;
+- carries the `.shipline/rules/*.md` files you edited into the matching step section of `rules.md`, under "From your old
+  rules (review)" (unedited ones are dropped; a rules file with no matching step goes under "Other old rules (review)"),
+  then removes `.shipline/rules/`;
+- removes the dropped `config.yml` keys, printing each one, and keeps the rest byte for byte;
+- closes your open 2.x tasks ("Closed by the 3.0 upgrade"). They are listed as abandoned, `resume` refuses them with
+  "This task was started on a workflow from Shipline 2.x; start a new task.", and the UI shows their old stages as plain
+  text.
+- A repo on a pre-1.0 Shipline is refused as before. `uninstall` also removes the 2.x leftovers.
+
 ## [2.2.0] - 2026-11-20
 
 Fixes to enforcement: a bugfix can get past Reproduce, Verify no longer loops on checks that write files, a crashing

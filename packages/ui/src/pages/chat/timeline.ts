@@ -6,6 +6,18 @@ import type { ChatEntry, NoticeLevel } from '@/lib/types';
 
 export type { NoticeLevel };
 
+/** One tool call, as `buildItems` folds it from its tool_use and tool_result entries. */
+export interface ToolItem {
+  kind: 'tool';
+  id: string;
+  name: string;
+  input: unknown;
+  result?: { text: string; isError: boolean };
+  outcome?: 'blocked' | 'denied';
+  /** The turn ended, was interrupted, or the chat stopped before this call got a result. */
+  cancelled?: boolean;
+}
+
 export type Item =
   /** `images` are image references (GET /api/chats/<id>/images/<ref>), shown lazily. */
   | { kind: 'user'; id: string; text: string; images?: string[] }
@@ -32,19 +44,162 @@ export type Item =
       /** True while the text still comes from `stream_event` partials; the final message replaces it. */
       streaming?: boolean;
     }
-  | {
-      kind: 'tool';
-      id: string;
-      name: string;
-      input: unknown;
-      result?: { text: string; isError: boolean };
-      outcome?: 'blocked' | 'denied';
-      /** The turn ended, was interrupted, or the chat stopped before this call got a result. */
-      cancelled?: boolean;
-    }
+  | ToolItem
+  /** Consecutive tool calls with no assistant text between them, shown as one quiet line that expands to its calls. */
+  | ActivityItem
+  /** "Worked for 32s": the end of a finished turn that ran tools. `groupIds` are that turn's activity groups. */
+  | { kind: 'worked'; id: string; durationMs: number; groupIds: string[] }
   | { kind: 'notice'; id: string; level: NoticeLevel; text: string }
   /** A compact summary: shown as a collapsed "Conversation compacted" notice. */
   | { kind: 'compact'; id: string; text: string };
+
+/** What a tool call did, for the one-line summary of a group. */
+export type ToolKind = 'command' | 'edit' | 'read' | 'web' | 'agent' | 'mcp' | 'other';
+
+/** Tool name to kind. `mcp__<server>__<tool>` is `mcp` (the server's name is shown); any other name is `other` ("Used <tool>"). */
+export const TOOL_KINDS: Record<string, ToolKind> = {
+  Bash: 'command',
+  Edit: 'edit',
+  MultiEdit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  Read: 'read',
+  Glob: 'read',
+  Grep: 'read',
+  WebSearch: 'web',
+  WebFetch: 'web',
+  Agent: 'agent',
+  Task: 'agent',
+};
+
+export const kindOfTool = (name: string): ToolKind =>
+  TOOL_KINDS[name] ?? (name.startsWith('mcp__') ? 'mcp' : 'other');
+
+/** The MCP server a tool belongs to, as it reads in a summary: Atlassian and Jira servers are "Jira". */
+export function mcpServerLabel(toolName: string): string {
+  const server = /^mcp__(.+?)__/.exec(toolName)?.[1] ?? toolName;
+  if (/atlassian|jira/i.test(server)) return 'Jira';
+  return (
+    server
+      .replace(/^claude_ai_/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim() || server
+  );
+}
+
+/** A group of tool calls. `kinds` keep the order each first appeared in; `flags` list the blocked or denied outcomes. */
+export interface ActivityItem {
+  kind: 'activity';
+  id: string;
+  tools: ToolItem[];
+  /** Distinct kind keys in order of first appearance (`command`, `edit`, `mcp:Jira`, `other:TodoWrite`, ...). */
+  kinds: string[];
+  /** The first kind, for the icon. */
+  first: ToolKind;
+  summary: string;
+  flags: ('blocked' | 'denied')[];
+  /** A call has no result yet and was not cancelled. */
+  running: boolean;
+}
+
+const plural = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
+
+const editedPath = (input: unknown): string => {
+  if (!isRec(input)) return '';
+  return asStr(input.file_path) ?? asStr(input.notebook_path) ?? '';
+};
+
+/** "Ran 3 commands, edited 2 files": one phrase per kind in the order they first appear, joined with commas. */
+export function summarizeTools(tools: ToolItem[]): { kinds: string[]; summary: string } {
+  const order: string[] = [];
+  const count = new Map<string, number>();
+  const files = new Map<string, Set<string>>();
+  const names = new Map<string, string>();
+  for (const t of tools) {
+    const kind = kindOfTool(t.name);
+    const key =
+      kind === 'mcp'
+        ? `mcp:${mcpServerLabel(t.name)}`
+        : kind === 'other'
+          ? `other:${t.name}`
+          : kind;
+    if (!count.has(key)) order.push(key);
+    count.set(key, (count.get(key) ?? 0) + 1);
+    names.set(key, key.slice(key.indexOf(':') + 1));
+    if (kind === 'edit') {
+      const set = files.get(key) ?? new Set<string>();
+      set.add(editedPath(t.input) || t.id);
+      files.set(key, set);
+    }
+  }
+  const phrases = order.map((key) => {
+    const n = count.get(key) ?? 1;
+    if (key === 'command') return `Ran ${plural(n, 'a command', 'commands')}`;
+    if (key === 'edit') return `Edited ${plural(files.get(key)?.size ?? n, 'a file', 'files')}`;
+    if (key === 'read') return `Read ${plural(n, 'a file', 'files')}`;
+    if (key === 'web') return 'Searched the web';
+    if (key === 'agent') return `Ran ${plural(n, 'an agent', 'agents')}`;
+    return `Used ${names.get(key)}`;
+  });
+  const summary = phrases
+    .map((p, i) => (i === 0 ? p : p.charAt(0).toLowerCase() + p.slice(1)))
+    .join(', ');
+  return { kinds: order, summary };
+}
+
+function makeActivity(tools: ToolItem[]): ActivityItem {
+  const { kinds, summary } = summarizeTools(tools);
+  const flags: ActivityItem['flags'] = [];
+  if (tools.some((t) => t.outcome === 'blocked')) flags.push('blocked');
+  if (tools.some((t) => t.outcome === 'denied')) flags.push('denied');
+  return {
+    kind: 'activity',
+    id: `a:${tools[0].id}`,
+    tools,
+    kinds,
+    first: kindOfTool(tools[0].name),
+    summary,
+    flags,
+    running: tools.some((t) => !t.result && !t.cancelled),
+  };
+}
+
+/** A question to the developer is a conversation line of its own, never part of a group. */
+const isGroupable = (it: Item): it is ToolItem =>
+  it.kind === 'tool' && it.name !== 'AskUserQuestion';
+
+/**
+ * Folds runs of consecutive tool items into activity items. A `worked` placeholder (one per finished turn, from its
+ * result) keeps its place only when the turn ran tools, and then lists that turn's groups.
+ */
+function groupActivity(items: Item[]): Item[] {
+  const out: Item[] = [];
+  let run: ToolItem[] = [];
+  let turnGroups: string[] = [];
+  const flush = () => {
+    if (run.length === 0) return;
+    const a = makeActivity(run);
+    turnGroups.push(a.id);
+    out.push(a);
+    run = [];
+  };
+  for (const it of items) {
+    if (isGroupable(it)) {
+      run.push(it);
+      continue;
+    }
+    flush();
+    if (it.kind === 'worked') {
+      if (turnGroups.length > 0) out.push({ ...it, groupIds: turnGroups });
+      turnGroups = [];
+      continue;
+    }
+    if (it.kind === 'user') turnGroups = [];
+    out.push(it);
+  }
+  flush();
+  return out;
+}
 
 export interface ChatResult {
   costUsd?: number;
@@ -114,7 +269,7 @@ export function buildItems(
         break;
       case 'tool_use': {
         const at = toolAt.get(e.id);
-        const item: Item = { kind: 'tool', id: e.id, name: e.name, input: e.input };
+        const item: ToolItem = { kind: 'tool', id: e.id, name: e.name, input: e.input };
         if (at !== undefined) out[at] = { ...(out[at] as Item), ...item };
         else {
           toolAt.set(e.id, out.length);
@@ -148,12 +303,33 @@ export function buildItems(
       case 'compact':
         out.push({ kind: 'compact', id: `e${e.pos}`, text: e.text });
         break;
+      case 'result':
+        // The end of a turn: groupActivity keeps this only when the turn ran tools.
+        if (typeof e.result.durationMs === 'number' && Number.isFinite(e.result.durationMs))
+          out.push({
+            kind: 'worked',
+            id: `e${e.pos}`,
+            durationMs: e.result.durationMs,
+            groupIds: [],
+          });
+        break;
       default:
-        break; // result and unknown types: nothing to show here
+        break; // unknown types: nothing to show here
     }
     flushShells(e.pos);
   }
   while (s < shells.length) out.push(shells[s++]);
+  return groupActivity(out);
+}
+
+/** The user messages, for the minimap: one tick each, with the first line of the text. */
+export function userAnchors(items: Item[]): { id: string; label: string }[] {
+  const out: { id: string; label: string }[] = [];
+  for (const it of items) {
+    if (it.kind !== 'user') continue;
+    const first = it.text.split('\n').find((l) => l.trim() !== '') ?? '';
+    out.push({ id: it.id, label: first.trim() || 'Image' });
+  }
   return out;
 }
 

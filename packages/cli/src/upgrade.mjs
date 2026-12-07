@@ -1,20 +1,23 @@
 // `shipline upgrade`: brings a repo that already has Shipline up to this version: refreshes the files Shipline
-// owns that the team has not edited, and the shared CLAUDE.md block and settings entries. Never commits.
+// owns that the team has not edited, and the shared CLAUDE.md block and settings entries. From 2.x it also migrates to the
+// standard path (3.0): removes the workflows and the files that only served them, carries edited rules into rules.md,
+// drops the removed config keys and closes the open 2.x tasks. Never commits.
 // Node 22+, no dependencies.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline/promises';
 import { detectEol, toEol } from '../templates/shipline/bin/lib.mjs';
 import {
-  CI_WORKFLOW, CI_WORKFLOW_TEMPLATE, CLAUDE_MD_KEY, END, PACKAGE_VERSION, SETTINGS_KEY, START, TEMPLATES, VERSION_FILE,
+  CI_WORKFLOW, CLAUDE_MD_KEY, END, PACKAGE_VERSION, SETTINGS_KEY, START, VERSION_FILE,
   canonicalSettingsPart, claudeMdBlock, claudeMdSection, isShiplineHookEntry, ownedTemplateFiles, sha256, templateSettings,
 } from './hashes.mjs';
 import { INTERFACE, compareInterface, isPreOne, preOneMessage, readRepoVersion, semverGt } from './interface.mjs';
 import { mergeSettingsObject, parseSettings } from './init.mjs';
 import { KNOWN_STUB_RULES } from './known-stub-rules.mjs';
 import { listProjects, probeStateOf, registerQuietly } from './registry.mjs';
-import { storeDir } from './store.mjs';
+import { DROPPED_CONFIG_KEYS } from './setup-schema.mjs';
+import { isInside, peekStore, storeDir } from './store.mjs';
 
 const require = createRequire(import.meta.url);
 const KNOWN = require('./known-hashes.json');
@@ -113,32 +116,10 @@ function planFiles(root, version, force) {
     }
   }
 
-  // The optional CI workflow: updated only when the repo has it and it is Shipline's unedited copy; never added.
-  const ciAbs = path.join(root, CI_WORKFLOW);
-  if (existsSync(ciAbs) && lstatSync(ciAbs).isFile()) {
-    const data = readFileSync(CI_WORKFLOW_TEMPLATE);
-    const newHash = sha256(data);
-    const current = readFileSync(ciAbs);
-    const curHash = sha256(current);
-    const knownCopy = Boolean(record && record[CI_WORKFLOW]) || Object.prototype.hasOwnProperty.call(KNOWN[CI_WORKFLOW] || {}, curHash);
-    if (knownCopy) {
-      if (curHash === newHash) {
-        plan.same.push(CI_WORKFLOW);
-        plan.hashes[CI_WORKFLOW] = newHash;
-      } else if (isUnedited(curHash, CI_WORKFLOW, record) || force) {
-        plan.replace.push({ to: CI_WORKFLOW, data, forced: !isUnedited(curHash, CI_WORKFLOW, record) });
-        plan.hashes[CI_WORKFLOW] = newHash;
-      } else {
-        plan.skip.push({ to: CI_WORKFLOW, data, newHash, diff: lineDiff(current.toString('utf8'), data.toString('utf8')) });
-        if (record && record[CI_WORKFLOW]) plan.hashes[CI_WORKFLOW] = record[CI_WORKFLOW];
-      }
-    }
-  }
-
   // Shipline files that this version no longer ships: removed only when unedited.
   const candidates = new Set(record ? Object.keys(record) : Object.keys(KNOWN));
   for (const to of candidates) {
-    if (ownedPaths.has(to) || excluded.has(to) || to === CLAUDE_MD_KEY || to === SETTINGS_KEY || to === CI_WORKFLOW) continue;
+    if (ownedPaths.has(to) || excluded.has(to) || to === CLAUDE_MD_KEY || to === SETTINGS_KEY || to === CI_WORKFLOW || isMigrated(to)) continue;
     const abs = path.join(root, to);
     if (!existsSync(abs) || !lstatSync(abs).isFile()) continue;
     const curHash = sha256(readFileSync(abs));
@@ -210,26 +191,292 @@ function planShared(root, version, force) {
   return shared;
 }
 
+// ---------- the 2.x -> 3.0 migration ----------
+
+// What 3.0 no longer ships under .shipline/: the workflows and everything that only served them. Removed whole.
+const MIGRATED_DIRS = ['.shipline/workflows', '.shipline/bin/shipped', '.shipline/rules'];
+const MIGRATED_FILES = ['.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs'];
+const isMigrated = (to) => MIGRATED_FILES.includes(to) || MIGRATED_DIRS.some((d) => to === d || to.startsWith(`${d}/`));
+
+export const RULES_FILE = '.claude/skills/shipline-workflow/rules.md';
+export const OLD_RULES_HEADING = 'From your old rules (review)';
+const OTHER_RULES_HEADING = 'Other old rules (review)';
+const CLOSED_REASON = 'Closed by the 3.0 upgrade';
+
+// Which section(s) of rules.md each old rules file moves to.
+export const RULE_SECTIONS = {
+  ticket: ['Understand'], questions: ['Understand'], question: ['Understand'], reproduce: ['Understand'],
+  feasibility: ['Explore'], research: ['Explore'],
+  plan: ['Plan'], refactor_plan: ['Plan'], root_cause: ['Plan'], wireframes: ['Plan'], outline: ['Plan'], assess: ['Plan'],
+  implement: ['Build'], fix: ['Build'], write: ['Build'], upgrade: ['Build'], prepare: ['Build'],
+  verify: ['Test', 'Verify'], review: ['Self-review'], pr: ['Commit & PR'], publish: ['Commit & PR'],
+};
+
 const normalizeLf = (text) => toEol(text, '\n');
 const isStubRule = (file, text) => (KNOWN_STUB_RULES[file] || []).includes(sha256(normalizeLf(text)));
 
-// The rules files: an untouched stub (one that matches a shipped version) gets the new default. A file the team
-// edited is never overwritten. Missing files are not added.
-// -> { write: [{ file, text, note }] }
-function planRules(root) {
-  const out = { write: [] };
+function listFilesUnder(root, rel) {
+  const abs = path.join(root, rel);
+  if (!existsSync(abs) || !lstatSync(abs).isDirectory()) return [];
+  const out = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, e.name);
+      if (e.isDirectory()) walk(full);
+      else out.push(path.relative(root, full).split(path.sep).join('/'));
+    }
+  };
+  walk(abs);
+  return out.sort();
+}
+
+// An old rules file as it goes into rules.md: its title and HTML comment dropped, its headings turned into bold text (a
+// heading would end the step's section), outside code fences.
+function cleanRule(text) {
+  const lines = normalizeLf(text).split('\n');
+  const out = [];
+  let fence = false;
+  let sawTitle = false;
+  for (const l of lines) {
+    if (/^ {0,3}(```|~~~)/.test(l)) fence = !fence;
+    if (!fence) {
+      if (/^\s*<!--.*-->\s*$/.test(l)) continue;
+      const h = /^ {0,3}#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*$/.exec(l);
+      if (h) {
+        if (!sawTitle && out.every((x) => x.trim() === '') && /^ {0,3}#[ \t]/.test(l)) {
+          sawTitle = true;
+          continue;
+        }
+        sawTitle = true;
+        out.push(`**${h[1]}**`);
+        continue;
+      }
+    }
+    if (l.trim() !== '') sawTitle = true;
+    out.push(l);
+  }
+  return out.join('\n').trim();
+}
+
+// Appends each item ({ section, file, text }) to the end of its `## <section>` of `markdown`, under a
+// `### From your old rules (review)` subsection (a missing section is added at the end of the file). Keeps the file's line ending.
+export function appendOldRules(markdown, items) {
+  const eol = detectEol(markdown);
+  const lines = normalizeLf(markdown).replace(/\n+$/, '').split('\n');
+  const bySection = new Map();
+  for (const it of items) bySection.set(it.section, [...(bySection.get(it.section) || []), it]);
+  const titleOf = (l) => {
+    const m = /^##[ \t]+(.*?)[ \t]*$/.exec(l);
+    return m ? m[1].trim().toLowerCase() : null;
+  };
+  const block = (list, heading) => [
+    '',
+    `### ${heading}`,
+    '',
+    ...list.flatMap((it, i) => [...(i ? [''] : []), `**${it.file}** (from your old \`.shipline/rules/\`):`, '', ...it.text.split('\n')]),
+  ];
+  for (const [section, list] of bySection) {
+    const heading = section === OTHER_RULES_HEADING ? OTHER_RULES_HEADING : OLD_RULES_HEADING;
+    const start = lines.findIndex((l) => titleOf(l) === section.toLowerCase());
+    if (start < 0) {
+      lines.push('', `## ${section}`, ...block(list, heading));
+      continue;
+    }
+    let end = lines.length;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^##[ \t]/.test(lines[i])) {
+        end = i;
+        break;
+      }
+    }
+    while (end > start + 1 && lines[end - 1].trim() === '') end--;
+    lines.splice(end, 0, ...block(list, heading));
+  }
+  return toEol(lines.join('\n') + '\n', eol);
+}
+
+// The 2.x rules files the team edited, as [{ section, file, text }]: the edited ones only (an untouched stub is dropped).
+function oldRulesCarryOver(root) {
   const dir = path.join(root, '.shipline', 'rules');
-  const tplDir = path.join(TEMPLATES, 'shipline', 'rules');
-  if (existsSync(tplDir)) {
-    for (const f of readdirSync(tplDir).filter((n) => n.endsWith('.md')).sort()) {
-      const cur = readText(path.join(dir, f));
-      if (cur === null || !isStubRule(f, cur)) continue;
-      const next = toEol(readFileSync(path.join(tplDir, f), 'utf8'), detectEol(cur));
-      if (next === cur) continue;
-      out.write.push({ file: f, text: next, note: 'unedited stub replaced by the new default' });
+  const items = [];
+  const dropped = [];
+  if (!existsSync(dir) || !lstatSync(dir).isDirectory()) return { items, dropped };
+  for (const f of readdirSync(dir).filter((n) => n.endsWith('.md')).sort()) {
+    const abs = path.join(dir, f);
+    if (!lstatSync(abs).isFile()) continue;
+    const cur = readFileSync(abs, 'utf8');
+    if (isStubRule(f, cur)) {
+      dropped.push(f);
+      continue;
+    }
+    const text = cleanRule(cur);
+    if (!text) {
+      dropped.push(f);
+      continue;
+    }
+    for (const section of RULE_SECTIONS[f.slice(0, -3)] || [OTHER_RULES_HEADING]) items.push({ section, file: f, text });
+  }
+  return { items, dropped };
+}
+
+// Removes the top-level keys `keys` (with their nested lines, the comment block directly above and one blank line above that)
+// from a config.yml text, leaving every other byte as it is. -> { text, removed: [keys found] }
+export function removeConfigKeys(text, keys) {
+  const lines = text.split(/(?<=\n)/);
+  const body = (l) => l.replace(/\r?\n$/, '');
+  const drop = new Set();
+  const removed = [];
+  const dropRange = (i, end) => {
+    let start = i;
+    while (start > 0 && /^#/.test(body(lines[start - 1])) && !drop.has(start - 1)) start--;
+    if (start > 0 && body(lines[start - 1]).trim() === '' && !drop.has(start - 1)) start--;
+    for (let k = start; k < end; k++) drop.add(k);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^([A-Za-z0-9_.-]+):/.exec(lines[i]);
+    if (!m || !keys.includes(m[1])) continue;
+    removed.push(m[1]);
+    let end = i + 1;
+    while (end < lines.length && /^[ \t]+\S/.test(body(lines[end]))) end++;
+    dropRange(i, end);
+  }
+  // 2.x's shipped config ended with a comment about `setup: done`; with the key gone it describes nothing.
+  if (keys.includes('setup')) {
+    const at = lines.findIndex((l, i) => !drop.has(i) && /^# Set to `done` by \/shipline-setup/.test(l));
+    if (at >= 0) {
+      let end = at + 1;
+      while (end < lines.length && /^#/.test(body(lines[end]))) end++;
+      dropRange(at + 1, at + 1);
+      for (let k = at; k < end; k++) drop.add(k);
+    }
+  }
+  return { text: lines.filter((_, i) => !drop.has(i)).join(''), removed };
+}
+
+// Open 2.x tasks (a version 1 manifest with a stage left, not abandoned) in the repo's store: [{ slug, dir, file }].
+function openLegacyTasks(root) {
+  const store = peekStore(root);
+  const base = store ? path.join(store, 'tasks') : null;
+  const out = [];
+  if (!base || !existsSync(base)) return out;
+  for (const d of readdirSync(base, { withFileTypes: true })) {
+    if (!d.isDirectory()) continue;
+    const file = path.join(base, d.name, 'manifest.json');
+    try {
+      const m = JSON.parse(readFileSync(file, 'utf8'));
+      if (!m || m.version === 2 || !Array.isArray(m.stages) || m.abandoned) continue;
+      if (m.stages.every((st) => st && (st.status === 'done' || st.status === 'skipped'))) continue;
+      out.push({ slug: d.name, dir: path.join(base, d.name), file });
+    } catch {
+      // Not a readable manifest: left alone.
     }
   }
   return out;
+}
+
+// Everything the 3.0 migration would do to this repo (reads files, writes nothing).
+// -> { remove: [{ to }] (files under the dropped folders, plus ci-check and workflow-check), dirs: [folder], workflowNotes,
+//      ci: { action: 'remove' | 'keep' } | null, carry: { items, dropped } , rulesText: new text of rules.md or null,
+//      config: { text, removed } | null, tasks: [...] }
+function planMigration(root, version, force, files) {
+  const mig = { remove: [], dirs: [], workflowNotes: [], ci: null, carry: { items: [], dropped: [] }, rulesText: null, config: null, tasks: [] };
+  for (const d of MIGRATED_DIRS) {
+    const list = listFilesUnder(root, d);
+    if (!list.length && !existsSync(path.join(root, d))) continue;
+    mig.dirs.push(d);
+    for (const to of list) mig.remove.push({ to });
+  }
+  for (const to of MIGRATED_FILES) if (existsSync(path.join(root, to)) && lstatSync(path.join(root, to)).isFile()) mig.remove.push({ to });
+
+  // A workflow the team changed no longer exists: say so, since its content can't be applied any more.
+  for (const to of listFilesUnder(root, '.shipline/workflows').filter((f) => f.endsWith('.yml'))) {
+    const id = path.posix.basename(to, '.yml');
+    const h = sha256(readFileSync(path.join(root, to)));
+    if (!Object.prototype.hasOwnProperty.call(KNOWN[`.shipline/bin/shipped/${id}.yml`] || {}, h)) mig.workflowNotes.push(to);
+  }
+
+  // The 2.x pull-request check: removed only when it is still what Shipline wrote.
+  const ciAbs = path.join(root, CI_WORKFLOW);
+  if (existsSync(ciAbs) && lstatSync(ciAbs).isFile()) {
+    const record = version.files || null;
+    const h = sha256(readFileSync(ciAbs));
+    const known = Object.prototype.hasOwnProperty.call(KNOWN[CI_WORKFLOW] || {}, h);
+    const ours = known || Boolean(record && record[CI_WORKFLOW]);
+    if (ours) mig.ci = { action: known || (record && record[CI_WORKFLOW] === h) || force ? 'remove' : 'keep' };
+  }
+
+  mig.carry = oldRulesCarryOver(root);
+  if (mig.carry.items.length) {
+    const target = path.join(root, RULES_FILE);
+    const pending = [...files.add, ...files.replace].find((f) => f.to === RULES_FILE);
+    const base = pending ? pending.data.toString('utf8') : readText(target);
+    if (base !== null && base !== undefined) mig.rulesText = appendOldRules(base, mig.carry.items);
+  }
+
+  const cfgFile = path.join(root, '.shipline', 'config.yml');
+  const cfgText = readText(cfgFile);
+  if (cfgText !== null) {
+    const r = removeConfigKeys(cfgText, DROPPED_CONFIG_KEYS);
+    if (r.removed.length) mig.config = r;
+  }
+  if (version.interface < INTERFACE) mig.tasks = openLegacyTasks(root);
+  return mig;
+}
+
+const migrationEmpty = (m) =>
+  !m.remove.length && !m.dirs.length && !m.ci && !m.carry.items.length && !m.carry.dropped.length && !m.config && !m.tasks.length;
+
+// Closes the open 2.x tasks: marked abandoned (resume refuses them), and the sessions bound to them are unbound.
+function closeLegacyTasks(root, tasks) {
+  const closed = [];
+  for (const t of tasks) {
+    try {
+      const m = JSON.parse(readFileSync(t.file, 'utf8'));
+      m.abandoned = { at: new Date().toISOString(), reason: CLOSED_REASON };
+      writeFileSync(t.file, JSON.stringify(m, null, 2) + '\n');
+      closed.push(t.dir);
+    } catch {
+      // A manifest that can't be rewritten stays as it is; the UI and hooks list any 2.x manifest as closed anyway.
+    }
+  }
+  if (!closed.length) return;
+  const store = peekStore(root);
+  const stateDir = store ? path.join(store, 'state') : null;
+  if (!stateDir || !existsSync(stateDir)) return;
+  for (const f of readdirSync(stateDir)) {
+    if (!f.endsWith('.json') || f.endsWith('.decision.json')) continue;
+    try {
+      const st = JSON.parse(readFileSync(path.join(stateDir, f), 'utf8'));
+      if (st && typeof st.task_dir === 'string' && closed.some((d) => path.resolve(d) === path.resolve(st.task_dir))) rmSync(path.join(stateDir, f), { force: true });
+    } catch {
+      // Unreadable state: left alone.
+    }
+  }
+}
+
+// The preview lines of what the migration would do (also what `--dry-run` shows).
+function migrationPreview(m) {
+  const lines = [];
+  for (const d of m.dirs) {
+    const n = m.remove.filter((f) => f.to.startsWith(`${d}/`)).length;
+    lines.push(`  - remove   ${d}/ (${n} file${n === 1 ? '' : 's'})${d === '.shipline/workflows' ? ': workflows no longer exist, the standard path replaces them' : ''}`);
+  }
+  for (const f of m.remove.filter((r) => MIGRATED_FILES.includes(r.to))) lines.push(`  - remove   ${f.to}`);
+  for (const n of m.workflowNotes) lines.push(`  ! ${n} was edited. Workflows no longer exist, so its content is gone with the file; move anything you still need into .claude/skills/shipline-workflow/rules.md by hand.`);
+  if (m.ci) {
+    lines.push(
+      m.ci.action === 'remove'
+        ? `  - remove   ${CI_WORKFLOW} (unedited: the CI check no longer exists)`
+        : `  = keep     ${CI_WORKFLOW} (you edited it; it no longer does anything and can be deleted)`,
+    );
+  }
+  if (m.carry.items.length || m.carry.dropped.length) {
+    for (const it of m.carry.items) lines.push(`  ~ carry    .shipline/rules/${it.file} -> "${it.section}" in rules.md, under "${it.section === OTHER_RULES_HEADING ? OTHER_RULES_HEADING : OLD_RULES_HEADING}"`);
+    if (m.carry.dropped.length) lines.push(`  - drop     unedited rules: ${m.carry.dropped.join(', ')}`);
+  }
+  if (m.config) for (const k of m.config.removed) lines.push(`  - config   remove the \`${k}:\` key from .shipline/config.yml (no longer used)`);
+  for (const t of m.tasks) lines.push(`  x close    task ${t.slug} (started on a workflow from Shipline 2.x; marked abandoned: "${CLOSED_REASON}")`);
+  return lines;
 }
 
 // ---------- applying ----------
@@ -291,7 +538,7 @@ class StepError extends Error {
 }
 
 function apply(root, ctx) {
-  const { files, shared, rulesPlan } = ctx;
+  const { files, shared, migration } = ctx;
   let step = 'writing files';
   try {
     for (const f of [...files.add, ...files.replace]) {
@@ -300,6 +547,24 @@ function apply(root, ctx) {
       writeFileSync(abs, f.data);
     }
     for (const f of files.remove) rmSync(path.join(root, f.to), { force: true });
+    for (const d of migration.dirs) rmSync(path.join(root, d), { recursive: true, force: true });
+    for (const f of migration.remove) rmSync(path.join(root, f.to), { force: true });
+    if (migration.ci && migration.ci.action === 'remove') rmSync(path.join(root, CI_WORKFLOW), { force: true });
+    if (migration.rulesText !== null) {
+      mkdirSync(path.dirname(path.join(root, RULES_FILE)), { recursive: true });
+      writeFileSync(path.join(root, RULES_FILE), migration.rulesText);
+    }
+    if (migration.config) writeFileSync(path.join(root, '.shipline', 'config.yml'), migration.config.text);
+    // Folders the removals left empty (the designer skill's, .github/workflows/ when the CI file was all it held).
+    for (const to of [...files.remove, ...migration.remove, ...(migration.ci && migration.ci.action === 'remove' ? [{ to: CI_WORKFLOW }] : [])].map((f) => f.to)) {
+      for (let d = path.dirname(path.join(root, to)); d !== root && isInside(root, d); d = path.dirname(d)) {
+        try {
+          rmdirSync(d); // only succeeds when empty
+        } catch {
+          break;
+        }
+      }
+    }
     for (const c of ctx.conflicts || []) {
       const abs = path.join(root, c.to);
       if (c.choice === 'replace') writeFileSync(abs, c.data);
@@ -311,7 +576,6 @@ function apply(root, ctx) {
       mkdirSync(path.join(root, '.claude'), { recursive: true });
       writeFileSync(path.join(root, '.claude', 'settings.json'), shared.settings.text);
     }
-    for (const r of rulesPlan.write) writeFileSync(path.join(root, '.shipline', 'rules', r.file), r.text);
 
     step = 'writing .shipline/bin/VERSION';
     const newVersion = { package: PACKAGE_VERSION, interface: INTERFACE, files: sortKeys({ ...files.hashes, ...shared.hashes }), excluded: ctx.excluded };
@@ -358,11 +622,11 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
 
   let files;
   let shared;
-  let rulesPlan;
+  let migration;
   try {
     files = planFiles(root, version, force);
     shared = planShared(root, version, force);
-    rulesPlan = planRules(root);
+    migration = planMigration(root, version, force, files);
   } catch (e) {
     console.error(`shipline: ${e.message}`);
     return 1;
@@ -387,7 +651,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
 
   const sharedActions = [shared.claude, shared.settings].filter((s) => s.action !== 'same' && s.action !== 'skip');
   const skipped = [...files.skip, ...(shared.claude.action === 'skip' ? [{ to: 'CLAUDE.md (Shipline block)', diff: shared.claude.diff }] : []), ...(shared.settings.action === 'skip' ? [{ to: '.claude/settings.json (Shipline hook entries and allow rules)', diff: shared.settings.diff }] : [])];
-  const nothingToDo = !files.add.length && !files.replace.length && !files.remove.length && !sharedActions.length && !rulesPlan.write.length && !versionChanged;
+  const nothingToDo = !files.add.length && !files.replace.length && !files.remove.length && !sharedActions.length && migrationEmpty(migration) && !versionChanged;
 
   if (nothingToDo) {
     console.log('Already up to date.');
@@ -412,9 +676,8 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   out.push('', 'Shared files');
   out.push(`  CLAUDE.md block: ${shared.claude.action}`);
   out.push(`  .claude/settings.json (hook entries, allow rules for ~/.shipline): ${shared.settings.action}`);
-  out.push('', 'Rules');
-  for (const r of rulesPlan.write) out.push(`  ~ .shipline/rules/${r.file}: ${r.note}`);
-  if (!rulesPlan.write.length) out.push('  (no changes)');
+  const migrationLines = migrationPreview(migration);
+  if (migrationLines.length) out.push('', 'Standard path (3.0) migration', ...migrationLines);
 
   const warnings = [];
   if (shared.readNotGuarded) {
@@ -464,7 +727,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   for (const c of conflicts) if (c.choice === 'replace') files.hashes[c.to] = c.newHash;
   for (const c of conflicts) if (c.choice === 'delete') delete files.hashes[c.to];
   try {
-    apply(root, { files, shared, rulesPlan, excluded, conflicts });
+    apply(root, { files, shared, migration, excluded, conflicts });
   } catch (e) {
     console.error(`shipline: ${e.message}`);
     return 1;
@@ -476,13 +739,15 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   } catch (e) {
     console.warn(`shipline: ${e.message}`);
   }
+  // The tasks are listed after that move, so the ones that came over from an older store folder are closed too.
+  if (version.interface < INTERFACE) closeLegacyTasks(root, openLegacyTasks(root));
   const sideFiles = conflicts.filter((c) => c.choice === 'new').map((c) => `${c.to}${SIDE_SUFFIX}`);
   if (sideFiles.length) console.log(`\nYour edited files were kept. Merge these by hand, then delete the ${SIDE_SUFFIX} files:\n${sideFiles.map((f) => `  ${f}`).join('\n')}`);
 
   console.log(`\nUpgraded to ${PACKAGE_VERSION} (interface ${INTERFACE}).
 
 Next:
-  - review and commit the changes;
+  - review and commit the changes;${migration.carry.items.length ? '\n  - review "From your old rules (review)" in .claude/skills/shipline-workflow/rules.md (/shipline-setup helps fold it in);' : ''}
   - restart any running Claude Code sessions so they pick up the new hooks.`);
   report.outcome = 'upgraded';
   return 0;

@@ -1,11 +1,11 @@
-# Guardrails and the pull-request check
+# Guardrails
 
-The always-on rails, protected paths, named actions, the Verify scope check, and the CI check for pull requests.
+The always-on rails, protected paths, the protection of task progress, and the scope check.
 
 [Back to the README](../README.md)
 
-Stage blocks only hold back what a stage says to hold back. Guardrails are on in every stage, with or without a
-task, and cover the actions teams most often forbid an AI agent. They are set in `.shipline/config.yml` or in the
+The guardrails are the only hard enforcement Shipline has: no hook blocks a step order. They are on in every step, with
+or without a task, and cover the actions teams most often forbid an AI agent. They are set in `.shipline/config.yml` or in the
 browser UI under Setup, Guardrails. Each rail is `deny` (the call is refused), `ask` (Claude Code's own permission
 prompt shows) or `off`; a rail left out of the file uses its default.
 
@@ -35,7 +35,7 @@ is denied because the destination prints. Writing into a credential file (`> .en
 cover it.
 
 The default branch comes from `origin/HEAD` (else `main`, else `master`) and is cached for ten minutes in the task
-store. If several rails match, the strictest wins: deny over ask over a stage `warn`.
+store. If several rails match, the strictest wins: deny over ask.
 
 **`install_packages`.** About one in five packages an AI suggests doesn't exist, and attackers register those names
 ("slopsquatting"). The rail shows Claude Code's permission prompt, naming the packages, before a command that adds a
@@ -64,44 +64,17 @@ Nothing is looked up on a registry (hooks make no network calls), so the prompt 
 one meant. Existing repos get this rail at `ask` after upgrading, without editing `config.yml`; set
 `rails.install_packages: off` to turn it off.
 
-**Fail-first tests for bugfixes.** `fail_first` asks a bugfix to show a test that fails before the fix. It is off by
-default:
-
-```yaml
-fail_first:
-  level: off          # off | note | section | proof
-  workflows: [bugfix] # each needs a stage with the id `reproduce`
-```
-
-- `note`: when Reproduce starts or is resumed, `stage.mjs` prints a built-in note, before the repo's own rules, telling
-  Claude to write a test that fails on the current code and name it in `reproduction.md`.
-- `section`: the note, and `reproduction.md` must have a `## Failing test` section (with text under it) before Reproduce
-  can finish.
-- `proof`: the note, and `node .shipline/bin/stage.mjs check --expect-fail [test file or name]` must have recorded a
-  failing run. It runs only `commands.test`, with your extra words appended; each may contain only letters, digits and
-  `_ . / : @ = , + -` (no spaces, quotes, shell characters or `..`), because `stage.mjs` runs without a permission
-  prompt. A failing run is recorded in the task ("Failing as expected"); a passing run records nothing, since that
-  test doesn't reproduce the bug. With no `commands.test`, advancing is refused rather than downgraded.
-- When a failing run is recorded, Verify's output and `pr-summary` show "Fail-first: failed before (exit N on
-  `<fingerprint>`), passed after (on `<fingerprint>`)", using the latest test result for the "after". The CI check shows
-  it for information and never fails on it.
-- At Reproduce of a workflow `fail_first` applies to, test files (`test/`, `*.test.*`, `*_test.go`, and the other
-  patterns the scope check treats as tests) can be written even though the Root cause stage blocks edits, so Claude can
-  write the failing test. Source files stay blocked until Root cause is done. With `fail_first: off`, or for a workflow
-  not listed, nothing changes.
-- Skipping Reproduce with `stage.mjs skip --reason "..."` still works (with your confirmation when the stage is
-  required): that is your override. The setting is read when you advance, so it applies from the next Reproduce advance
-  of a task started earlier. Listing a workflow with no `reproduce` stage gives a warning in Setup and does nothing.
-
 **Protected paths.** `protected_paths` is a list of globs relative to the repo root (new installs list migrations,
-infrastructure, Dockerfiles, CI config and lockfiles). Editing one asks first, in any stage, with or without a task,
+infrastructure, Dockerfiles, CI config and lockfiles). Editing one asks first, in any step, with or without a task,
 through the file tools and, best effort, through Bash (`>`, `>>`, `tee`, `sed -i`, `mv`, `cp`, `rm`).
 
-**Named actions.** A stage block can hold back `{ actions: [...] }` instead of a regex: `commit`, `push`, `pr`,
-`merge`, `release`, `deploy`, `migrate`. They match the parsed command, so `git -c user.name=x commit`,
-`cd sub && git commit`, `sudo git commit`, `bash -c 'git commit'` and `npm run release` are all caught. A package
-script counts when its name or its `package.json` body matches. `{ bash: 'regex' }` still works as before. Shipped
-verify stages use `actions: [commit, pr]`.
+**Named actions.** The deploy and migrate rails (and the matching of a commit, push, PR, merge or release) read the parsed
+command, so `git -c user.name=x commit`, `cd sub && git commit`, `sudo kubectl apply`, `bash -c 'git push'` and
+`npm run deploy` are all seen. A package script counts when its name or its `package.json` body matches.
+
+**Task progress is protected.** Claude can't edit a task's `manifest.json` (its steps and the recorded plan and commit
+answers), the session state or the approvals folder in the store, and can't run `record-answer.mjs`: progress changes only
+through `stage.mjs` and your own answers to the two fixed questions. The attempt is denied, with or without a task.
 
 **Credential rail details.** A file name ending in `.example`, `.sample`, `.template` or `.dist` is never a
 credential. Commands that load a credential file into the environment (`source .env`, `. .env`, `--env-file .env`,
@@ -119,26 +92,20 @@ rebase is in progress (markers in the worktree's git dir), any `git commit` (inc
 **Worktrees.** Hooks resolve the repo root from the call's folder (the git toplevel with `.shipline/config.yml`), so a
 Claude Code worktree is its own root, and `.claude/worktrees/**` isn't treated as agent configuration.
 
-**Non-interactive runs and the PR check.** A stage a headless run advanced on passing checks shows as `non_interactive`
-in the PR summary; the PR check fails it as "needs the developer's confirmation" unless `ci.allow_non_interactive: true`
-is set in `config.yml` (default false), in which case it prints "Advanced without a developer answer (checks passed)".
-
 **Non-interactive runs.** With `SHIPLINE_NONINTERACTIVE=1` a guardrail `ask` is returned as a deny ("non-interactive
 run: this needs a developer's approval"). Every deny or ask is recorded; `stage.mjs explain` prints the last one.
 
-**Verify scope check.** `stage.mjs check` also compares the working tree with the merge-base with the default
+**Scope check.** `stage.mjs check` also compares the working tree with the merge-base with the default
 branch (so a rebased branch shows only its own files; the scope line says `since merge-base with main abc1234`), or with the commit the task started from
 (`base_commit`) on the default branch or when no merge-base resolves, and records which changed files are tests (a newly added test file doesn't count), lint config or CI config, and which are not listed in the
-plan's "Files to touch" (lockfiles, `.shipline/` and `.claude/` are ignored). If there are any, finishing the stage
-asks you an extra question, and `pr-summary` shows a Scope line and the two lists. The CI check shows it for
-information and never fails on it. Turn it off with `scope_check: { enabled: false }`; add globs with
-`scope_check.sensitive_extra`.
+`plan.md`'s "Files to touch" (lockfiles, `.shipline/` and `.claude/` are ignored). `check` prints a `Scope:` line and the
+two lists, and the task panel shows them; Claude is asked to tell you plainly what was edited and why. Nothing is blocked
+or asked. Turn it off with `scope_check: { enabled: false }`; add globs with `scope_check.sensitive_extra`.
 
-**Stage blocks and Bash.** A stage's `tools:` blocks (for example "no source edits until Plan is done") also apply to
-Bash commands that write a repo file: `>` and `>>`, `tee`, `sed -i`, `mv`, `cp` and `rm` are checked like a Write to
-that path, with the same `allow_paths`. Writes outside the repo are not checked. Writes Bash makes indirectly
-(`python -c`, `node -e`, `npm run <script>`, editors, build tools) are not detected. Glob isn't gated: it lists file
-names, never their contents.
+**Bash writes.** Bash commands that write a repo file (`>` and `>>`, `tee`, `sed -i`, `mv`, `cp` and `rm`) are checked like a
+Write to that path against `protected_paths` and the agent-config rail. Writes outside the repo are not checked. Writes Bash
+makes indirectly (`python -c`, `node -e`, `npm run <script>`, editors, build tools) are not detected. Glob isn't gated: it
+lists file names only.
 
 **Failure modes.** A hook that crashes (for example a syntax error in `.shipline/bin/lib.mjs`) doesn't block your work,
 but it says so: every hook runs through `.shipline/bin/run-hook.mjs`, which prints "Shipline <hook> hook crashed: ..."
@@ -171,26 +138,3 @@ Claude Code 2.1.318 in headless (`claude -p`) mode, a hook that asked kept the c
 skipped in `auto` or `bypassPermissions`, but headless mode can't show a prompt, so what a person sees in an
 interactive `auto` or `bypassPermissions` session was not checked. If you must not rely on a prompt, set the rail
 to `deny`.
-
-## The pull-request check
-
-`init` can add `.github/workflows/shipline.yml` (the CI check, off unless you pick it). It fails a PR whose
-description has no Shipline summary (paste the output of `stage.mjs pr-summary`; the `ci:` block in `config.yml`
-sets whether the `shipline:skip` label can stand in) or whose summary shows a `block` stage that isn't done.
-
-**It uses the base branch's checker and config.** The workflow checks out the PR head into `head/` and the base
-commit into `base/`. When the base has `.shipline/bin/ci-check.mjs`, it runs that script from `head/` with
-`--config-from ../base`: `config.yml` and the workflow files are read from the base, while the git tree and the checks'
-fingerprint come from the PR. So a PR can't loosen its own check by editing `config.yml` (for example setting
-`ci.missing_block: warn`). The PR that first adds Shipline has no base copy, so its own script runs. It uses the plain
-`pull_request` trigger and needs no secrets, so it also works on PRs from forks.
-
-**A PR can still edit the workflow file itself.** Real enforcement needs two things on GitHub: make the Shipline check
-a required status check in branch protection, and require review from code owners for `.shipline/` and `.github/`. A
-sample `.github/CODEOWNERS`:
-
-```
-# Changes to Shipline's rules and CI need an owner's review.
-/.shipline/   @your-org/platform-team
-/.github/     @your-org/platform-team
-```

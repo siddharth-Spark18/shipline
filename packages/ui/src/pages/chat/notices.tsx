@@ -1,15 +1,13 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect } from 'react';
 import {
   BanIcon,
   BellIcon,
   BellRingIcon,
   CopyIcon,
-  FilePenLineIcon,
   GaugeIcon,
   HandIcon,
   InfoIcon,
   OctagonAlertIcon,
-  PlugZapIcon,
   ShieldAlertIcon,
   ShrinkIcon,
 } from 'lucide-react';
@@ -23,35 +21,19 @@ import {
   notificationsSupported,
   useNotifyState,
 } from '@/lib/notifications';
-import type { QueuedMessage, TicketStatus, WorkflowDraftInfo } from '@/lib/types';
+import type { QueuedMessage } from '@/lib/types';
 import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { DraftReview } from '@/pages/setup/draft-review';
 import type { ChatResult, NoticeLevel } from '@/pages/chat/timeline';
 
-// Each level with a tone gets a coloured left edge and title (--notice-* tokens).
+// Notices are quiet inline lines: an icon, a title and the text. A level with a tone colours its icon and title
+// (--notice-* tokens). Errors (a stopped chat, a missing Claude) stay full red alerts, below.
 const NOTICE: Record<NoticeLevel, { title: string; icon: typeof InfoIcon; tone?: string }> = {
-  blocked: {
-    title: 'Shipline blocked',
-    icon: ShieldAlertIcon,
-    tone: 'border-l-4 border-l-notice-blocked text-notice-blocked',
-  },
-  reminder: {
-    title: 'Shipline reminder',
-    icon: BellIcon,
-    tone: 'border-l-4 border-l-notice-reminder text-notice-reminder',
-  },
+  blocked: { title: 'Shipline blocked', icon: ShieldAlertIcon, tone: 'text-notice-blocked' },
+  reminder: { title: 'Shipline reminder', icon: BellIcon, tone: 'text-notice-reminder' },
   notice: { title: 'Shipline notice', icon: InfoIcon },
-  denied: {
-    title: 'You denied',
-    icon: HandIcon,
-    tone: 'border-l-4 border-l-notice-denied text-notice-denied',
-  },
-  'usage-limit': {
-    title: 'Usage limit',
-    icon: GaugeIcon,
-    tone: 'border-l-4 border-l-notice-blocked text-notice-blocked',
-  },
+  denied: { title: 'You denied', icon: HandIcon, tone: 'text-notice-denied' },
+  'usage-limit': { title: 'Usage limit', icon: GaugeIcon, tone: 'text-notice-blocked' },
   info: { title: 'Claude', icon: InfoIcon },
 };
 
@@ -61,11 +43,12 @@ export function NoticeItem({ level, text }: { level: NoticeLevel; text: string }
   const Icon = n.icon;
   const body = level === 'reminder' ? text.replace(/^Shipline reminder:\s*/, '') : text;
   return (
-    <Alert className={cn('py-2', n.tone)}>
-      <Icon />
-      <AlertTitle>{n.title}</AlertTitle>
-      <AlertDescription className="whitespace-pre-wrap break-words">{body}</AlertDescription>
-    </Alert>
+    <div className="flex items-start gap-2 text-[13px] leading-5 text-muted-foreground" role="note">
+      <Icon className={cn('mt-0.5 size-3.5 shrink-0', n.tone)} aria-hidden />
+      <p className="min-w-0 break-words whitespace-pre-wrap">
+        <span className={cn('font-medium', n.tone)}>{n.title}:</span> {body}
+      </p>
+    </div>
   );
 }
 
@@ -209,104 +192,16 @@ export function ResultLine({ result }: { result: ChatResult }) {
   return <p className="text-xs text-muted-foreground">Last turn: {parts.join(' · ')}</p>;
 }
 
-const JIRA_TEXT: Record<Exclude<TicketStatus['status'], 'connected'>, ReactNode> = {
-  missing:
-    "Jira isn't connected. Add the Atlassian connector in claude.ai → Settings → Connectors. Claude will skip the ticket stage for now.",
-  'needs-auth': (
-    <>
-      Jira needs authenticating. Run <code className="font-mono">claude</code> in a terminal, then{' '}
-      <code className="font-mono">/mcp</code> → claude.ai Atlassian → Authenticate. Claude will skip
-      the ticket stage for now.
-    </>
-  ),
-  failed: (
-    <>
-      The Jira connector failed to start. Check <code className="font-mono">/mcp</code> in a
-      terminal <code className="font-mono">claude</code>. Claude will skip the ticket stage for now.
-    </>
-  ),
-};
-
-const GITHUB_TEXT: Record<Exclude<TicketStatus['status'], 'connected'>, ReactNode> = {
-  missing: (
-    <>
-      GitHub CLI not found. Install <code className="font-mono">gh</code> (cli.github.com). Claude
-      will skip the ticket stage for now.
-    </>
-  ),
-  'needs-auth': (
-    <>
-      GitHub CLI isn&apos;t signed in. Run <code className="font-mono">gh auth login</code> in a
-      terminal. Claude will skip the ticket stage for now.
-    </>
-  ),
-  failed: "Couldn't check the GitHub CLI. Claude will skip the ticket stage for now.",
-};
-
-/** The task is at the ticket stage but the repo's tracker (Jira connector or GitHub CLI) can't be used. */
-export function TicketNotice({
-  tracker,
-  status,
-}: {
-  tracker: TicketStatus['tracker'];
-  status: Exclude<TicketStatus['status'], 'connected'>;
-}) {
-  return (
-    <Alert className="border-l-4 border-l-notice-reminder">
-      <PlugZapIcon />
-      <AlertTitle>{tracker === 'github' ? 'GitHub Issues' : 'Jira'}</AlertTitle>
-      <AlertDescription>
-        {tracker === 'github' ? GITHUB_TEXT[status] : JIRA_TEXT[status]}
-      </AlertDescription>
-    </Alert>
-  );
-}
-
-/**
- * A workflow draft that /shipline-workflow-designer left while this chat was open. Review opens the draft review
- * over the chat (the chat's project is the current repo), so saving, discarding or closing stays in the chat.
- */
-export function DraftReadyNotice({
-  drafts,
-  readOnly,
-}: {
-  drafts: WorkflowDraftInfo[];
-  readOnly: boolean;
-}) {
-  const [open, setOpen] = useState<string | null>(null);
-  if (drafts.length === 0 && !open) return null;
-  return (
-    <>
-      {open && <DraftReview workflowId={open} readOnly={readOnly} onClose={() => setOpen(null)} />}
-      {drafts.map((d) => (
-        <Alert key={d.workflowId} className="border-l-4 border-l-notice-reminder py-2">
-          <FilePenLineIcon />
-          <AlertTitle>Draft ready: {d.name}</AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center gap-2">
-            <span>
-              {d.isNew ? 'A new workflow' : 'A change to this workflow'}, ready to review before
-              anything is written to the repo.
-            </span>
-            <Button size="xs" variant="outline" onClick={() => setOpen(d.workflowId)}>
-              Review
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ))}
-    </>
-  );
-}
-
 /** A compact summary from history: collapsed, so a long summary does not push the conversation away. */
 export function CompactedNotice({ text }: { text: string }) {
   return (
-    <Collapsible className="rounded-lg border bg-muted/40 px-3 py-2 text-sm">
+    <Collapsible className="text-[13px]">
       <CollapsibleTrigger className="flex w-full items-center gap-2 text-left text-muted-foreground">
-        <ShrinkIcon className="size-4 shrink-0" aria-hidden />
+        <ShrinkIcon className="size-3.5 shrink-0" aria-hidden />
         <span className="flex-1">Conversation compacted</span>
         <span className="text-xs underline-offset-2 hover:underline">Show summary</span>
       </CollapsibleTrigger>
-      <CollapsibleContent className="pt-2 text-xs whitespace-pre-wrap break-words text-muted-foreground">
+      <CollapsibleContent className="pt-2 pl-5.5 text-xs whitespace-pre-wrap break-words text-muted-foreground">
         {text}
       </CollapsibleContent>
     </Collapsible>
@@ -382,39 +277,83 @@ export function NotSentNotice({
   );
 }
 
+const NOTIFY_TOAST = 'notify-banner';
+
+/** "Turn on": asks the browser, then says what happened. The toast never comes back on this device either way. */
+async function turnOnNotifications() {
+  const result = await enableNotifications();
+  dismissBanner();
+  if (result === 'granted') toast.success('Notifications are on. Change them any time in Setup.');
+  else if (result === 'denied')
+    toast.warning(
+      "This browser blocks notifications for this page. Allow them in the browser's site settings.",
+    );
+  else
+    toast.warning(
+      "The browser didn't ask. Allow notifications in its site settings (the icon left of the address), then reload.",
+    );
+}
+
 /**
- * Shown above the composer while a prompt waits: asks once for permission to notify (it needs a click), or explains
- * why there is nothing to turn on. Dismissed for good on this device.
+ * While a prompt waits: a toast at the bottom right asks once for permission to notify (it needs a click), or says
+ * why there is nothing to turn on. Dismissed for good on this device. Renders nothing itself.
  */
 export function NotifyBanner() {
   const { permission, dismissed } = useNotifyState();
   const unsupported = permission === 'unsupported' || !notificationsSupported();
-  if (dismissed || (!unsupported && permission !== 'default')) return null;
-  return (
-    <Alert className="border-l-4 border-l-notice-reminder py-2">
-      <BellRingIcon />
-      <AlertTitle>
-        {unsupported
-          ? 'Add to Home Screen to get notifications'
-          : 'Turn on notifications to hear when Claude needs you'}
-      </AlertTitle>
-      <AlertDescription className="flex flex-wrap items-center gap-2">
-        <span>
-          {unsupported
-            ? 'This browser has no notifications here. The tab title still shows how many chats wait for you.'
-            : 'A permission prompt or question can wait a long time; this tells you when one arrives.'}
-        </span>
-        <span className="flex gap-2">
-          {!unsupported && (
-            <Button size="xs" onClick={() => void enableNotifications()}>
-              Turn on
+  const show = !dismissed && (unsupported || permission === 'default');
+  useEffect(() => {
+    if (!show) {
+      toast.dismiss(NOTIFY_TOAST);
+      return;
+    }
+    toast.custom(
+      (id) => (
+        <div
+          role="status"
+          className="flex w-[356px] max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-lg border border-l-4 border-l-notice-reminder bg-card p-3 text-card-foreground shadow-lg"
+        >
+          <p className="flex items-start gap-2 text-sm font-medium">
+            <BellRingIcon className="mt-0.5 size-4 shrink-0 text-notice-reminder" aria-hidden />
+            {unsupported
+              ? 'Add to Home Screen to get notifications'
+              : 'Turn on notifications to hear when Claude needs you'}
+          </p>
+          <p className="pl-6 text-sm text-muted-foreground">
+            {unsupported
+              ? 'This browser has no notifications here. The tab title still shows how many chats wait for you.'
+              : 'A permission prompt or question can wait a long time; this tells you when one arrives.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                toast.dismiss(id);
+                dismissBanner();
+              }}
+            >
+              Not now
             </Button>
-          )}
-          <Button size="xs" variant="outline" onClick={dismissBanner}>
-            Not now
-          </Button>
-        </span>
-      </AlertDescription>
-    </Alert>
-  );
+            {!unsupported && (
+              <Button
+                size="xs"
+                onClick={() => {
+                  toast.dismiss(id);
+                  void turnOnNotifications();
+                }}
+              >
+                Turn on
+              </Button>
+            )}
+          </div>
+        </div>
+      ),
+      { id: NOTIFY_TOAST, duration: Infinity },
+    );
+    return () => {
+      toast.dismiss(NOTIFY_TOAST);
+    };
+  }, [show, unsupported]);
+  return null;
 }

@@ -44,7 +44,7 @@ before(() => {
   w('kill.js', "process.kill(process.pid, 'SIGKILL');\n");
   w('lines.js', "for (let i = 1; i <= 100; i++) console.log('line ' + i);\nprocess.exit(1);\n");
   w('wide.js', "for (let i = 1; i <= 40; i++) console.log(String(i).padStart(3, '0') + 'x'.repeat(196));\nprocess.exit(1);\n");
-  const r = stage(dir, ['start', '--workflow', 'small', '--title', SLUG], SESSION);
+  const r = stage(dir, ['start', '--title', SLUG], SESSION);
   assert.equal(r.code, 0, r.stderr);
 });
 after(() => {
@@ -119,8 +119,7 @@ describe('stage.mjs check', () => {
     setCommands({});
     const r = check();
     assert.equal(r.code, 0, r.stderr);
-    // Teams Phase 3, E: the scope of the change is reported even with no commands. The small workflow has no plan
-    // stage, so (1.0 plan, item 21) the line doesn't mention a plan.
+    // The scope of the change is reported even with no commands. This task has no plan.md, so the line doesn't mention a plan.
     assert.equal(r.stdout, 'No test, lint or build commands are configured in .shipline/config.yml.\nScope: no test, lint or CI files touched\n');
     const { checks } = manifest();
     assert.deepEqual(checks.results, []);
@@ -178,31 +177,6 @@ describe('stage.mjs check', () => {
   test('a command that changes nothing prints no note', () => {
     setCommands({ test: script('pass.js') });
     assert.doesNotMatch(check().stdout, /the checks changed these files/);
-  });
-
-  test('check --expect-fail records the post-run fingerprint too', () => {
-    const repo = makeRepo({ commitInit: true });
-    try {
-      const cfgFile = path.join(repo, '.shipline', 'config.yml');
-      const text = readFileSync(cfgFile, 'utf8')
-        .replace(/fail_first:\n {2}level: \w+/, 'fail_first:\n  level: proof')
-        .replace(/\ncommands:\n(?: {2}[^\n]*\n)*/, `\ncommands:\n  test: '${`${script('writes.js')} 1`.replace(/'/g, "''")}'\n  lint: ""\n  build: ""\n`);
-      writeFileSync(cfgFile, text);
-      const started = stage(repo, ['start', '--workflow', 'bugfix', '--title', 'ff task'], 'ff-s');
-      assert.equal(started.code, 0, started.stderr);
-      const tasks = path.join(storeOf(repo), 'tasks');
-      const mf = path.join(tasks, readdirSync(tasks)[0], 'manifest.json');
-      const m = JSON.parse(readFileSync(mf, 'utf8'));
-      m.stages.find((x) => x.id === 'ticket').status = 'skipped';
-      writeFileSync(mf, JSON.stringify(m));
-      const r = stage(repo, ['check', '--expect-fail'], 'ff-s');
-      assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`);
-      assert.match(r.stdout, /Failing as expected/);
-      assert.match(r.stdout, /Note: the checks changed these files: coverage\.txt\./);
-      assert.equal(JSON.parse(readFileSync(mf, 'utf8')).fail_first.fingerprint, fingerprint(repo));
-    } finally {
-      removeDir(repo);
-    }
   });
 
   test('check writes nothing into the repo', () => {

@@ -1,14 +1,24 @@
 // The Tasks panel's data: open tasks, working-tree changes and file access. Node 20+, no dependencies.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 // git's own name for "no file" in --no-index mode; it works on every platform (see git.mjs).
 const GIT_NULL = '/dev/null';
 import path from 'node:path';
-import { findStage, fingerprint } from '../../templates/shipline/bin/lib.mjs';
+import {
+  LEGACY_CLOSED_REASON,
+  STEPS,
+  currentStep,
+  fingerprint,
+  isStepManifest,
+  taskDocPaths,
+} from '../../templates/shipline/bin/lib.mjs';
 import { tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
 import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
 import { log } from './log.mjs';
+import { gitBranch } from './repo.mjs';
 
+const RAW_LIMIT = 20 * 1024 * 1024;
 const FILE_LIMIT = 1024 * 1024;
 
 const FINGERPRINT_TTL_MS = 5000;
@@ -24,18 +34,70 @@ function currentFingerprint(root) {
   return value;
 }
 
+const DIFF_STAT_FILE_LIMIT = 1024 * 1024;
+
+const sumCounts = (items) => ({
+  additions: items.reduce((n, c) => n + (c.additions || 0), 0),
+  deletions: items.reduce((n, c) => n + (c.deletions || 0), 0),
+});
+
+// Lines in an untracked file as `git diff --numstat --no-index` counts them: 0 for a binary or an unreadable file.
+function untrackedLines(root, file) {
+  try {
+    const buf = readFileSync(path.join(root, file));
+    if (buf.length > DIFF_STAT_FILE_LIMIT || looksBinary(buf)) return 0;
+    let n = 0;
+    for (const byte of buf) if (byte === 10) n++;
+    return buf.length > 0 && buf[buf.length - 1] !== 10 ? n + 1 : n;
+  } catch {
+    return 0;
+  }
+}
+
+const gitSync = (root, args) =>
+  execFileSync('git', args, {
+    cwd: root,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 30_000,
+  }).toString();
+
+// { additions, deletions } from `base` to the working tree: commits and uncommitted changes together
+// (`git diff --numstat <base>`), plus the untracked files, whose lines all count as added. null when `base` is
+// missing or not a commit in this repo. Cached per root and base with the fingerprint TTL, so an SSE refresh
+// doesn't rerun git for every task.
+const diffStats = new Map();
+// Forgets the cached counts (tests change the tree and ask again within the TTL).
+export const clearDiffStatCache = () => diffStats.clear();
+export function diffStatSince(root, base) {
+  if (typeof base !== 'string' || !/^[0-9a-fA-F]{7,64}$/.test(base)) return null;
+  const cacheKey = `${root}\0${base}`;
+  const hit = diffStats.get(cacheKey);
+  const t = Date.now();
+  if (hit && t - hit.at < FINGERPRINT_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    gitSync(root, ['cat-file', '-e', `${base}^{commit}`]);
+    const tracked = [
+      ...parseNumstatZ(gitSync(root, ['diff', '--numstat', '-M', '-z', base])).values(),
+    ];
+    const untracked = gitSync(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+      .split('\0')
+      .filter(Boolean)
+      .map((f) => ({ additions: untrackedLines(root, f), deletions: 0 }));
+    value = sumCounts([...tracked, ...untracked]);
+  } catch {
+    value = null;
+  }
+  diffStats.set(cacheKey, { at: t, value });
+  return value;
+}
+
 // manifest.checks -> { ran_at, stale, results } for the browser, or null before the first run. `stale` is true when
-// the code changed since the run; `accepted` marks failed commands the developer chose to live with.
+// the code changed since the run.
 function checksView(root, manifest) {
   const ch = manifest.checks;
   if (!ch || typeof ch !== 'object' || !Array.isArray(ch.results)) return null;
-  const acc = manifest.stages
-    .map((s) => s.accepted)
-    .find(
-      (a) =>
-        a && a.fingerprint === ch.fingerprint && a.ran_at === ch.ran_at && Array.isArray(a.names),
-    );
-  const names = acc ? acc.names : [];
   const stale =
     typeof ch.fingerprint === 'string' &&
     ch.fingerprint !== '' &&
@@ -52,12 +114,9 @@ function checksView(root, manifest) {
       exit: typeof r.exit === 'number' ? r.exit : null,
       duration_ms: typeof r.duration_ms === 'number' ? r.duration_ms : 0,
       tail: typeof r.tail === 'string' ? r.tail : '',
-      accepted: r.exit !== 0 && names.includes(r.name),
     })),
   };
 }
-
-const isDone = (status) => status === 'done' || status === 'skipped';
 
 // The task's owner.json ({ session, last_seen }) as { session, last_seen, active } (active: seen in the last 10
 // minutes), or null when missing or unreadable.
@@ -89,9 +148,39 @@ export function tasksBase(root) {
   return tasksDir(root);
 }
 
-// Every task folder under the tasks base whose manifest still has a stage that isn't done or skipped,
-// with its manifest. `dir` is the absolute folder path (an opaque id for the browser). The UI's own copy of
-// the scan, used for every repo whatever its interface.
+// The task entry the panel is built from: { dir, slug, type, branch, done, next, legacy, manifest }. `next` is the id of
+// the current step. A version 1 manifest (a 2.x workflow task) is `legacy` and has no steps.
+function entryOf(dir, slug, m) {
+  if (!m || !m.task) return null;
+  if (isStepManifest(m)) {
+    const cur = currentStep(m);
+    return {
+      dir,
+      slug,
+      type: m.task.type ?? null,
+      branch: m.task.branch,
+      done: m.steps.filter((s) => s.status === 'done').map((s) => s.id),
+      next: cur ? cur.id : null,
+      legacy: false,
+      manifest: m,
+    };
+  }
+  if (!Array.isArray(m.stages)) return null;
+  return {
+    dir,
+    slug,
+    type: null,
+    branch: m.task.branch,
+    done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
+    next: null,
+    legacy: true,
+    manifest: m,
+  };
+}
+
+// Every task folder under the tasks base that is still open: a current step, not complete, not abandoned. With its
+// manifest. `dir` is the absolute folder path (an opaque id for the browser). The UI's own copy of the scan, used for
+// every repo whatever its interface. A version 1 manifest is never open.
 export function readOpenTasks(root) {
   const open = [];
   const base = tasksBase(root);
@@ -106,29 +195,19 @@ export function readOpenTasks(root) {
     if (!d.isDirectory()) continue;
     const dir = path.join(base, d.name);
     const m = readManifest(dir);
-    if (!m || !m.task || !Array.isArray(m.stages) || m.stages.every((s) => isDone(s.status)))
-      continue;
-    if (m.abandoned) continue; // abandoned tasks are not unfinished work (`stage.mjs resume` brings one back)
-    const cur = m.stages.find((s) => !isDone(s.status));
-    open.push({
-      dir,
-      slug: d.name,
-      workflow: m.task.workflow,
-      branch: m.task.branch,
-      done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
-      next: cur ? cur.id : null,
-      manifest: m,
-    });
+    if (!isStepManifest(m) || m.complete || m.abandoned) continue; // an abandoned task is not unfinished work (`stage.mjs resume` brings one back)
+    const entry = entryOf(dir, d.name, m);
+    if (entry && entry.next) open.push(entry);
   }
   return open;
 }
 
-// Same shape as listOpenTasks in the vendored lib.mjs: { dir, slug, workflow, branch, done, next }.
+// Same shape as listOpenTasks in the vendored lib.mjs: { dir, slug, type, branch, done, next }.
 export function listOpenTasks(root) {
-  return readOpenTasks(root).map(({ manifest, ...task }) => task);
+  return readOpenTasks(root).map(({ manifest, legacy: _legacy, ...task }) => task);
 }
 
-// One task folder in the store, finished or not: { dir, slug, workflow, branch, done, next, manifest }, or null when
+// One task folder in the store, finished or not: { dir, slug, type, branch, done, next, legacy, manifest }, or null when
 // the folder is outside this repo's store, missing, or has no readable manifest (each with a log line only). `dir` is
 // an absolute store path, as the chat state stores it.
 export function readTask(root, dir) {
@@ -142,21 +221,12 @@ export function readTask(root, dir) {
     log('task-missing', { dir });
     return null;
   }
-  const m = readManifest(inStore.real);
-  if (!m || !m.task || !Array.isArray(m.stages)) {
+  const entry = entryOf(dir, path.basename(inStore.real), readManifest(inStore.real));
+  if (!entry) {
     log('task-unreadable', { dir });
     return null;
   }
-  const cur = m.stages.find((s) => !isDone(s.status));
-  return {
-    dir,
-    slug: path.basename(inStore.real),
-    workflow: m.task.workflow,
-    branch: m.task.branch,
-    done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
-    next: cur ? cur.id : null,
-    manifest: m,
-  };
+  return entry;
 }
 
 // `git status --porcelain=v1 -z --untracked-files=all` -> [{ path, oldPath?, index, worktree }].
@@ -278,7 +348,7 @@ export async function collectChanges(root) {
   return out;
 }
 
-function taskFiles(dir) {
+function storeFiles(dir) {
   try {
     return readdirSync(dir, { withFileTypes: true })
       .filter((d) => d.isFile() && d.name !== 'owner.json') // owner.json is Shipline's own heartbeat, not a task file
@@ -291,63 +361,106 @@ function taskFiles(dir) {
   }
 }
 
+// A task's files: those in its store folder, and, for a task whose plan and wireframes live in the repo (task.docs), the
+// ones that exist in this checkout under their usual names (plan.md, wireframes.html) with `repoPath` (repo-relative).
+// For such a task the store's own plan.md and wireframes.html are not listed. A task without task.docs lists the store.
+function taskFiles(dir, root, manifest) {
+  const files = storeFiles(dir);
+  const repo = taskDocPaths(root, manifest, dir).repo;
+  if (!repo) return files;
+  const out = files.filter((f) => f.name !== 'plan.md' && f.name !== 'wireframes.html');
+  for (const [name, repoPath] of [
+    ['plan.md', repo.plan],
+    ['wireframes.html', repo.wireframes],
+  ]) {
+    try {
+      const st = statSync(path.join(root, repoPath));
+      if (st.isFile()) out.push({ name, size: st.size, mtime: Math.floor(st.mtimeMs), repoPath });
+    } catch {
+      // Not written in this checkout (yet).
+    }
+  }
+  return out;
+}
+
 // The GET /api/tasks body (also the SSE `tasks` event data).
 export async function collectTasks(app) {
   const { root } = app.repo;
   const { cfg, error } = app.repo.getConfig();
   const changes = await collectChanges(root);
-  if (!cfg) return { tasks: [], changes, configError: error };
+  const branch = gitBranch(root);
+  const diffStat = sumCounts(changes);
+  if (!cfg) return { tasks: [], changes, branch, diffStat, configError: error };
 
   const taskView = makeTaskView(app);
   const tasks = readOpenTasks(root).map(taskView);
-  return { tasks, changes };
+  return { tasks, changes, branch, diffStat };
 }
 
-// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets. Stage names come from the task's
-// workflow file; a `jira` stage in the manifest finds the workflow's `ticket` stage and the other way round.
+// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the nine steps with their status
+// and skip reasons, the two recorded answers and the type. A version 1 task (Shipline 2.x) is shown as abandoned, with
+// its old stage list as plain read-only data under `legacy`.
 export function makeTaskView(app) {
   const { root } = app.repo;
-  const workflows = new Map();
-  const workflowStages = (id) => {
-    if (!workflows.has(id)) {
-      let stages = [];
-      try {
-        stages = app.repo.lib.loadWorkflow(root, id).stages;
-      } catch {
-        // Missing or broken workflow file: stage ids are shown instead of names.
-      }
-      workflows.set(id, stages);
-    }
-    return workflows.get(id);
-  };
   return (t) => {
-    const stagesCfg = workflowStages(t.workflow);
-    return {
+    const m = t.manifest;
+    const abandoned =
+      m.abandoned && typeof m.abandoned === 'object'
+        ? { at: m.abandoned.at ?? null, reason: m.abandoned.reason ?? '' }
+        : t.legacy
+          ? { at: null, reason: LEGACY_CLOSED_REASON }
+          : null;
+    const view = {
       dir: t.dir,
       slug: t.slug,
-      title: t.manifest.task.title ?? t.slug,
-      workflow: t.workflow,
+      title: m.task.title ?? t.slug,
+      key: typeof m.task.key === 'string' && m.task.key ? m.task.key : null,
+      type: t.type,
       branch: t.branch,
-      stages: t.manifest.stages.map((s) => {
-        const found = findStage(stagesCfg, s.id);
-        const stage = {
-          id: s.id,
-          name: (found && found.name) || s.id,
-          status: s.status,
-          artifact: s.artifact ?? null,
-        };
-        if (s.reason) stage.reason = s.reason;
-        return stage;
-      }),
-      files: taskFiles(t.dir),
-      checks: checksView(root, t.manifest),
-      abandoned:
-        t.manifest.abandoned && typeof t.manifest.abandoned === 'object'
-          ? { at: t.manifest.abandoned.at ?? null, reason: t.manifest.abandoned.reason ?? '' }
-          : null,
+      steps: t.legacy
+        ? []
+        : m.steps.map((s) => {
+            const def = STEPS.find((d) => d.id === s.id);
+            const step = {
+              id: s.id,
+              name: def ? def.name : s.id,
+              status: s.status,
+              document: def ? def.document : null,
+            };
+            if (s.reason) step.reason = s.reason;
+            return step;
+          }),
+      answers: answersView(m.answers),
+      files: taskFiles(t.dir, root, m),
+      checks: t.legacy ? null : checksView(root, m),
+      abandoned,
       owner: readOwnerOf(t.dir),
+      diffStat: diffStatSince(root, m.task.base_commit),
     };
+    if (t.legacy) {
+      view.legacy = {
+        workflow: m.task.workflow ?? null,
+        stages: m.stages.map((s) => ({
+          id: s.id,
+          status: s.status,
+          ...(s.reason ? { reason: s.reason } : {}),
+        })),
+      };
+    }
+    return view;
   };
+}
+
+// manifest.answers -> { plan?: { answer, at }, commit?: { answer, at } } with only well-formed records.
+function answersView(a) {
+  const out = {};
+  if (!a || typeof a !== 'object') return out;
+  for (const k of ['plan', 'commit']) {
+    const r = a[k];
+    if (r && typeof r === 'object' && typeof r.answer === 'string')
+      out[k] = { answer: r.answer, at: r.at ?? null };
+  }
+  return out;
 }
 
 // The tasks a chat has worked on, in order: its task_dirs resolved to the GET /api/tasks Task shape, finished tasks
@@ -413,9 +526,45 @@ function resolveInsideStore(root, abs) {
   return outside(path.relative(base, real)) ? null : { real };
 }
 
+// An unchanged file the review panel may show: inside the repo, a regular file under UNCHANGED_LIMIT, not under .git/ or
+// .shipline/, and not a credential or env file (.env*, .envrc, keys and certificates, .netrc, .npmrc, .pypirc,
+// .pgpass, .git-credentials, credentials.json). Same name rules as the read_credentials rail, but stricter: every
+// .env.<name> is refused, and samples (.env.example) are allowed.
+const UNCHANGED_LIMIT = 2 * 1024 * 1024;
+const SAMPLE_SUFFIX = /\.(example|sample|template|dist)$/;
+const SECRET_NAMES = new Set([
+  '.envrc',
+  '.netrc',
+  '.git-credentials',
+  '.pgpass',
+  '.npmrc',
+  '.pypirc',
+  'credentials.json',
+]);
+export function isSecretFile(rel) {
+  const lower = rel.replace(/\\/g, '/').toLowerCase();
+  const name = path.posix.basename(lower);
+  if (
+    lower
+      .split('/')
+      .some((part) => part === '.git' || part === '.shipline' || part === '.ssh' || part === '.aws')
+  )
+    return true;
+  if (SAMPLE_SUFFIX.test(name)) return false;
+  return (
+    /^\.env(\..+)?$/.test(name) ||
+    (/\.(pem|key)$/.test(name) && !/\.pub$/.test(name)) ||
+    (/^id_(rsa|ed25519|ecdsa|dsa)/.test(name) && !/\.pub$/.test(name)) ||
+    /\.(p12|pfx)$/.test(name) ||
+    SECRET_NAMES.has(name) ||
+    lower.endsWith('.docker/config.json')
+  );
+}
+
 // Reads are limited to: files in a task folder in the store (absolute paths), files in an open task folder,
-// and files listed in the current `git status`. Anything else is 404, or 400 for an absolute path that is
-// outside both the repo and the store.
+// files listed in the current `git status`, and other files inside the repo that pass isSecretFile and the size cap
+// (read-only, for the review panel). Anything else is 404, or 400 for an absolute path that is outside both the repo
+// and the store.
 async function resolveRequested(app, requested) {
   if (!requested || requested.includes('\0')) throw notFound();
   const { root } = app.repo;
@@ -445,7 +594,28 @@ async function resolveRequested(app, requested) {
 
   const changes = await gitChanges(root);
   const change = changes.find((c) => c.path === rel);
-  if (!change) throw notFound();
+  if (!change) {
+    // An unchanged file: read-only, for the review panel, when it isn't a secret and isn't too large.
+    if (isSecretFile(rel) || !existsSync(path.join(root, rel))) throw notFound();
+    let real;
+    try {
+      real = resolveInsideWorktree(root, rel);
+    } catch (e) {
+      if (e instanceof AssetError) throw notFound();
+      throw e;
+    }
+    // The realpath may differ (a symlink): check the target too.
+    if (isSecretFile(path.relative(realpathSync(root), real))) throw notFound();
+    const st = statSync(real);
+    if (!st.isFile()) throw notFound();
+    if (st.size > UNCHANGED_LIMIT)
+      throw new HttpError(
+        413,
+        'too-large',
+        'This file is larger than 2 MB, so it is not shown here',
+      );
+    return { rel, change: undefined, real };
+  }
 
   let real = null;
   if (existsSync(path.join(root, rel))) {
@@ -463,13 +633,42 @@ async function resolveRequested(app, requested) {
   return { rel, change, real };
 }
 
+// ?raw=1: the file's bytes, for what the browser renders itself (the review panel's wireframes iframe and images).
+// Only HTML and image files, always with a sandboxing Content-Security-Policy: a wireframe may run scripts but has
+// no origin of its own, so it can't reach the UI's API or cookies.
+const RAW_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+};
+
+function sendRaw(res, real) {
+  const type = RAW_TYPES[path.extname(real).toLowerCase()];
+  if (!type) throw new HttpError(400, 'not-renderable', 'Only HTML and image files can be shown');
+  const size = statSync(real).size;
+  if (size > RAW_LIMIT) throw new HttpError(413, 'too-large', 'File is larger than 20 MB');
+  const body = readFileSync(real);
+  res.writeHead(200, {
+    'Content-Type': type,
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': type.startsWith('text/html') ? 'sandbox allow-scripts' : 'sandbox',
+  });
+  res.end(body);
+}
+
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/tasks', handler: () => collectTasks(app) },
     {
       method: 'GET',
       path: '/api/file',
-      async handler({ url }) {
+      async handler({ url, res }) {
         const mode = url.searchParams.get('mode') === 'diff' ? 'diff' : 'content';
         const { rel, change, real } = await resolveRequested(app, url.searchParams.get('path'));
         if (mode === 'diff') {
@@ -477,6 +676,7 @@ export function routes(app) {
           return { path: rel, ...(await fileDiff(app.repo.root, change, real)) };
         }
         if (!real || !statSync(real).isFile()) throw notFound();
+        if (url.searchParams.get('raw') === '1') return sendRaw(res, real);
         if (statSync(real).size > FILE_LIMIT)
           throw new HttpError(413, 'too-large', 'File is larger than 1 MB');
         const buf = readFileSync(real);

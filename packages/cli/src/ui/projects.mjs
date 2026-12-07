@@ -1,6 +1,7 @@
 // The projects one `shipline ui` server serves: a lazily created context per repo, the install contexts for folders
 // that have no Shipline yet, and the server-wide routes that list them (/api/projects, /api/overview, the CLI
 // handoff). Node 20+, no dependencies.
+import crypto from 'node:crypto';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { INTERFACE, semverGt } from '../interface.mjs';
@@ -15,7 +16,17 @@ import {
 import { mainRoot, storeDir, uiDir } from '../store.mjs';
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { createChats } from './chat.mjs';
-import { routes as chatRoutes } from './chat-routes.mjs';
+import { stopForRoot as stopDevServersIn } from './dev-server.mjs';
+import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
+import {
+  canCreate,
+  createChatWorktree,
+  envFilesOf,
+  hasUncommitted,
+  listChatWorktrees,
+  pruneMissing,
+  removeChatWorktree,
+} from './worktrees.mjs';
 import { HttpError } from './http.mjs';
 import { installedRoutes, routes as installRoutes } from './install-routes.mjs';
 import { createLogger, withLogger } from './log.mjs';
@@ -35,6 +46,8 @@ import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { redact } from './log.mjs';
 import { listChats, liveLock } from './sessions.mjs';
 import { routes as preferencesRoutes } from './preferences.mjs';
+import { createPr } from './pr.mjs';
+import { createTickets } from './tickets.mjs';
 import { routes as setupRoutes } from './setup.mjs';
 import { makeTaskView, readOpenTasks, readTask, routes as taskRoutes } from './tasks.mjs';
 import { startTaskWatch } from './watch.mjs';
@@ -48,7 +61,7 @@ const configFile = (root) => path.join(root, '.shipline', 'config.yml');
 export function createProjects(app) {
   const contexts = new Map(); // id -> ProjectContext ({ mode: 'repo' | 'install' })
   const creating = new Map(); // id -> Promise<ProjectContext>: concurrent first requests share one creation
-  const configCache = new Map(); // config path -> { mtimeMs, setupDone }, for repos that aren't loaded
+  const configCache = new Map(); // config path -> { mtimeMs, info }, for repos that aren't loaded
   // Repos this server was pointed at (start folder, handoff) that the registry could not record (an unwritable home):
   // they are still served and listed, for this run.
   const adopted = new Map(); // id -> root
@@ -70,6 +83,8 @@ export function createProjects(app) {
       install: null,
       repo: null,
       group: null,
+      // The main project's id when this context serves a chat worktree (see worktrees.mjs), else null.
+      worktreeOf: null,
       uiVersion: app.uiVersion,
       promptTimeoutMs,
       get port() {
@@ -86,7 +101,7 @@ export function createProjects(app) {
       hub: {
         send: (type, data, eventId) => {
           app.hub.send(type, { ...data, repoId: id }, eventId);
-          // A task's stages changed: the flat chat list carries them.
+          // A task's steps changed: the flat chat list carries them.
           if (type === 'tasks') scheduleChange();
         },
         size: () => app.hub.size(),
@@ -96,6 +111,22 @@ export function createProjects(app) {
         banners.set(banner.id, banner);
         ctx.hub.send('banner', banner);
       },
+      // { at, mcpServers } of the most recent chat's system/init in any repo, or null when no chat has started since
+      // the server did (the Jira ticket picker's detection).
+      latestMcpInit() {
+        let best = null;
+        for (const c of contexts.values()) {
+          const init = c.chats && c.chats.latestInit();
+          if (init && (!best || init.at > best.at)) best = init;
+        }
+        return best;
+      },
+      // POST /api/chats while a chat is active here: makes a worktree, starts the chat in its own context.
+      startWorktreeChat: (body) => startWorktreeChat(ctx, body),
+      // What the New chat screen shows (GET /api/chats/new-info).
+      worktreeInfo: () => worktreeInfo(ctx),
+      // Ending this worktree chat with "also remove its worktree".
+      removeOwnWorktree: (opts) => removeWorktree(ctx.id, opts),
       // The `projects` event: registration, state, waiting or chatRunning changed.
       changed: () => scheduleChange(),
       // { count, items: [{ chatId, reason }], chatRunning }
@@ -146,6 +177,8 @@ export function createProjects(app) {
       ctx.log('version', { repo: repo.version, ui: INTERFACE, state: repo.state });
       ctx.prompts = createPrompts(ctx);
       ctx.chats = createChats(ctx);
+      ctx.tickets = createTickets(ctx);
+      ctx.pr = createPr(ctx);
       try {
         ctx.watch = await startTaskWatch(ctx);
       } catch (e) {
@@ -158,13 +191,15 @@ export function createProjects(app) {
         ...chatRoutes(ctx),
         ...setupRoutes(ctx),
         ...taskRoutes(ctx),
+        ...ctx.tickets.routes(),
+        ...ctx.pr.routes(),
         ...installedRoutes(),
       ];
     });
     ctx.mode = 'repo'; // last: until now the install routes answer
   }
 
-  async function createRepoContext(id, root) {
+  async function createRepoContext(id, root, entry) {
     let repo;
     try {
       repo = await resolveRepo(root);
@@ -176,6 +211,7 @@ export function createProjects(app) {
       );
     }
     const ctx = baseContext(id, repo.root);
+    ctx.worktreeOf = (entry && entry.worktreeOf) || null;
     try {
       await enterRepoMode(ctx, repo);
     } catch (e) {
@@ -209,7 +245,7 @@ export function createProjects(app) {
       if (probe.state === 'missing') throw new HttpError(410, 'repo-missing', probe.message);
       if (probe.state === 'pre-1.0') throw new HttpError(409, 'repo-too-old', probe.message);
       if (probe.state === 'repo-newer') throw new HttpError(409, 'repo-newer', probe.message);
-      p = createRepoContext(id, entry.root).finally(() => creating.delete(id));
+      p = createRepoContext(id, entry.root, entry).finally(() => creating.delete(id));
       creating.set(id, p);
     }
     return p;
@@ -238,6 +274,7 @@ export function createProjects(app) {
   async function dispose(ctx) {
     contexts.delete(ctx.id);
     if (ctx.watch) await ctx.watch.close();
+    if (ctx.tickets) ctx.tickets.close();
     if (ctx.chats) await ctx.chats.close();
     ctx.connectFns.length = 0;
   }
@@ -265,10 +302,12 @@ export function createProjects(app) {
     setImmediate(() => {
       scheduled = false;
       if (stopped || app.hub.size() === 0) return;
-      list()
-        .then((projects) => {
+      // Both lists first, then `chats` before `projects`: a chat that moved to another project (its worktree was removed)
+      // must already have its new project in the chat list when the old project leaves the project list.
+      Promise.all([list(), chatsList()])
+        .then(([projects, chats]) => {
+          app.hub.send('chats', chats);
           app.hub.send('projects', projects);
-          return chatsList().then((chats) => app.hub.send('chats', chats));
         })
         .catch((e) => app.serverLogger.log('projects-error', { message: e && e.message }));
     });
@@ -276,36 +315,33 @@ export function createProjects(app) {
 
   // ---------- listing (no contexts are created) ----------
 
-  // { setupDone, configError }: from the loaded repo, or (cached by the file's mtime) from its own lib.
+  // { configError }: from the loaded repo, or (cached by the file's mtime) from its own lib.
   async function configInfoOf(entry, ctx, state) {
     if (ctx && ctx.mode === 'repo') {
-      const { cfg, error } = ctx.repo.getConfig();
-      return { setupDone: Boolean(cfg && cfg.setup === 'done'), configError: error || null };
+      const { error } = ctx.repo.getConfig();
+      return { configError: error || null };
     }
-    if (state === 'missing') return { setupDone: false, configError: null };
+    if (state === 'missing') return { configError: null };
     const file = configFile(entry.root);
     let mtimeMs = 0;
     try {
       mtimeMs = statSync(file).mtimeMs;
     } catch {
-      return { setupDone: false, configError: null };
+      return { configError: null };
     }
     const hit = configCache.get(file);
     if (hit && hit.mtimeMs === mtimeMs) return hit.info;
-    let info = { setupDone: false, configError: null };
+    let info = { configError: null };
     try {
       const lib = await loadRepoLib(entry.root);
-      info = { setupDone: lib.loadConfig(entry.root).setup === 'done', configError: null };
+      lib.loadConfig(entry.root);
     } catch (e) {
-      // An unreadable config or lib: not done.
-      info = { setupDone: false, configError: (e && e.message) || 'The config could not be read' };
+      // An unreadable config or lib.
+      info = { configError: (e && e.message) || 'The config could not be read' };
     }
     configCache.set(file, { mtimeMs, info });
     return info;
   }
-
-  const setupDoneOf = async (entry, ctx, state) =>
-    (await configInfoOf(entry, ctx, state)).setupDone;
 
   const versionOf = (v) => (v ? { package: v.package ?? null, interface: v.interface } : null);
 
@@ -332,9 +368,9 @@ export function createProjects(app) {
       group: entry.group ?? null,
       groupName: groupNameOf(entry.group),
       branch: gitBranch(entry.root),
+      worktreeOf: entry.worktreeOf ?? null,
       state: probe.state,
       version: versionOf(probe.version),
-      setupDone: await setupDoneOf(entry, ctx, probe.state),
       loaded: Boolean(ctx && ctx.mode === 'repo'),
       waiting: w.count,
       chatRunning: w.chatRunning,
@@ -351,9 +387,9 @@ export function createProjects(app) {
       group: ctx.group,
       groupName: groupNameOf(ctx.group),
       branch: gitBranch(ctx.install.root),
+      worktreeOf: null,
       state: 'install',
       version: null,
-      setupDone: false,
       loaded: true,
       waiting: 0,
       chatRunning: false,
@@ -363,7 +399,12 @@ export function createProjects(app) {
 
   // GET /api/projects: the registry (sorted by path) plus the install contexts.
   async function list() {
-    const { projects } = readRegistry();
+    let { projects } = readRegistry();
+    // A chat worktree whose folder was deleted by hand is dropped from git and the registry.
+    if (projects.some((p) => p.chatWorktree && !existsSync(p.root))) {
+      await pruneMissing(projects);
+      projects = readRegistry().projects;
+    }
     const out = [];
     const listed = new Set();
     for (const entry of projects) {
@@ -381,27 +422,31 @@ export function createProjects(app) {
       // Serving, but the registry couldn't be written: still listed.
       else out.push(await describe({ id: ctx.id, root: ctx.repo.root, group: ctx.group }));
     }
+    // Chats in a worktree count toward the main project.
+    for (const p of out) {
+      if (!p.worktreeOf) continue;
+      const main = out.find((m) => m.id === p.worktreeOf);
+      if (!main) continue;
+      main.waiting += p.waiting;
+      main.chatRunning = main.chatRunning || p.chatRunning;
+    }
     return out;
   }
 
-  // The unfinished tasks of one repo for the combined view, without a context. Stage names come from the repo's own
-  // lib; files and checks are left out.
+  // The unfinished tasks of one repo for the combined view, without a context. Files and checks are left out.
   async function openTasksOf(entry, ctx) {
     try {
-      const repo =
-        ctx && ctx.mode === 'repo'
-          ? ctx.repo
-          : { root: entry.root, lib: await loadRepoLib(entry.root) };
-      const view = makeTaskView({ repo });
-      return readOpenTasks(repo.root).map((t) => {
+      const root = ctx && ctx.mode === 'repo' ? ctx.repo.root : entry.root;
+      const view = makeTaskView({ repo: { root } });
+      return readOpenTasks(root).map((t) => {
         const v = view(t);
         return {
           dir: v.dir,
           slug: v.slug,
           title: v.title,
-          workflow: v.workflow,
+          type: v.type,
           branch: v.branch,
-          stages: v.stages.map((s) => ({ id: s.id, name: s.name, status: s.status })),
+          steps: v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status })),
         };
       });
     } catch {
@@ -411,35 +456,36 @@ export function createProjects(app) {
 
   // ---------- chats (the flat list), health ----------
 
-  // Every repo this server can serve, as { id, root }: the registry, the adopted ones and any loaded repo. No probing.
+  // Every repo this server can serve, as { id, root, worktreeOf? }: the registry, the adopted ones and any loaded repo.
+  // No probing.
   function repoEntries() {
     const out = [];
     const seen = new Set();
-    const add = (id, root) => {
+    const add = (id, root, worktreeOf) => {
       if (seen.has(id)) return;
       seen.add(id);
-      out.push({ id, root });
+      out.push({ id, root, ...(worktreeOf ? { worktreeOf } : {}) });
     };
-    for (const e of readRegistry().projects) add(e.id, e.root);
+    for (const e of readRegistry().projects) add(e.id, e.root, e.worktreeOf);
     for (const [id, root] of adopted) add(id, root);
     for (const ctx of contexts.values()) if (ctx.mode === 'repo') add(ctx.id, ctx.repo.root);
     return out;
   }
 
-  // The task a chat is bound to, as { workflow, stage, stages }, read from the task files (no context). `stage` is the
-  // id of the stage in progress, else the first pending one, else the last.
+  // The task a chat is bound to, as { type, step, steps }, read from the task files (no context). `step` is the id of the
+  // current step, else the first pending one, else the last (null for a task from Shipline 2.x, which has no steps).
   function chatTaskOf(entry, chat, view) {
     if (!chat.task_dir) return null;
     try {
       const t = readTask(entry.root, chat.task_dir);
       if (!t) return null;
       const v = view(t);
-      const stages = v.stages.map((s) => ({ id: s.id, name: s.name, status: s.status }));
+      const steps = v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status }));
       const current =
-        stages.find((s) => s.status === 'in_progress') ||
-        stages.find((s) => s.status === 'pending') ||
-        stages[stages.length - 1];
-      return { workflow: v.workflow, stage: current ? current.id : null, stages };
+        steps.find((s) => s.status === 'current') ||
+        steps.find((s) => s.status === 'pending') ||
+        steps[steps.length - 1];
+      return { type: v.type, step: current ? current.id : null, steps };
     } catch {
       return null;
     }
@@ -449,30 +495,30 @@ export function createProjects(app) {
   // files; `waiting` only for loaded repos (only they can have a prompt or an unseen error).
   async function chatsList() {
     const out = [];
-    for (const entry of repoEntries()) {
+    const entries = repoEntries();
+    const known = new Set(entries.map((e) => e.id));
+    for (const entry of entries) {
       if (probeRepo(entry.root).state !== 'ok') continue;
       const ctx = contexts.get(entry.id);
       const loaded = ctx && ctx.mode === 'repo';
-      const sessions = listChats(entry.root);
-      let view = null;
-      if (sessions.some((c) => c.task_dir)) {
-        try {
-          const lib = loaded ? ctx.repo.lib : await loadRepoLib(entry.root);
-          view = makeTaskView({ repo: { root: entry.root, lib } });
-        } catch {
-          view = null; // A broken lib: the chats are listed without their stage trail.
-        }
-      }
+      const sessions = sessionsOf(entry, known);
+      const view = sessions.some((c) => c.task_dir)
+        ? makeTaskView({ repo: { root: entry.root } })
+        : null;
       const waiting = new Map();
       if (loaded) for (const w of ctx.waitingInfo().items) waiting.set(w.chatId, w.reason);
+      const branch = entry.worktreeOf ? gitBranch(entry.root) : null;
       for (const c of sessions) {
         out.push({
           id: c.id,
           repoId: entry.id,
+          mainRepoId: entry.worktreeOf || entry.id,
           title: c.title,
           updatedAt: c.last_active || c.created || null,
           task: view && c.task_dir ? chatTaskOf(entry, c, view) : null,
           waiting: waiting.get(c.id) ?? null,
+          ...(entry.worktreeOf ? { worktree: { path: entry.root, branch } } : {}),
+          ...(c.worktree_id && !known.has(c.worktree_id) ? { worktreeRemoved: true } : {}),
         });
       }
     }
@@ -480,11 +526,21 @@ export function createProjects(app) {
     return out;
   }
 
+  // The sessions one project lists. The session index is shared by a repo's worktrees (one store), so a chat that
+  // ran in a worktree belongs to that worktree's project, and to the main project only once the worktree is gone.
+  function sessionsOf(entry, known) {
+    const all = listChats(entry.root);
+    if (entry.worktreeOf) return all.filter((c) => c.worktree_id === entry.id);
+    return all.filter((c) => !c.worktree_id || !known.has(c.worktree_id));
+  }
+
   // GET /api/chats/:chatId/repo
   function chatRepo(chatId) {
-    for (const entry of repoEntries()) {
+    const entries = repoEntries();
+    const known = new Set(entries.map((e) => e.id));
+    for (const entry of entries) {
       if (probeRepo(entry.root).state !== 'ok') continue;
-      if (listChats(entry.root).some((c) => c.id === chatId)) return { repoId: entry.id };
+      if (sessionsOf(entry, known).some((c) => c.id === chatId)) return { repoId: entry.id };
     }
     throw new HttpError(404, 'unknown-chat', 'No such chat');
   }
@@ -518,13 +574,13 @@ export function createProjects(app) {
     return value;
   }
 
-  // red: Claude missing or not signed in, repo-newer / pre-1.0, a config parse error. amber: missing, setup not done,
-  // other warnings. green otherwise.
-  function dotOf({ state, setupDone, configError, warnings }, claude) {
+  // red: Claude missing or not signed in, repo-newer / pre-1.0, a config parse error. amber: missing, other warnings.
+  // green otherwise.
+  function dotOf({ state, configError, warnings }, claude) {
     if (!claude.installed || !claude.signedIn) return 'red';
     if (state === 'repo-newer' || state === 'pre-1.0' || configError) return 'red';
     if (state === 'missing' || state === 'install') return 'amber';
-    if (!setupDone || warnings > 0) return 'amber';
+    if (warnings > 0) return 'amber';
     return 'green';
   }
 
@@ -546,7 +602,6 @@ export function createProjects(app) {
       const row = {
         id: p.id,
         state: p.state,
-        setupDone: p.setupDone,
         configError,
         lock,
         warnings,
@@ -568,7 +623,10 @@ export function createProjects(app) {
   // GET /api/health
   async function health() {
     const claude = await claudeInfo();
-    const projects = await projectHealth(claude);
+    const projects = await projectHealth(
+      claude,
+      (await list()).filter((p) => !p.worktreeOf),
+    );
     return {
       machine: {
         uiVersion: app.uiVersion,
@@ -586,12 +644,27 @@ export function createProjects(app) {
   // GET /api/overview: waiting chats (loaded repos only: only they can have running chats), the project cards and
   // unfinished tasks, each item carrying its repoId; `attention` counts the projects whose health dot isn't green.
   async function overview() {
-    const list0 = await list();
+    const all = await list();
+    const list0 = all.filter((p) => !p.worktreeOf); // chat worktrees count toward their main project
     const claude = await claudeInfo();
     const healthRows = await projectHealth(claude, list0);
     const needsYou = [];
     const tasks = [];
     const projects = [];
+    for (const w of all) {
+      const ctx = contexts.get(w.id);
+      const main = w.worktreeOf && all.find((m) => m.id === w.worktreeOf);
+      if (!main || !ctx || ctx.mode !== 'repo') continue;
+      const titles = new Map(listChats(w.root).map((c) => [c.id, c.title]));
+      for (const x of ctx.waitingInfo().items)
+        needsYou.push({
+          repoId: w.id,
+          repoName: main.name,
+          chatId: x.chatId,
+          title: titles.get(x.chatId) ?? 'Chat',
+          reason: x.reason,
+        });
+    }
     for (const p of list0) {
       const ctx = contexts.get(p.id);
       const h = healthRows.find((r) => r.id === p.id);
@@ -662,6 +735,104 @@ export function createProjects(app) {
     app.serverLogger.log('unregistered', { id, root });
     scheduleChange();
     return { ok: true };
+  }
+
+  // ---------- worktrees (parallel chats) ----------
+
+  // The main checkout a context's worktree chats come from: its own, or (for a worktree context) the one it was made from.
+  function mainOf(ctx) {
+    const entry = ctx.worktreeOf ? findProject(ctx.worktreeOf) : null;
+    return entry ? { id: entry.id, root: entry.root } : { id: ctx.id, root: ctx.repo.root };
+  }
+
+  // POST /api/chats while a chat is active in `ctx`: a worktree, a repo context for it, and the chat started there
+  // (the same code path as a normal start, with the worktree note in front of the first message).
+  // -> { id, repoId }. A failure after the folder was made removes the worktree again.
+  async function startWorktreeChat(ctx, { message, images }) {
+    const main = mainOf(ctx);
+    const chatId = crypto.randomUUID();
+    const wt = await createChatWorktree({ root: main.root, mainId: main.id, chatId });
+    let wtCtx = null;
+    try {
+      wtCtx = await contextFor(wt.id);
+      wtCtx.repo.requireWritable();
+      const note = worktreeNote(wt);
+      await withLogger(wtCtx.logger, async () => {
+        wtCtx.log('worktree-chat', { root: wt.root, branch: wt.branch, ref: wt.ref });
+        await wtCtx.chats.start({
+          id: chatId,
+          message: message.trim() ? `${note}\n\n${message}` : note,
+          title: message,
+          images,
+          claudeVersion: (await claudeInfo()).version,
+        });
+      });
+      return { id: chatId, repoId: wt.id };
+    } catch (e) {
+      const entry = findProject(wt.id);
+      if (wtCtx) await dispose(wtCtx).catch(() => {});
+      if (entry) await removeChatWorktree(entry, main.root, { force: true }).catch(() => {});
+      scheduleChange();
+      throw e;
+    }
+  }
+
+  // GET /api/chats/new-info
+  async function worktreeInfo(ctx) {
+    const main = mainOf(ctx);
+    let activeChats = 0;
+    for (const c of contexts.values())
+      if (
+        c.mode === 'repo' &&
+        c.chats &&
+        (c.id === main.id || c.worktreeOf === main.id) &&
+        c.chats.activeId()
+      )
+        activeChats++;
+    const check = await canCreate(main.root);
+    const chatRunning = Boolean(ctx.chats.activeId());
+    const checkoutDirty = !chatRunning && (await hasUncommitted(ctx.repo.root));
+    return {
+      activeChats,
+      checkoutDirty,
+      worktreeWillBeCreated: (chatRunning || checkoutDirty) && check.ok,
+      blocked: check.ok ? null : check.reason,
+      base: check.base ? check.base.ref : '',
+      copies: check.ok ? await envFilesOf(main.root) : [],
+    };
+  }
+
+  // GET /api/worktrees
+  async function listWorktrees() {
+    let { projects } = readRegistry();
+    await pruneMissing(projects);
+    projects = readRegistry().projects;
+    return listChatWorktrees(projects, (e) => {
+      const ctx = contexts.get(e.id);
+      if (ctx && ctx.chats && ctx.chats.activeId()) return 'active';
+      return liveLock(e.root, app.port) ? 'active' : 'ended';
+    });
+  }
+
+  // DELETE /api/worktrees/:repoId, and ending a chat with "also remove its worktree". Refused while a chat is active.
+  async function removeWorktree(repoId, { force = false } = {}) {
+    const entry = findProject(repoId);
+    if (!entry || !entry.chatWorktree)
+      throw new HttpError(404, 'unknown-worktree', 'No such chat worktree');
+    const ctx = contexts.get(repoId);
+    const active = ctx && ctx.chats ? ctx.chats.activeId() : null;
+    if (active || liveLock(entry.root, app.port))
+      throw new HttpError(409, 'chat-active', 'End the chat first.', { chatId: active });
+    const main = findProject(entry.worktreeOf);
+    const mainRootPath = main ? main.root : path.dirname(entry.group || entry.root);
+    await stopDevServersIn(entry.root).catch(() => {}); // a dev server running in it would hold the folder
+    const result = await removeChatWorktree(entry, mainRootPath, { force });
+    if (result.removed) {
+      if (ctx) await dispose(ctx);
+      app.serverLogger.log('worktree-removed', { id: repoId, root: entry.root, force });
+      scheduleChange();
+    }
+    return result;
   }
 
   // ---------- handoff ----------
@@ -740,6 +911,8 @@ export function createProjects(app) {
     overview,
     remove,
     handoff,
+    listWorktrees,
+    removeWorktree,
     // Serves a repo the registry could not record (see `adopted`).
     adopt: (id, root) => adopted.set(id, root),
     // The context for an id if it is loaded (no creation), for the audit log.
@@ -790,6 +963,7 @@ export function createProjects(app) {
     },
     async closeChats() {
       for (const ctx of contexts.values()) {
+        if (ctx.tickets) ctx.tickets.close();
         if (ctx.chats) {
           try {
             await withLogger(ctx.logger, () => ctx.chats.close());

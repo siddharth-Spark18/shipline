@@ -8,7 +8,7 @@ import path from 'node:path';
 
 // ---------- Node version check ----------
 // The hooks need Node 18+. On an older Node a hook prints one warning (SessionStart) or exits quietly (the
-// others), so Claude is never blocked. stage.mjs and ci-check.mjs are not hooks and are left alone.
+// others), so Claude is never blocked. stage.mjs is not a hook and is left alone.
 const NODE_TOO_OLD_MESSAGE = "Shipline needs Node.js 18 or newer on this machine; its workflow hooks are off until it's installed.";
 if (Number(process.versions.node.split('.')[0]) < 18) {
   const script = path.basename(String(process.argv[1] || ''));
@@ -181,18 +181,13 @@ export function findRoot(start) {
   }
 }
 
+export const DEFAULT_PLANS_DIR = 'docs/plans';
+
 const DEFAULT_CONFIG = {
   branch_pattern: '{type}/{key}-{slug}',
-  tracker: 'none',
   commands: {},
   skills: [],
 };
-
-// CI check settings (config.yml `ci:`); the section is optional and these apply when it is absent.
-export const CI_MISSING_BLOCK = ['fail-unless-label', 'warn', 'fail'];
-// stale_checks: what ci-check does when the checks in the summary ran on different code than the PR's.
-export const CI_STALE_CHECKS = ['warn', 'fail'];
-export const DEFAULT_CI = { missing_block: 'fail-unless-label', skip_label: 'shipline:skip', stale_checks: 'warn', allow_non_interactive: false };
 
 // Guardrails (config.yml `rails`, `rails_commands`, `protected_paths`, `scope_check`). A rail is deny | ask | off.
 export const RAIL_IDS = ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'];
@@ -208,9 +203,6 @@ export const RAIL_DEFAULTS = {
   install_packages: 'ask',
   agent_config: 'ask',
 };
-// Fail-first tests for bugfixes (config.yml `fail_first`): off | note | section | proof, on the listed workflows.
-export const FAIL_FIRST_LEVELS = ['off', 'note', 'section', 'proof'];
-export const DEFAULT_FAIL_FIRST = { level: 'off', workflows: ['bugfix'] };
 // The protected_paths the shipped config.yml lists (keep the two identical; a test checks). Used as-is when config.yml
 // can't be read; a readable config.yml that leaves the key out protects nothing.
 export const DEFAULT_PROTECTED_PATHS = [
@@ -219,9 +211,6 @@ export const DEFAULT_PROTECTED_PATHS = [
   'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb', 'poetry.lock', 'uv.lock', 'Pipfile.lock',
   'Cargo.lock', 'go.sum', 'Gemfile.lock', 'composer.lock',
 ];
-export const NON_INTERACTIVE_POLICIES = ['deny', 'checks_pass'];
-// The named actions a stage block can hold back (`blocks: [{ actions: [...] }]`).
-export const ACTIONS = ['commit', 'push', 'pr', 'merge', 'release', 'deploy', 'migrate'];
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const strList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
@@ -244,92 +233,37 @@ export function defaultConfig() {
   return normalizeConfig({ protected_paths: [...DEFAULT_PROTECTED_PATHS] });
 }
 
+// plans_dir: a folder inside the repo (POSIX separators, no trailing slash) or false (plan and wireframes stay in the
+// task folder). A relative path with no `..`, and no folder the UI's file reader refuses (.git, .shipline, .ssh, .aws;
+// keep this the same rule as `plans_dir` in setup-schema.mjs). Anything else is null (the caller uses the default).
+export function cleanPlansDir(v) {
+  if (typeof v !== 'string') return null;
+  const p = v.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!p || p.includes('\0') || /[\u0000-\u001f\u007f]/.test(p)) return null;
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.startsWith('~')) return null;
+  const parts = p.split('/');
+  if (parts.some((x) => !x || x === '.' || x === '..')) return null;
+  if (parts.some((x) => ['.git', '.shipline', '.ssh', '.aws'].includes(x.toLowerCase()))) return null;
+  return parts.join('/');
+}
+
 function normalizeConfig(raw) {
   const cfg = { ...DEFAULT_CONFIG, ...raw };
+  // plans_dir: false keeps the plan and wireframes in the task folder; a valid folder is used; anything else is the default.
+  cfg.plans_dir = cfg.plans_dir === false ? false : cleanPlansDir(cfg.plans_dir) || DEFAULT_PLANS_DIR;
   // skills: names of the repo's own .claude/skills/<name>; anything that is not a list of names is ignored.
-  // tracker: 'none' (the default), 'jira' or 'github'; any other value is kept as written (the ticket stage is then skipped).
-  if (cfg.tracker === null || cfg.tracker === undefined || cfg.tracker === '') cfg.tracker = 'none';
-  // setup: 'done' once /shipline-setup has run; absent otherwise.
-  if (cfg.setup === null) cfg.setup = undefined;
   cfg.skills = Array.isArray(cfg.skills) ? cfg.skills.filter((n) => typeof n === 'string' && n) : [];
-  // ci: unknown or malformed values fall back to the defaults.
-  const ci = cfg.ci && typeof cfg.ci === 'object' && !Array.isArray(cfg.ci) ? cfg.ci : {};
-  cfg.ci = {
-    missing_block: CI_MISSING_BLOCK.includes(ci.missing_block) ? ci.missing_block : DEFAULT_CI.missing_block,
-    skip_label: typeof ci.skip_label === 'string' && ci.skip_label.trim() ? ci.skip_label.trim() : DEFAULT_CI.skip_label,
-    stale_checks: CI_STALE_CHECKS.includes(ci.stale_checks) ? ci.stale_checks : DEFAULT_CI.stale_checks,
-    allow_non_interactive: ci.allow_non_interactive === true,
-  };
   // Guardrails: a missing or unknown rail or value uses its default (`setup-schema` warns about those).
   const rails = isObj(cfg.rails) ? cfg.rails : {};
   cfg.rails = Object.fromEntries(RAIL_IDS.map((id) => [id, RAIL_LEVELS.includes(rails[id]) ? rails[id] : RAIL_DEFAULTS[id]]));
   const rc = isObj(cfg.rails_commands) ? cfg.rails_commands : {};
   cfg.rails_commands = { deploy: strList(rc.deploy), migrate: strList(rc.migrate), install_packages: strList(rc.install_packages) };
-  // fail_first: a missing or invalid value is off on [bugfix] (`setup-schema` warns about invalid ones).
-  const ff = isObj(cfg.fail_first) ? cfg.fail_first : {};
-  cfg.fail_first = {
-    level: FAIL_FIRST_LEVELS.includes(ff.level) ? ff.level : DEFAULT_FAIL_FIRST.level,
-    workflows: Array.isArray(ff.workflows) ? strList(ff.workflows) : [...DEFAULT_FAIL_FIRST.workflows],
-  };
   cfg.protected_paths = strList(cfg.protected_paths);
-  // non_interactive: what a SHIPLINE_NONINTERACTIVE=1 run does at a question (deny | checks_pass); stale_task_days: session
-  // start lists tasks idle longer than this as a count only.
-  cfg.non_interactive = NON_INTERACTIVE_POLICIES.includes(cfg.non_interactive) ? cfg.non_interactive : 'deny';
+  // stale_task_days: session start lists tasks idle longer than this as a count only.
   cfg.stale_task_days = Number.isInteger(cfg.stale_task_days) && cfg.stale_task_days >= 1 ? cfg.stale_task_days : 14;
   const sc = isObj(cfg.scope_check) ? cfg.scope_check : {};
   cfg.scope_check = { enabled: sc.enabled !== false, sensitive_extra: strList(sc.sensitive_extra) };
   return cfg;
-}
-
-export function loadWorkflow(root, id) {
-  if (!/^[A-Za-z0-9_-]+$/.test(String(id))) throw new Error(`bad workflow id "${id}"`);
-  const wf = readYamlFile(path.join(root, '.shipline', 'workflows', `${id}.yml`));
-  if (!wf || !Array.isArray(wf.stages) || wf.stages.length === 0) {
-    throw new Error(`workflow "${id}" has no stages`);
-  }
-  for (const s of wf.stages) if (!s || !s.id) throw new Error(`workflow "${id}": every stage needs an id`);
-  return { id, ...wf };
-}
-
-export function listWorkflows(root) {
-  const dir = path.join(root, '.shipline', 'workflows');
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir)
-    .filter((f) => f.endsWith('.yml'))
-    .map((f) => {
-      try {
-        return loadWorkflow(root, f.slice(0, -4));
-      } catch {
-        return null; // broken workflow files are skipped here; stage.mjs reports them
-      }
-    })
-    .filter(Boolean);
-}
-
-// True when two stage ids name the same stage: equal, or the old `jira` id and the new `ticket` id (0.10.0 renamed
-// the stage; open tasks and hand-edited workflows keep the old id, so every manifest/workflow comparison uses this).
-export function sameStage(a, b) {
-  return a === b || (a === 'jira' && b === 'ticket') || (a === 'ticket' && b === 'jira');
-}
-
-// The entry of `stages` for stage id `id`: an exact match first, then the jira/ticket alias (so a file that has
-// both ids never mixes them up).
-export function findStage(stages, id) {
-  return stages.find((s) => s && s.id === id) || stages.find((s) => s && sameStage(s.id, id)) || null;
-}
-
-export function stageEnforcement(stage) {
-  return ['guide', 'warn', 'block'].includes(stage.enforcement) ? stage.enforcement : 'guide';
-}
-
-// Whether a stage needs the developer's answer to advance. The one source of this rule for stage.mjs and
-// ci-check.mjs (packages/ui/src/lib/confirmations.ts is a copy; keep them in step). `confirmations: light` asks
-// only at stages marked `checkpoint: true`; anything other than 'light' is standard. The skip, accept and scope
-// questions are not decided here: they ask in both modes.
-export function needsAnswer(stageCfg, config) {
-  if (!stageCfg || stageCfg.confirm_to_advance !== true) return false;
-  const light = !!config && config.confirmations === 'light';
-  return !light || stageCfg.checkpoint === true;
 }
 
 // ---------- task store (outside the repo) ----------
@@ -595,14 +529,19 @@ export function stateDir(root) {
   return path.join(storeDir(root), 'state');
 }
 
-// Workflow drafts that /shipline-workflow-designer leaves for review in Setup: drafts/<workflow id>/. drafts-tmp/ is
-// scratch space the skill writes into before `stage.mjs draft` validates and moves it.
-export function draftsDir(root) {
-  return path.join(storeDir(root), 'drafts');
-}
-
-export function draftsTmpDir(root) {
-  return path.join(storeDir(root), 'drafts-tmp');
+// The dev server the UI started for this checkout (Preview tab): { url, pid, chat, started }, or null. The UI keeps a map
+// of checkout root (realpath) -> entry in <store>/ui/dev-servers.json. An entry whose process is gone (the UI crashed) is
+// ignored, so a stale file never tells Claude about an app that isn't running.
+export function devServerFor(root) {
+  try {
+    const map = JSON.parse(readFileSync(path.join(storeDir(root), 'ui', 'dev-servers.json'), 'utf8'));
+    const e = map && typeof map === 'object' ? map[nativeReal(root)] : null;
+    if (!e || typeof e.url !== 'string' || !e.url || !Number.isInteger(e.pid) || e.pid <= 0) return null;
+    process.kill(e.pid, 0);
+    return e;
+  } catch {
+    return null; // no file, unreadable, or the process is gone
+  }
 }
 
 // ---------- state ----------
@@ -631,106 +570,177 @@ export function writeJson(file, data) {
   renameSync(tmp, file); // last write wins if two sessions touch one task
 }
 
-export function approvalsPath(root, sessionId) {
-  return path.join(storeDir(root), 'approvals', `${safeId(sessionId)}.jsonl`);
-}
-
 export function readSession(root, sessionId) {
   return sessionId ? readJson(statePath(root, sessionId)) : null;
 }
 
-// ---------- confirmations (answers the developer gave to stage.mjs's questions) ----------
+// ---------- the standard path: steps, task types and the two recorded questions ----------
 
-// The only answers the recorder stores, and the ones that count.
-export const CONFIRM_OPTIONS = {
-  advance: { yes: 'Advance', no: 'Not yet' },
-  skip: { yes: 'Skip', no: "Don't skip" },
-  accept: { yes: 'Finish anyway', no: 'Not yet' },
-  scope: { yes: 'Finish anyway', no: 'Not yet' },
-  abandon: { yes: 'Abandon', no: 'Keep it' },
-  side: { yes: 'Allow', no: "Don't allow" },
+// The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
+// the Plan step's lives in the repo for a task with task.docs: see stepDocument).
+export const STEPS = [
+  { id: 'understand', name: 'Understand', document: 'brief.md' },
+  { id: 'explore', name: 'Explore', document: null },
+  { id: 'plan', name: 'Plan', document: 'plan.md' },
+  { id: 'build', name: 'Build', document: null },
+  { id: 'test', name: 'Test', document: null },
+  { id: 'verify', name: 'Verify', document: 'verification.md' },
+  { id: 'review', name: 'Self-review', document: null },
+  { id: 'pr', name: 'Commit & PR', document: null },
+  { id: 'followup', name: 'PR follow-up', document: null },
+];
+export const STEP_IDS = STEPS.map((s) => s.id);
+export const STEP_STATUSES = ['pending', 'current', 'done', 'skipped'];
+// The conventional types a task has: the `{type}` of branch_pattern and the commit prefix. Not a gate.
+export const TASK_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor'];
+export const MANIFEST_VERSION = 2;
+
+// The two fixed AskUserQuestion texts. stage.mjs prints them word for word and record-answer.mjs matches them exactly.
+// `answers` is the manifest key the answer is recorded under.
+export const FIXED_QUESTIONS = {
+  plan: { header: 'Shipline', question: 'Approve this plan and start building?', options: ['Approve', 'Not yet'], step: 'plan' },
+  commit: { header: 'Shipline', question: 'Ready to commit and raise the PR?', options: ['Yes, commit and raise the PR', 'Not yet'], step: 'pr' },
 };
 
-// The single source of the exact AskUserQuestion text. kind is 'advance', 'skip', 'accept', 'scope', 'abandon' or 'side'.
-// For 'abandon', extra is { reason }; for 'side', { files, reason } (slug is the task folder name).
-// For 'accept', extra is { names: [failed command names], fingerprint, ran_at } of the check run in question.
-// For 'scope', extra is { sensitive: n, outside: m, fingerprint, ran_at } (counts of test/lint/CI files and files outside the plan).
-export function confirmQuestion(stage, kind, slug, extra = {}) {
-  const o = CONFIRM_OPTIONS[kind];
-  if (!o) throw new Error(`unknown confirmation kind "${kind}"`);
-  let question;
-  if (kind === 'advance') question = `Advance past "${stage}" in task ${slug}?`;
-  else if (kind === 'skip') question = `Skip "${stage}" in task ${slug}?`;
-  else if (kind === 'scope') {
-    const run = extra.fingerprint ? String(extra.fingerprint).slice(0, 8) : extra.ran_at || '';
-    question = `Finish "${stage}" in task ${slug}? This change edits ${extra.sensitive || 0} test/lint/CI files and ${extra.outside || 0} files outside the plan (run ${run}).`;
-  } else if (kind === 'abandon') {
-    // The question embeds its arguments, so an answer only authorises the identical rerun.
-    question = `Abandon task ${slug}? Reason: ${extra.reason || 'none'}`;
-  } else if (kind === 'side') {
-    const files = Array.isArray(extra.files) ? [...extra.files].sort().join(', ') : '';
-    question = `Allow edits to ${files} outside the stages of task ${slug}? Reason: ${extra.reason || 'none'}`;
-  } else {
-    const names = Array.isArray(extra.names) ? extra.names.join(', ') : '';
-    const run = extra.fingerprint ? String(extra.fingerprint).slice(0, 8) : extra.ran_at || '';
-    question = `Finish "${stage}" in task ${slug} with failed checks: ${names} (run ${run})?`;
-  }
-  return { header: 'Shipline', question, options: [o.yes, o.no] };
+// The fixed question whose text is `text`: { kind, ...question }, or null.
+export function fixedQuestionByText(text) {
+  for (const [kind, q] of Object.entries(FIXED_QUESTIONS)) if (q.question === text) return { kind, ...q };
+  return null;
 }
 
-// Every recorded answer of a session, oldest first. Unreadable lines are skipped.
-export function readApprovals(root, sessionId) {
-  let text;
-  try {
-    text = readFileSync(approvalsPath(root, sessionId), 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return [];
-    throw e;
-  }
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    try {
-      const a = JSON.parse(line);
-      if (a && typeof a === 'object') out.push(a);
-    } catch {
-      // A damaged line never counts as an approval.
-    }
-  }
-  return out;
+export const stepById = (id) => STEPS.find((s) => s.id === id) || null;
+
+// A fresh step list: the first step is current, the rest pending.
+export function newSteps(at) {
+  return STEPS.map((s, i) => ({ id: s.id, status: i === 0 ? 'current' : 'pending', updated: at }));
 }
 
-// Marks the first unused approval for which match(approval) is true as used (the file is rewritten
-// atomically) and returns it, or returns null when there is none.
-export function consumeApproval(root, sessionId, match) {
-  const file = approvalsPath(root, sessionId);
-  let text;
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT') return null;
-    throw e;
-  }
-  const lines = text.split(/\r?\n/);
-  let used = null;
-  for (let i = 0; i < lines.length && !used; i++) {
-    if (!lines[i].trim()) continue;
-    let a;
-    try {
-      a = JSON.parse(lines[i]);
-    } catch {
-      continue;
+// Is this a manifest of the current shape? (A version 1 manifest, from Shipline 2.x, has `stages` instead of `steps`.)
+export function isStepManifest(m) {
+  return Boolean(m) && typeof m === 'object' && m.version === MANIFEST_VERSION && Array.isArray(m.steps) && isObj(m.task);
+}
+
+export const currentStep = (manifest) => manifest.steps.find((s) => s.status === 'current') || null;
+
+// The 2.x manifest of a task the 3.0 upgrade (or this version, finding it) closes.
+export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
+
+// Moves a task to step `id`. `manifest` is changed in place. -> { ok: true, note } or { ok: false, message }.
+// The current step becomes done; a step moved back to becomes current and the step that was current goes back to
+// pending. Pending steps in between must be skipped first.
+export function moveToStep(manifest, id, at) {
+  const idx = STEP_IDS.indexOf(id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
+  const steps = manifest.steps;
+  const curIdx = steps.findIndex((s) => s.status === 'current');
+  if (curIdx === idx) return { ok: false, message: `"${id}" is already the current step.` };
+  const reopened = curIdx < 0;
+  if (curIdx >= 0 && idx > curIdx) {
+    const between = steps.slice(curIdx + 1, idx).filter((s) => s.status === 'pending').map((s) => s.id);
+    if (between.length) {
+      return {
+        ok: false,
+        message: `can't go to "${id}" yet: ${between.join(', ')} ${between.length === 1 ? 'is' : 'are'} still pending. Do ${between.length === 1 ? 'it' : 'them'} first, or skip with a reason: ${between.map((b) => `stage.mjs step ${b} --skip "<reason>"`).join(' ; ')}`,
+      };
     }
-    if (!a || typeof a !== 'object' || a.used_at || !match(a)) continue;
-    a.used_at = new Date().toISOString();
-    lines[i] = JSON.stringify(a);
-    used = a;
   }
-  if (!used) return null;
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, lines.join('\n'));
-  renameSync(tmp, file);
-  return used;
+  if (curIdx >= 0) {
+    const cur = steps[curIdx];
+    cur.status = idx > curIdx ? 'done' : 'pending';
+    cur.updated = at;
+  }
+  const target = steps[idx];
+  target.status = 'current';
+  delete target.reason;
+  target.updated = at;
+  manifest.complete = false;
+  return { ok: true, reopened };
+}
+
+// Marks a pending or current step skipped. -> { ok: true } or { ok: false, message }.
+// A skipped current step hands over to the next pending step (after it, else the first pending one); with none left
+// the task is complete.
+export function skipStep(manifest, id, reason, at) {
+  const idx = STEP_IDS.indexOf(id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
+  if (typeof reason !== 'string' || !reason.trim()) return { ok: false, message: `skipping needs a reason: stage.mjs step ${id} --skip "<reason>"` };
+  const steps = manifest.steps;
+  const st = steps[idx];
+  if (id === 'understand') return { ok: false, message: 'understand always runs; it can\'t be skipped.' };
+  if (id === 'pr' && manifest.answers && manifest.answers.commit && manifest.answers.commit.answer === FIXED_QUESTIONS.commit.options[0]) {
+    return { ok: false, message: 'the developer already approved the commit, so "pr" is not skippable.' };
+  }
+  if (st.status !== 'pending' && st.status !== 'current') return { ok: false, message: `"${id}" is already ${st.status}; only a pending or current step can be skipped.` };
+  const wasCurrent = st.status === 'current';
+  st.status = 'skipped';
+  st.reason = reason.trim();
+  st.updated = at;
+  if (wasCurrent) {
+    const next = steps.slice(idx + 1).find((s) => s.status === 'pending') || steps.find((s) => s.status === 'pending');
+    if (next) {
+      next.status = 'current';
+      next.updated = at;
+    } else manifest.complete = true;
+  }
+  return { ok: true };
+}
+
+// Marks the current step done, every pending step skipped ("Task finished") and the task complete.
+export function finishTask(manifest, at) {
+  for (const s of manifest.steps) {
+    if (s.status === 'current') s.status = 'done';
+    else if (s.status === 'pending') {
+      s.status = 'skipped';
+      s.reason = 'Task finished';
+    } else continue;
+    s.updated = at;
+  }
+  manifest.complete = true;
+}
+
+// A step's section of the repo's rules file: the text under its `## <Step name>` heading in
+// .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty.
+export function stepRules(root, stepId) {
+  const step = stepById(stepId);
+  if (!step) return null;
+  try {
+    const sec = findSection(readFileSync(path.join(root, '.claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'), step.name);
+    return sec.found && sec.text ? sec.text : null;
+  } catch {
+    return null;
+  }
+}
+
+// What a step prints when rules.md has no section for it.
+export const DEFAULT_STEP_GUIDANCE = {
+  understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
+  explore: 'Read the code that is relevant to the task. Nothing to write.',
+  plan: 'Write the plan file (for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough.',
+  build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests.',
+  test: 'Run `node .shipline/bin/stage.mjs check` (the configured test, lint and build commands) and fix what fails.',
+  verify: 'Check the result against the acceptance criteria, write verification.md with a step-by-step test plan, then ask the developer whether to run the QA agent.',
+  review: 'Review the diff (the reviewer agent when installed) and fix what it finds.',
+  pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
+  followup: 'On request: fetch the PR\'s review comments and CI status with `gh` and address them. The task stays open until the developer says it is merged or done.',
+};
+
+// Where a task's plan and wireframes are: { plan, wireframes } absolute paths, and `repo` ({ plan, wireframes },
+// repo-relative) when they live in the repo (manifest task.docs) or null for the task folder (plans_dir: false, or a
+// task started before task.docs). A recorded path that is absolute or leaves the repo is ignored (task folder).
+export function taskDocPaths(root, manifest, taskDir) {
+  const d = manifest && manifest.task && isObj(manifest.task.docs) ? manifest.task.docs : null;
+  const ok = (x) => typeof x === 'string' && x && !path.isAbsolute(x) && !x.split(/[\\/]/).includes('..');
+  if (d && ok(d.plan) && ok(d.wireframes)) {
+    return { plan: path.resolve(root, d.plan), wireframes: path.resolve(root, d.wireframes), repo: { plan: d.plan, wireframes: d.wireframes } };
+  }
+  return { plan: path.join(taskDir, 'plan.md'), wireframes: path.join(taskDir, 'wireframes.html'), repo: null };
+}
+
+// The absolute path of the file a step leaves (null: none). The Plan step's follows taskDocPaths.
+export function stepDocument(root, manifest, taskDir, step) {
+  if (!step || !step.document) return null;
+  if (step.id === 'plan') return taskDocPaths(root, manifest, taskDir).plan;
+  return path.join(taskDir, step.document);
 }
 
 // taskDir is an absolute store path (a repo-relative path still resolves, for state files not yet migrated).
@@ -746,22 +756,12 @@ export function isDone(status) {
   return status === 'done' || status === 'skipped';
 }
 
-export function currentStage(manifest) {
-  return manifest.stages.find((s) => !isDone(s.status)) || null;
-}
-
-// off | note | section | proof for this stage of this workflow: the configured level when the stage is Reproduce of a
-// listed workflow, else off. An unknown workflow id in the list never matches.
-export function failFirstLevel(cfg, stageId, wfId) {
-  const ff = cfg && cfg.fail_first;
-  if (!ff || ff.level === 'off' || stageId !== 'reproduce' || !Array.isArray(ff.workflows) || !ff.workflows.includes(wfId)) return 'off';
-  return ff.level;
-}
-
 // ---------- tasks and git ----------
 
-// Every task folder in the store, open, done or abandoned: { dir, slug, workflow, branch, done, next, state, abandoned,
-// newest (ms of the latest stage update, task update or owner heartbeat; 0 when unknown), owner }.
+// Every task folder in the store, open, done or abandoned: { dir, slug, type, branch, done (ids of done steps), next (the
+// current step's id, or null), state ('open' | 'done' | 'abandoned'), abandoned ({ at, reason } or null), legacy (a 2.x
+// manifest, closed), newest (ms of the latest step update, task update or owner heartbeat; 0 when unknown), owner }.
+// A version 1 manifest (Shipline 2.x, a workflow task) is listed as abandoned and nothing else.
 export function listAllTasks(root) {
   const all = [];
   const base = tasksDir(root);
@@ -775,20 +775,40 @@ export function listAllTasks(root) {
     } catch {
       continue; // unreadable manifest: skip, stage.mjs status will report it
     }
-    if (!m || !Array.isArray(m.stages) || !m.task) continue;
-    const cur = currentStage(m);
+    if (!m || !isObj(m.task)) continue;
     const owner = readOwner(dir);
-    const times = [...m.stages.map((s) => Date.parse(s && s.updated)), Date.parse(m.task.updated), owner ? Date.parse(owner.last_seen) : NaN].filter((n) => Number.isFinite(n));
-    const abandoned = m.abandoned && typeof m.abandoned === 'object' ? m.abandoned : null;
+    if (!isStepManifest(m)) {
+      if (!Array.isArray(m.stages)) continue;
+      const times = [...m.stages.map((s) => Date.parse(s && s.updated)), Date.parse(m.task.updated)].filter((n) => Number.isFinite(n));
+      all.push({
+        dir,
+        slug: d.name,
+        type: null,
+        workflow: m.task.workflow || null,
+        branch: m.task.branch,
+        done: m.stages.filter((s) => s && s.status === 'done').map((s) => s.id),
+        next: null,
+        state: 'abandoned',
+        abandoned: isObj(m.abandoned) ? m.abandoned : { at: null, reason: LEGACY_CLOSED_REASON },
+        legacy: true,
+        newest: times.length ? Math.max(...times) : 0,
+        owner,
+      });
+      continue;
+    }
+    const cur = currentStep(m);
+    const times = [...m.steps.map((s) => Date.parse(s && s.updated)), Date.parse(m.task.updated), owner ? Date.parse(owner.last_seen) : NaN].filter((n) => Number.isFinite(n));
+    const abandoned = isObj(m.abandoned) ? m.abandoned : null;
     all.push({
       dir,
       slug: d.name,
-      workflow: m.task.workflow,
+      type: m.task.type || null,
       branch: m.task.branch,
-      done: m.stages.filter((s) => s.status === 'done').map((s) => s.id),
+      done: m.steps.filter((s) => s.status === 'done').map((s) => s.id),
       next: cur ? cur.id : null,
-      state: abandoned ? 'abandoned' : cur ? 'open' : 'done',
+      state: abandoned ? 'abandoned' : cur && !m.complete ? 'open' : 'done',
       abandoned,
+      legacy: false,
       newest: times.length ? Math.max(...times) : 0,
       owner,
     });
@@ -796,7 +816,7 @@ export function listAllTasks(root) {
   return all;
 }
 
-// Every task folder in the store whose manifest still has a stage that isn't done or skipped, and that isn't abandoned.
+// Every task folder in the store that isn't complete and isn't abandoned.
 export function listOpenTasks(root) {
   return listAllTasks(root).filter((t) => t.state === 'open');
 }
@@ -843,9 +863,9 @@ export function touchOwner(taskDir, sessionId) {
   }
 }
 
-// Binds a session to a task: the state file `stage.mjs resume` writes.
-export function bindSession(root, sessionId, taskDir, workflow) {
-  writeJson(statePath(root, sessionId), { session_id: sessionId, workflow, task_dir: taskDir, started: new Date().toISOString() });
+// Binds a session to a task: the state file `stage.mjs start` and `resume` write.
+export function bindSession(root, sessionId, taskDir) {
+  writeJson(statePath(root, sessionId), { session_id: sessionId, task_dir: taskDir, started: new Date().toISOString() });
 }
 
 export function decisionPath(root, sessionId) {
@@ -860,13 +880,6 @@ export function readDecision(root, sessionId) {
   } catch {
     return null;
   }
-}
-
-// The session's side pass when it has one that hasn't expired, else null.
-export function activeSidePass(session) {
-  const sp = session && session.side_pass;
-  if (!isObj(sp) || !Array.isArray(sp.files)) return null;
-  return Date.parse(sp.expires_at) > Date.now() ? sp : null;
 }
 
 // The current git branch, or '' when this isn't a git repo, has no commits yet, or git fails.
@@ -922,7 +935,7 @@ export function fingerprint(root) {
   }
 }
 
-// ---------- required sections ----------
+// ---------- markdown sections ----------
 
 const normHeading = (t) => String(t).trim().replace(/\s*:+\s*$/, '').trim().toLowerCase();
 
@@ -954,19 +967,6 @@ export function findSection(markdown, heading) {
   if (idx < 0) return { found: false, text: '' };
   const end = heads.slice(idx + 1).find((h) => h.level <= heads[idx].level);
   return { found: true, text: lines.slice(heads[idx].line + 1, end ? end.line : lines.length).join('\n').trim() };
-}
-
-export const MIN_SECTION_CHARS = 20;
-
-// Problems with the required sections of an artifact: '<heading> (no heading)' or '<heading> (too short: ...)', in order.
-export function sectionProblems(markdown, sections) {
-  const problems = [];
-  for (const h of Array.isArray(sections) ? sections : []) {
-    const sec = findSection(markdown, h);
-    if (!sec.found) problems.push(`${h} (no heading)`);
-    else if (sec.text.replace(/\s/g, '').length < MIN_SECTION_CHARS) problems.push(`${h} (too short: write at least ${MIN_SECTION_CHARS} characters under it)`);
-  }
-  return problems;
 }
 
 // ---------- guardrails: command parsing ----------
@@ -2224,9 +2224,9 @@ export function bashWriteTargets(parts, ctx) {
   return out;
 }
 
-// ---------- scope check (Verify) ----------
+// ---------- scope check (`stage.mjs check`) ----------
 
-// Test-file globs: the scope check's "test" kind and the Reproduce exception in guard.mjs share this one list.
+// Test-file globs: the scope check's "test" kind.
 export const TEST_GLOBS = [
   '**/test/**', '**/tests/**', '**/Tests/**', '**/__tests__/**', '**/spec/**', '**/*.test.*', '**/*.spec.*', '**/*_test.go', '**/test_*.py',
   '**/*_test.py', '**/*_spec.rb', '**/*_test.rb', '**/*_test.exs', '**/*Test.java', '**/*Test.kt', '**/*Tests.cs', '**/*Test.cs',
@@ -2338,13 +2338,16 @@ export function scopeOf(root, manifest, planText, cfg) {
     return kind && !(kind === 'test' && added.has(f));
   });
   const planned = plannedPaths(planText);
-  const ignored = (f) => LOCKFILES.has(path.posix.basename(f)) || f.startsWith('.shipline/') || f.startsWith('.claude/');
+  // The task's own plan and wireframes in the repo are always in scope.
+  const own = taskDocPaths(root, manifest, '').repo;
+  const ownDocs = own ? new Set([own.plan, own.wireframes]) : new Set();
+  const ignored = (f) => LOCKFILES.has(path.posix.basename(f)) || f.startsWith('.shipline/') || f.startsWith('.claude/') || ownDocs.has(f);
   const outside_plan = planned ? changed.filter((f) => !ignored(f) && !inPlan(f, planned)) : null;
   return { changed, sensitive, outside_plan, ...(label ? { base: label } : {}) };
 }
 
-// "2 test files, 1 file outside the plan", or a note when there is nothing to report. hasPlan false (the workflow has
-// no plan stage) leaves the plan out of the text.
+// "2 test files, 1 file outside the plan", or a note when there is nothing to report. hasPlan false (the task has no
+// plan.md) leaves the plan out of the text.
 export function scopeText(scope, cfg, hasPlan = true) {
   const t = scopeTextBody(scope, cfg, hasPlan);
   return scope && scope.changed !== null && scope.base ? `${t} (since ${scope.base})` : t;
@@ -2418,9 +2421,4 @@ export function out(obj) {
 export function failOpen(err) {
   out({ systemMessage: `Shipline: ignoring a problem and continuing without enforcement. ${err && err.message ? err.message : err}` });
   process.exit(0);
-}
-
-export function describeStage(stage, manifest) {
-  const st = manifest ? findStage(manifest.stages, stage.id) : null;
-  return `${stage.id}${st ? ` (${st.status})` : ''}`;
 }

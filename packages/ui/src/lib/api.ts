@@ -11,6 +11,7 @@ import type {
   ChatDetail,
   ChatListItem,
   ChatsResponse,
+  DevServer,
   NewChatInfo,
   WorktreeResult,
   WorktreeRow,
@@ -191,7 +192,9 @@ export const api = {
   /** Starts a fetch whatever the list's age. */
   refreshTickets: () => repoRequest<TicketsData>('POST', '/api/tickets/refresh'),
   /** The pull request of the repo's current branch, or null. */
-  pr: () => repoRequest<PullRequest | null>('GET', '/api/pr'),
+  /** `fresh` skips the server's 2-minute cache (right after the chat ran `gh pr create`). */
+  pr: (fresh = false) =>
+    repoRequest<PullRequest | null>('GET', fresh ? '/api/pr?fresh=1' : '/api/pr'),
   file: (path: string, mode: FileMode) =>
     repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),
@@ -227,11 +230,15 @@ export const api = {
       'DELETE',
       `/api/chats/${encodeURIComponent(id)}/queue${queueId !== undefined ? `?id=${queueId}` : ''}`,
     ),
-  /** `repoId` is the project the chat runs in: the worktree's when another chat was active. */
-  createChat: (message: string, images: ImageData[] = []) =>
+  /**
+   * `repoId` is the project the chat runs in: a new worktree's when another chat was active or the checkout had
+   * uncommitted changes. `inCheckout` keeps it in this checkout (resuming the task whose changes those are).
+   */
+  createChat: (message: string, images: ImageData[] = [], { inCheckout = false } = {}) =>
     repoRequest<{ id: string; repoId: string }>('POST', '/api/chats', {
       message,
       ...(images.length > 0 ? { images } : {}),
+      ...(inCheckout ? { inCheckout: true } : {}),
     }),
   sendMessage: (id: string, text: string, images: ImageData[] = []) =>
     repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/message`, {
@@ -261,6 +268,13 @@ export const api = {
       'POST',
       `/api/chats/${encodeURIComponent(id)}/shell/${encodeURIComponent(runId)}/stop`,
     ),
+  /** The Preview tab's dev server of a chat: its state, URL and log. */
+  devStatus: (id: string) =>
+    repoRequest<DevServer>('GET', `/api/chats/${encodeURIComponent(id)}/dev`),
+  devStart: (id: string) =>
+    repoRequest<DevServer>('POST', `/api/chats/${encodeURIComponent(id)}/dev`),
+  devStop: (id: string) =>
+    repoRequest<DevServer>('DELETE', `/api/chats/${encodeURIComponent(id)}/dev`),
   /** `removeWorktree` ends the chat and removes its worktree too (refused when it isn't safe, unless `force`). */
   stopChat: (id: string, opts?: { removeWorktree?: boolean; force?: boolean }) =>
     repoRequest<{ ok: true; worktree?: WorktreeResult }>(

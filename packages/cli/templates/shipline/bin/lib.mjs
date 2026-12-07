@@ -181,6 +181,8 @@ export function findRoot(start) {
   }
 }
 
+export const DEFAULT_PLANS_DIR = 'docs/plans';
+
 const DEFAULT_CONFIG = {
   branch_pattern: '{type}/{key}-{slug}',
   commands: {},
@@ -231,8 +233,24 @@ export function defaultConfig() {
   return normalizeConfig({ protected_paths: [...DEFAULT_PROTECTED_PATHS] });
 }
 
+// plans_dir: a folder inside the repo (POSIX separators, no trailing slash) or false (plan and wireframes stay in the
+// task folder). A relative path with no `..`, and no folder the UI's file reader refuses (.git, .shipline, .ssh, .aws;
+// keep this the same rule as `plans_dir` in setup-schema.mjs). Anything else is null (the caller uses the default).
+export function cleanPlansDir(v) {
+  if (typeof v !== 'string') return null;
+  const p = v.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!p || p.includes('\0') || /[\u0000-\u001f\u007f]/.test(p)) return null;
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.startsWith('~')) return null;
+  const parts = p.split('/');
+  if (parts.some((x) => !x || x === '.' || x === '..')) return null;
+  if (parts.some((x) => ['.git', '.shipline', '.ssh', '.aws'].includes(x.toLowerCase()))) return null;
+  return parts.join('/');
+}
+
 function normalizeConfig(raw) {
   const cfg = { ...DEFAULT_CONFIG, ...raw };
+  // plans_dir: false keeps the plan and wireframes in the task folder; a valid folder is used; anything else is the default.
+  cfg.plans_dir = cfg.plans_dir === false ? false : cleanPlansDir(cfg.plans_dir) || DEFAULT_PLANS_DIR;
   // skills: names of the repo's own .claude/skills/<name>; anything that is not a list of names is ignored.
   cfg.skills = Array.isArray(cfg.skills) ? cfg.skills.filter((n) => typeof n === 'string' && n) : [];
   // Guardrails: a missing or unknown rail or value uses its default (`setup-schema` warns about those).
@@ -511,6 +529,21 @@ export function stateDir(root) {
   return path.join(storeDir(root), 'state');
 }
 
+// The dev server the UI started for this checkout (Preview tab): { url, pid, chat, started }, or null. The UI keeps a map
+// of checkout root (realpath) -> entry in <store>/ui/dev-servers.json. An entry whose process is gone (the UI crashed) is
+// ignored, so a stale file never tells Claude about an app that isn't running.
+export function devServerFor(root) {
+  try {
+    const map = JSON.parse(readFileSync(path.join(storeDir(root), 'ui', 'dev-servers.json'), 'utf8'));
+    const e = map && typeof map === 'object' ? map[nativeReal(root)] : null;
+    if (!e || typeof e.url !== 'string' || !e.url || !Number.isInteger(e.pid) || e.pid <= 0) return null;
+    process.kill(e.pid, 0);
+    return e;
+  } catch {
+    return null; // no file, unreadable, or the process is gone
+  }
+}
+
 // ---------- state ----------
 
 export function safeId(id) {
@@ -543,7 +576,8 @@ export function readSession(root, sessionId) {
 
 // ---------- the standard path: steps, task types and the two recorded questions ----------
 
-// The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none).
+// The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
+// the Plan step's lives in the repo for a task with task.docs: see stepDocument).
 export const STEPS = [
   { id: 'understand', name: 'Understand', document: 'brief.md' },
   { id: 'explore', name: 'Explore', document: null },
@@ -681,7 +715,7 @@ export function stepRules(root, stepId) {
 export const DEFAULT_STEP_GUIDANCE = {
   understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
   explore: 'Read the code that is relevant to the task. Nothing to write.',
-  plan: 'Write plan.md (for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough.',
+  plan: 'Write the plan file (for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough.',
   build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests.',
   test: 'Run `node .shipline/bin/stage.mjs check` (the configured test, lint and build commands) and fix what fails.',
   verify: 'Check the result against the acceptance criteria, write verification.md with a step-by-step test plan, then ask the developer whether to run the QA agent.',
@@ -689,6 +723,25 @@ export const DEFAULT_STEP_GUIDANCE = {
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
   followup: 'On request: fetch the PR\'s review comments and CI status with `gh` and address them. The task stays open until the developer says it is merged or done.',
 };
+
+// Where a task's plan and wireframes are: { plan, wireframes } absolute paths, and `repo` ({ plan, wireframes },
+// repo-relative) when they live in the repo (manifest task.docs) or null for the task folder (plans_dir: false, or a
+// task started before task.docs). A recorded path that is absolute or leaves the repo is ignored (task folder).
+export function taskDocPaths(root, manifest, taskDir) {
+  const d = manifest && manifest.task && isObj(manifest.task.docs) ? manifest.task.docs : null;
+  const ok = (x) => typeof x === 'string' && x && !path.isAbsolute(x) && !x.split(/[\\/]/).includes('..');
+  if (d && ok(d.plan) && ok(d.wireframes)) {
+    return { plan: path.resolve(root, d.plan), wireframes: path.resolve(root, d.wireframes), repo: { plan: d.plan, wireframes: d.wireframes } };
+  }
+  return { plan: path.join(taskDir, 'plan.md'), wireframes: path.join(taskDir, 'wireframes.html'), repo: null };
+}
+
+// The absolute path of the file a step leaves (null: none). The Plan step's follows taskDocPaths.
+export function stepDocument(root, manifest, taskDir, step) {
+  if (!step || !step.document) return null;
+  if (step.id === 'plan') return taskDocPaths(root, manifest, taskDir).plan;
+  return path.join(taskDir, step.document);
+}
 
 // taskDir is an absolute store path (a repo-relative path still resolves, for state files not yet migrated).
 export function manifestPath(root, taskDir) {
@@ -2285,7 +2338,10 @@ export function scopeOf(root, manifest, planText, cfg) {
     return kind && !(kind === 'test' && added.has(f));
   });
   const planned = plannedPaths(planText);
-  const ignored = (f) => LOCKFILES.has(path.posix.basename(f)) || f.startsWith('.shipline/') || f.startsWith('.claude/');
+  // The task's own plan and wireframes in the repo are always in scope.
+  const own = taskDocPaths(root, manifest, '').repo;
+  const ownDocs = own ? new Set([own.plan, own.wireframes]) : new Set();
+  const ignored = (f) => LOCKFILES.has(path.posix.basename(f)) || f.startsWith('.shipline/') || f.startsWith('.claude/') || ownDocs.has(f);
   const outside_plan = planned ? changed.filter((f) => !ignored(f) && !inPlan(f, planned)) : null;
   return { changed, sensitive, outside_plan, ...(label ? { base: label } : {}) };
 }

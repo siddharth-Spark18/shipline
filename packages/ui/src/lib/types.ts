@@ -97,7 +97,9 @@ export interface ChatListItem {
 export interface NewChatInfo {
   /** Chats running in this project (the checkout and its worktrees). */
   activeChats: number;
-  /** A chat is active in this checkout, so the next one gets its own worktree. */
+  /** No chat runs here, but the checkout has uncommitted changes (another task's work in progress). */
+  checkoutDirty: boolean;
+  /** A chat is active in this checkout, or it has uncommitted changes, so the next one gets its own worktree. */
   worktreeWillBeCreated: boolean;
   /** Why a worktree can't be made: no Shipline on the base branch, a bare repo, or no git. */
   blocked?: 'no-shipline' | 'bare' | 'no-git' | null;
@@ -221,10 +223,14 @@ export interface ConfigModel {
   stale_task_days?: number | null;
   /** Optional Jira project key (PROJ): the New chat ticket list shows only that project. */
   jira_project?: string | null;
+  /** Folder in the repo for a task's plan and wireframes (default `docs/plans`); `false` keeps them in the task folder. */
+  plans_dir?: string | false | null;
   commands?: {
     test?: string | null;
     lint?: string | null;
     build?: string | null;
+    /** Starts the app from the chat's Preview tab; `stage.mjs check` never runs it. */
+    dev?: string | null;
     [key: string]: unknown;
   } | null;
   /** Names of the repo's own `.claude/skills/<name>`; edited in the Agents & skills section. */
@@ -380,6 +386,8 @@ export interface TaskFile {
   name: string;
   size: number;
   mtime: number | string;
+  /** Repo-relative path, for a plan or wireframes kept in the repo (`name` is then `plan.md` or `wireframes.html`). */
+  repoPath?: string;
 }
 
 /** One command of the latest `stage.mjs check` run. `exit` is null when the command didn't start. */
@@ -547,7 +555,9 @@ export interface ChatEvent extends Partial<RepoTagged> {
     | 'busy'
     | 'user'
     | 'queue'
-    | 'tools_cancelled';
+    | 'tools_cancelled'
+    | 'dev'
+    | 'dev-log';
   event?: unknown;
   /** The log's epoch and the entries this event created or changed (kinds `event`, `user`, `tools_cancelled`). */
   epoch?: string;
@@ -566,6 +576,12 @@ export interface ChatEvent extends Partial<RepoTagged> {
   error?: string;
   /** kind 'context': the latest reading. */
   context?: ContextUsage;
+  /** kind 'dev': the dev server's state; 'dev-log': the lines printed since the last batch. */
+  state?: DevState;
+  url?: string | null;
+  embeddable?: boolean;
+  exitCode?: number | null;
+  lines?: string[];
   /** kind 'orphans': the process group that still has members after Stop. */
   pgid?: number;
   /** kind 'task': the task folder this chat's session got bound to. */
@@ -695,6 +711,25 @@ export interface ShellEvent extends Partial<RepoTagged> {
   signal?: string | null;
   durationMs?: number;
 }
+
+/** The Preview tab's dev server of one chat (GET, POST and DELETE /api/chats/<id>/dev). */
+export type DevState = 'none' | 'stopped' | 'starting' | 'running' | 'no-url' | 'crashed';
+
+export interface DevServer {
+  /** `commands.dev` of the chat's checkout ('' when none is set). */
+  command: string;
+  state: DevState;
+  url: string | null;
+  /** False when the app sends headers that stop a browser from framing it (no point in the embed). */
+  embeddable: boolean;
+  exitCode: number | null;
+  startedAt: string | null;
+  /** The last lines of its output. */
+  log: string[];
+}
+
+/** What the chat store keeps of a dev server: the state and its log lines (SSE `dev` and `dev-log`, or a fetch). */
+export type DevLive = Omit<DevServer, 'command'>;
 
 // --- Chat (Phase 2) ---
 

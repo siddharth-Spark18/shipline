@@ -499,6 +499,82 @@
 }
 
 /*
+ * The task panel's motion (3.0.0): 120 to 200 ms, ease-out, no bounce. The current step's dot beats while Claude works
+ * (primary colour) and pulses in amber while Claude waits for an answer; both are off under reduced motion, where the dot
+ * keeps its static colour and shape.
+ */
+@keyframes dot-heartbeat {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--stage-progress) 55%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--stage-progress) 0%, transparent);
+  }
+}
+@keyframes dot-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--enf-warn) 60%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--enf-warn) 0%, transparent);
+  }
+}
+.step-dot-working {
+  animation: dot-heartbeat 1.6s ease-out infinite;
+}
+.step-dot-waiting {
+  animation: dot-pulse 1.4s ease-out infinite;
+}
+/* The new current step's block eases in; a document or the approval bar slides or eases in; tab content cross-fades. */
+@keyframes panel-ease-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes panel-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes panel-slide-in {
+  from {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+}
+@keyframes panel-slide-out {
+  to {
+    opacity: 0.4;
+    transform: translateX(100%);
+  }
+}
+.panel-ease-in {
+  animation: panel-ease-in 180ms ease-out;
+}
+.panel-fade-in {
+  animation: panel-fade-in 120ms ease-out;
+}
+.panel-slide-in {
+  animation: panel-slide-in 200ms ease-out;
+}
+.panel-slide-out {
+  animation: panel-slide-out 160ms ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-dot-working,
+  .step-dot-waiting,
+  .panel-ease-in,
+  .panel-fade-in,
+  .panel-slide-in,
+  .panel-slide-out {
+    animation: none;
+  }
+}
+
+/*
  * Accessibility (WCAG 2.1 AA).
  * Focus: every keyboard focus gets a 2px ring in --ring, which is at least 3:1 against the surfaces in all five palettes,
  * light and dark. It is unlayered on purpose: it wins over component classes such as outline-none and the half-opacity

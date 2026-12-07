@@ -204,7 +204,7 @@ export function QuestionCard({
         'Hover or focus an option to see its preview.')
       : null;
     return (
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex min-w-0 flex-col gap-2">
         <legend className="mb-1 text-sm font-medium">{q.question}</legend>
         <PreviewLayout preview={previewText}>
           {q.multiSelect ? (

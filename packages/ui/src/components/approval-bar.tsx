@@ -22,9 +22,9 @@ export function ApprovalBar({ prompt, onNotYet }: { prompt: PromptEvent; onNotYe
     <div
       role="group"
       aria-label="Your approval"
-      className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-card px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+      className="panel-ease-in flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-t-primary/40 bg-card px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-6px_14px_-8px_rgba(0,0,0,0.18)]"
     >
-      <p className="min-w-0 flex-1 basis-48 text-sm font-medium">{q.question}</p>
+      <p className="min-w-0 flex-1 basis-48 text-[13px] leading-5 font-medium">{q.question}</p>
       <Countdown expiresAt={prompt.expiresAt} />
       <Button size="sm" disabled={pending} onClick={() => void send(yes)}>
         <CheckIcon />

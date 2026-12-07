@@ -23,7 +23,7 @@ function repo(files = {}) {
   return dir;
 }
 const pkg = (scripts) => JSON.stringify({ name: 'app', scripts });
-const NONE = { test: '', lint: '', build: '', sources: {} };
+const NONE = { test: '', lint: '', build: '', dev: '', sources: {} };
 
 describe('Node', () => {
   const scripts = { test: 'vitest run', lint: 'eslint .', build: 'tsc -b' };
@@ -35,6 +35,7 @@ describe('Node', () => {
         test: `${pm} test`,
         lint: `${pm} run lint`,
         build: `${pm} run build`,
+        dev: '',
         sources: { test: 'package.json', lint: 'package.json', build: 'package.json' },
       });
     });
@@ -53,6 +54,12 @@ describe('Node', () => {
     assert.equal(detectCommands(repo({ 'package.json': pkg({ typecheck: 'tsc --noEmit', build: 'vite build' }) })).build, 'npm run build');
   });
 
+  test('dev is the `dev` script, else `start`, with the package manager; never a test, lint or build', () => {
+    assert.equal(detectCommands(repo({ 'package.json': pkg({ dev: 'vite', start: 'node .' }), 'pnpm-lock.yaml': '' })).dev, 'pnpm run dev');
+    assert.equal(detectCommands(repo({ 'package.json': pkg({ start: 'node server.js' }) })).dev, 'npm run start');
+    assert.equal(detectCommands(repo({ 'package.json': pkg({ test: 'jest' }) })).dev, '');
+  });
+
   test('a package.json with no scripts gives nothing', () => {
     assert.deepEqual(detectCommands(repo({ 'package.json': '{"name":"x"}' })), NONE);
   });
@@ -68,7 +75,7 @@ describe('Node', () => {
     } finally {
       [console.log, console.error, console.warn] = orig;
     }
-    assert.deepEqual(r, { test: 'make test', lint: '', build: '', sources: { test: 'Makefile' } });
+    assert.deepEqual(r, { test: 'make test', lint: '', build: '', dev: '', sources: { test: 'Makefile' } });
     assert.deepEqual(logged, [], 'nothing is printed');
   });
 });
@@ -80,6 +87,7 @@ describe('Python', () => {
       test: 'pytest',
       lint: 'ruff check .',
       build: '',
+      dev: '',
       sources: { test: 'pyproject.toml', lint: 'pyproject.toml' },
     });
   });
@@ -115,6 +123,7 @@ describe('Go, Rust and Make', () => {
       test: 'go test ./...',
       lint: 'go vet ./...',
       build: 'go build ./...',
+      dev: '',
       sources: { test: 'go.mod', lint: 'go.mod', build: 'go.mod' },
     });
   });
@@ -124,13 +133,14 @@ describe('Go, Rust and Make', () => {
       test: 'cargo test',
       lint: 'cargo clippy',
       build: 'cargo build',
+      dev: '',
       sources: { test: 'Cargo.toml', lint: 'Cargo.toml', build: 'Cargo.toml' },
     });
   });
 
   test('Make targets are used only when a `<target>:` line exists', () => {
     const r = detectCommands(repo({ Makefile: '.PHONY: test\ntest :\n\tpytest\n\nbuild: deps\n\tcc main.c\n# lint: not a target\n  lint:\n' }));
-    assert.deepEqual(r, { test: 'make test', lint: '', build: 'make build', sources: { test: 'Makefile', build: 'Makefile' } });
+    assert.deepEqual(r, { test: 'make test', lint: '', build: 'make build', dev: '', sources: { test: 'Makefile', build: 'Makefile' } });
     assert.deepEqual(detectCommands(repo({ Makefile: 'all:\n\techo hi\n' })), NONE);
   });
 
@@ -148,6 +158,7 @@ describe('precedence and empty repos', () => {
       test: 'pnpm test',
       lint: 'make lint',
       build: 'make build',
+      dev: '',
       sources: { test: 'package.json', lint: 'Makefile', build: 'Makefile' },
     });
   });

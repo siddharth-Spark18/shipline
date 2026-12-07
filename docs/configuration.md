@@ -12,7 +12,9 @@ commands:                               # filled by init from the repo; `stage.m
   test: "pnpm test"
   lint: "pnpm run lint"
   build: "pnpm run build"
+  dev: "pnpm run dev"                   # started from the chat's Preview tab (never by `check`); init fills it from package.json
 stale_task_days: 14                     # session start lists tasks idle longer than this as a count only
+# plans_dir: docs/plans                 # where a task's plan and wireframes are written (in the repo); false keeps them in ~/.shipline
 skills: []                              # your own .claude/skills/<name> that Claude may use at any step
 # jira_project: PROJ                    # optional: the UI's New chat ticket list shows only this Jira project
 rails: { ... }                          # always-on guardrails, deny | ask | off each (see Guardrails)
@@ -28,6 +30,14 @@ rails_commands:                         # extra commands that count as a deploy,
 digits and `_`, starting with a letter, such as `PROJ`): the UI's New chat ticket list then shows only that project's
 open tickets assigned to you. Left out, it lists them from every project. The hooks ignore it. Edit it in Setup,
 Commands.
+
+**`plans_dir`** is where a task's plan and wireframes are written, relative to the repo root. Left out, it is `docs/plans`:
+Claude writes `docs/plans/<task>.md` and `docs/plans/<task>.wireframes.html`, they are committed with the PR, and the PR
+description links them. Set `plans_dir: false` to keep them in the task folder under `~/.shipline`, as before. The value
+must be a folder inside the repo: no absolute path, no `..`, and not `.git/`, `.shipline/`, `.ssh/` or `.aws/`. An invalid
+value makes the hooks use `docs/plans`, and Setup shows the error. When a file of that name already exists in the checkout
+the task uses `<task>-2` (then `-3`, ...) for both files; an existing file is never overwritten. Tasks started before
+3.0.0 keep their plan in the task folder. Edit it in Setup, Plans.
 
 There are no settings for the flow itself: every task follows the same nine steps, wireframes are made only for UI work,
 the QA question and "Ready to commit and raise the PR?" are always asked, and plan approval is asked beyond small changes.
@@ -56,6 +66,12 @@ each exit code, duration and output tail in the task, and fingerprints the code 
 uncommitted files; your real index is never touched). The task panel shows the results, marked out of date once the code
 changes. It also prints the scope of the change: the test, lint and CI files it edits and the files outside the plan's
 "Files to touch" in `plan.md`.
+
+**The dev server.** `commands.dev` is the command the chat's Preview tab starts (in the chat's checkout or worktree, with
+a free port in `PORT`); `stage.mjs check` never runs it. `init` fills it with `<package manager> run dev`, else `run start`,
+from `package.json`. While the UI runs a dev server for a checkout, `stage.mjs` prints `Dev app running at <url> (started
+from Shipline); check the UI there` in the Verify step (the entry lives in `<store>/ui/dev-servers.json`, keyed by the
+checkout's real path, and is ignored once its process is gone).
 
 **`.shipline/bin/VERSION`**: JSON recording the package version, the interface version (3), a hash of each
 Shipline-owned file (so `upgrade` knows what you edited) and `excluded` (agents you kept as your own, or that were not

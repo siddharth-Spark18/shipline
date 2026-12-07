@@ -25,6 +25,7 @@ describe('config.yml checks', () => {
   test('branch_pattern without {slug} is rejected', () => bad({ branch_pattern: 'feat/{key}' }, 'branch_pattern', /\{slug\}/));
   test('a pattern with an unknown variable is rejected', () => bad({ branch_pattern: '{slug}-{date}' }, 'branch_pattern', /\{date\} is not allowed/));
   test('commands must be a map', () => bad({ commands: 'pnpm test' }, 'commands', /map/));
+  test('commands.dev is a string like the others', () => bad({ commands: { dev: 5 } }, 'commands.dev', /./));
   test('a line break in a command is rejected', () => bad({ commands: { test: 'a\nb' } }, 'commands.test', /line breaks are not allowed here/));
   test('stale_task_days is a whole number, 1 or more', () => {
     bad({ stale_task_days: 0 }, 'stale_task_days', /whole number/);
@@ -59,11 +60,11 @@ describe('branchPatternError', () => {
 
 describe('known fields and layout', () => {
   test('KNOWN_FIELDS lists the form fields: commands, guardrails, skills, the branch pattern and the stale days', () => {
-    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project']);
+    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir']);
     assert.deepEqual(KNOWN_FIELDS.config.rails, RAIL_IDS);
     assert.deepEqual(KNOWN_FIELDS.config.rails_commands, ['deploy', 'migrate', 'install_packages']);
     assert.deepEqual(KNOWN_FIELDS.config.scope_check, ['enabled', 'sensitive_extra']);
-    assert.deepEqual(KNOWN_FIELDS.config.commands, ['test', 'lint', 'build']);
+    assert.deepEqual(KNOWN_FIELDS.config.commands, ['test', 'lint', 'build', 'dev']);
     assert.deepEqual(RAIL_LEVELS, ['deny', 'ask', 'off']);
   });
 

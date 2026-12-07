@@ -44,7 +44,8 @@ export function createPr(app, opts = {}) {
   const cache = new Map();
   const pending = new Map();
 
-  async function lookup() {
+  // `fresh` (GET /api/pr?fresh=1, right after the chat ran `gh pr create`) skips the cached answer, which may be "no PR".
+  async function lookup({ fresh = false } = {}) {
     const root = app.repo.root;
     const branch = gitBranch(root);
     if (!branch) return null; // a detached HEAD
@@ -58,7 +59,7 @@ export function createPr(app, opts = {}) {
     if (defaults.includes(branch)) return null;
     const key = `${root}\0${branch}`;
     const hit = cache.get(key);
-    if (hit && now() - hit.at < PR_TTL_MS) return hit.value;
+    if (!fresh && hit && now() - hit.at < PR_TTL_MS) return hit.value;
     if (!pending.has(key)) {
       pending.set(
         key,
@@ -75,6 +76,13 @@ export function createPr(app, opts = {}) {
 
   return {
     lookup,
-    routes: () => [{ method: 'GET', path: '/api/pr', handler: () => lookup() }],
+    routes: () => [
+      {
+        method: 'GET',
+        path: '/api/pr',
+        handler: ({ url } = {}) =>
+          lookup({ fresh: Boolean(url && url.searchParams.get('fresh') === '1') }),
+      },
+    ],
   };
 }

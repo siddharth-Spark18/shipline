@@ -69,7 +69,7 @@ export function useRefreshTickets() {
 export function usePullRequest(branch: string | null | undefined) {
   return useQuery<PullRequest | null>({
     queryKey: [...queryKeys.pr, branch ?? null],
-    queryFn: api.pr,
+    queryFn: () => api.pr(),
     staleTime: 2 * 60_000,
     refetchOnWindowFocus: false,
     enabled: Boolean(branch) && getCurrentRepo() !== null,

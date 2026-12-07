@@ -8,6 +8,13 @@ commands:
   test: ""
   lint: ""
   build: ""
+  # Starts the app from Shipline's Preview tab (npm run dev). `check` never runs it.
+  dev: ""
+
+# Where a task's plan and wireframes are written: docs/plans/<task>.md and docs/plans/<task>.wireframes.html, committed
+# with the PR. A folder inside the repo (no .., no .git/ or .shipline/), or false to keep them in the task folder under
+# ~/.shipline instead. Left out, it is docs/plans.
+# plans_dir: docs/plans
 
 # Optional. Names of this repo's own skills (.claude/skills/<name>) that Claude may use at any step.
 skills: []
@@ -74,7 +81,7 @@ protected_paths:
   - composer.lock
 
 # `stage.mjs check` lists the test, lint and CI files the change edits and the files outside the plan's
-# "Files to touch" (plan.md in the task folder), so you can tell the developer plainly what was edited and why.
+# "Files to touch" (the task's plan; its own plan and wireframes are never listed), so you can tell the developer plainly what was edited and why.
 # sensitive_extra: more globs to treat like test, lint and CI files.
 scope_check:
   enabled: true

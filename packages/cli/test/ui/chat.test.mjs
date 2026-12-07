@@ -34,6 +34,7 @@ import { FORBIDDEN_FLAGS, MIN_CLAUDE_VERSION, PERMISSION_TOOL, buildArgs, fetchA
 import { guardDenial } from '../../src/ui/stream.mjs';
 import { initLog } from '../../src/ui/log.mjs';
 import { addChat } from '../../src/ui/sessions.mjs';
+import { hasUncommitted } from '../../src/ui/worktrees.mjs';
 
 const RELAY = path.join(CLI_ROOT, 'src', 'ui', 'relay.mjs');
 const OTHER_SESSION_ID = '00000000-0000-4000-8000-0000000000ff'; // fake-claude.mjs {{OTHER_SESSION_ID}}
@@ -1814,5 +1815,65 @@ describe('parallel chats in worktrees', () => {
       await u.close();
       removeDir(bare);
     }
+  });
+});
+
+describe('a new chat on a checkout with uncommitted changes', () => {
+  let dir;
+  let ui;
+  let ev;
+
+  before(async () => {
+    dir = makeRepo({ commitInit: true });
+    writeFileSync(path.join(dir, 'wip.txt'), 'another task in progress\n');
+    ui = await startUi(dir);
+    ev = await openEvents(ui);
+  });
+
+  after(async () => {
+    if (ev) ev.close();
+    if (ui) await ui.close();
+    removeDir(`${dir}.worktrees`);
+    removeDir(dir);
+  });
+
+  test('an untracked .env alone is not uncommitted work', async () => {
+    const clean = makeRepo({ commitInit: true });
+    try {
+      writeFileSync(path.join(clean, '.env.local'), 'X=1\n');
+      assert.equal(await hasUncommitted(clean), false);
+      writeFileSync(path.join(clean, 'notes.txt'), 'wip\n');
+      assert.equal(await hasUncommitted(clean), true);
+    } finally {
+      removeDir(clean);
+    }
+  });
+
+  test('gets a worktree even with no other chat running; Resume (inCheckout) stays in the checkout', async () => {
+    const info = await api(ui, 'GET', '/api/chats/new-info');
+    assert.equal(info.json.activeChats, 0);
+    assert.equal(info.json.checkoutDirty, true);
+    assert.equal(info.json.worktreeWillBeCreated, true);
+
+    fake.script('hang');
+    const fresh = await api(ui, 'POST', '/api/chats', { body: { message: 'Work on a new ticket' } });
+    assert.equal(fresh.status, 200, fresh.text);
+    assert.notEqual(fresh.json.repoId, ui.repoId, 'the new chat runs in a worktree');
+    await ev.waitFor(
+      (e) => isEventType(fresh.json.id, 'system', 'init')(e) && e.data.repoId === fresh.json.repoId,
+      10_000,
+    );
+    const wt = (await api(ui, 'GET', '/api/projects')).json.find((p) => p.id === fresh.json.repoId);
+    assert.ok(!existsSync(path.join(wt.root, 'wip.txt')), "the other task's changes stay behind");
+
+    const resume = await api(ui, 'POST', '/api/chats', {
+      body: { message: 'Resume the Shipline task x', inCheckout: true },
+    });
+    assert.equal(resume.status, 200, resume.text);
+    assert.equal(resume.json.repoId, ui.repoId, 'Resume runs in the checkout');
+    await ev.waitFor(isEventType(resume.json.id, 'system', 'init'), 10_000);
+    await stopChat(ui, ev, resume.json.id);
+    const wtUi = { ...ui, repoId: fresh.json.repoId };
+    await stopChat(wtUi, ev, fresh.json.id);
   });
 });

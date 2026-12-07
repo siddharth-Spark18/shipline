@@ -52,7 +52,8 @@ function atPlan({ plan = PLAN } = {}) {
   const slug = `scope-task-${i}`;
   const r = stage(dir, ['start', '--title', slug], session);
   assert.equal(r.code, 0, r.stderr);
-  if (plan !== null) writeFileSync(path.join(taskDir(slug), 'plan.md'), plan);
+  // A new task's plan lives in the repo at task.docs.plan (docs/plans/<task>.md by default).
+  if (plan !== null) write(manifestOf(slug).task.docs.plan, plan);
   return { session, slug };
 }
 
@@ -101,6 +102,7 @@ describe('base_commit', () => {
 
 describe('stage.mjs check: the scope', () => {
   test('changed covers committed, uncommitted and untracked files; sensitive and outside_plan are listed', () => {
+    cleanRepo(); // an earlier test's plan file under docs/plans would show up as changed
     setConfig(PASSING());
     const { session, slug } = atPlan();
     const base = manifestOf(slug).task.base_commit;
@@ -129,6 +131,7 @@ describe('stage.mjs check: the scope', () => {
         '.gitignore',
         '.shipline/config.yml', // setConfig: changed, but never outside the plan
         'docs/notes.md',
+        `docs/plans/${slug}.md`, // the task's own plan: changed, but never outside the plan
         'pnpm-lock.yaml',
         'src/a.js',
         'src/b.spec.ts',

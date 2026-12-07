@@ -25,8 +25,8 @@ export function lineBreakErrors(value, p, out) {
 // Keys the form edits. Anything else in a file is shown as "other fields (kept)".
 export const KNOWN_FIELDS = {
   config: {
-    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project'],
-    commands: ['test', 'lint', 'build'],
+    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir'],
+    commands: ['test', 'lint', 'build', 'dev'],
     rails: ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'],
     rails_commands: ['deploy', 'migrate', 'install_packages'],
     scope_check: ['enabled', 'sensitive_extra'],
@@ -52,6 +52,22 @@ function checkPattern(model, key, out) {
   }
 }
 
+// The first error message for a plans_dir value, or null when it is fine (false, or a folder inside the repo). Keep the
+// rule the same as cleanPlansDir in templates/shipline/bin/lib.mjs (the hooks fall back to docs/plans on an invalid one):
+// relative, no `..`, and no .git, .shipline, .ssh or .aws folder (the files the UI's reader refuses, see isSecretFile).
+export function plansDirError(value) {
+  if (value === undefined || value === null || value === '' || value === false) return null;
+  if (typeof value !== 'string') return 'must be a folder in the repo, or false';
+  const p = value.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!p || CONTROL_RE.test(p)) return 'must be a folder in the repo, or false';
+  if (p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.startsWith('~')) return 'must be a path relative to the repo root';
+  const parts = p.split('/');
+  if (parts.some((x) => !x || x === '.' || x === '..')) return 'must not contain empty, . or .. parts';
+  const bad = parts.find((x) => ['.git', '.shipline', '.ssh', '.aws'].includes(x.toLowerCase()));
+  if (bad) return `must not be inside ${bad}/`;
+  return null;
+}
+
 // The first error message for a branch pattern, or null when it is fine (text with {slug}; only {key}, {slug} and {type}).
 export function branchPatternError(value) {
   const out = [];
@@ -68,6 +84,9 @@ export function validateConfig(model, { skills = null } = {}) {
   checkPattern(model, 'branch_pattern', out);
   if (model.commands !== undefined && model.commands !== null && !isObj(model.commands)) {
     out.push(err('commands', 'must be a map of commands'));
+  } else if (isObj(model.commands)) {
+    const dev = model.commands.dev;
+    if (dev !== undefined && dev !== null && typeof dev !== 'string') out.push(err('commands.dev', 'must be a command (text)'));
   }
   if (model.stale_task_days !== undefined && model.stale_task_days !== null && model.stale_task_days !== '' && !(Number.isInteger(model.stale_task_days) && model.stale_task_days >= 1)) {
     out.push(err('stale_task_days', 'must be a whole number, 1 or more'));
@@ -76,6 +95,8 @@ export function validateConfig(model, { skills = null } = {}) {
   if (jp !== undefined && jp !== null && jp !== '' && !(typeof jp === 'string' && JIRA_PROJECT_RE.test(jp))) {
     out.push(err('jira_project', 'must be a Jira project key such as PROJ (capital letters, digits and _)'));
   }
+  const pd = plansDirError(model.plans_dir);
+  if (pd) out.push(err('plans_dir', pd));
   const sk = model.skills;
   if (sk !== undefined && sk !== null) {
     if (!Array.isArray(sk)) out.push(err('skills', 'must be a list of skill names'));

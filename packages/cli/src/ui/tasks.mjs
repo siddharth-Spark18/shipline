@@ -10,6 +10,7 @@ import {
   currentStep,
   fingerprint,
   isStepManifest,
+  taskDocPaths,
 } from '../../templates/shipline/bin/lib.mjs';
 import { tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
@@ -347,7 +348,7 @@ export async function collectChanges(root) {
   return out;
 }
 
-function taskFiles(dir) {
+function storeFiles(dir) {
   try {
     return readdirSync(dir, { withFileTypes: true })
       .filter((d) => d.isFile() && d.name !== 'owner.json') // owner.json is Shipline's own heartbeat, not a task file
@@ -358,6 +359,28 @@ function taskFiles(dir) {
   } catch {
     return [];
   }
+}
+
+// A task's files: those in its store folder, and, for a task whose plan and wireframes live in the repo (task.docs), the
+// ones that exist in this checkout under their usual names (plan.md, wireframes.html) with `repoPath` (repo-relative).
+// For such a task the store's own plan.md and wireframes.html are not listed. A task without task.docs lists the store.
+function taskFiles(dir, root, manifest) {
+  const files = storeFiles(dir);
+  const repo = taskDocPaths(root, manifest, dir).repo;
+  if (!repo) return files;
+  const out = files.filter((f) => f.name !== 'plan.md' && f.name !== 'wireframes.html');
+  for (const [name, repoPath] of [
+    ['plan.md', repo.plan],
+    ['wireframes.html', repo.wireframes],
+  ]) {
+    try {
+      const st = statSync(path.join(root, repoPath));
+      if (st.isFile()) out.push({ name, size: st.size, mtime: Math.floor(st.mtimeMs), repoPath });
+    } catch {
+      // Not written in this checkout (yet).
+    }
+  }
+  return out;
 }
 
 // The GET /api/tasks body (also the SSE `tasks` event data).
@@ -408,7 +431,7 @@ export function makeTaskView(app) {
             return step;
           }),
       answers: answersView(m.answers),
-      files: taskFiles(t.dir),
+      files: taskFiles(t.dir, root, m),
       checks: t.legacy ? null : checksView(root, m),
       abandoned,
       owner: readOwnerOf(t.dir),

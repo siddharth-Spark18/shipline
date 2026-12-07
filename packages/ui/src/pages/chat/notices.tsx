@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   BanIcon,
   BellIcon,
@@ -276,39 +277,83 @@ export function NotSentNotice({
   );
 }
 
+const NOTIFY_TOAST = 'notify-banner';
+
+/** "Turn on": asks the browser, then says what happened. The toast never comes back on this device either way. */
+async function turnOnNotifications() {
+  const result = await enableNotifications();
+  dismissBanner();
+  if (result === 'granted') toast.success('Notifications are on. Change them any time in Setup.');
+  else if (result === 'denied')
+    toast.warning(
+      "This browser blocks notifications for this page. Allow them in the browser's site settings.",
+    );
+  else
+    toast.warning(
+      "The browser didn't ask. Allow notifications in its site settings (the icon left of the address), then reload.",
+    );
+}
+
 /**
- * Shown above the composer while a prompt waits: asks once for permission to notify (it needs a click), or explains
- * why there is nothing to turn on. Dismissed for good on this device.
+ * While a prompt waits: a toast at the bottom right asks once for permission to notify (it needs a click), or says
+ * why there is nothing to turn on. Dismissed for good on this device. Renders nothing itself.
  */
 export function NotifyBanner() {
   const { permission, dismissed } = useNotifyState();
   const unsupported = permission === 'unsupported' || !notificationsSupported();
-  if (dismissed || (!unsupported && permission !== 'default')) return null;
-  return (
-    <Alert className="border-l-4 border-l-notice-reminder py-2">
-      <BellRingIcon />
-      <AlertTitle>
-        {unsupported
-          ? 'Add to Home Screen to get notifications'
-          : 'Turn on notifications to hear when Claude needs you'}
-      </AlertTitle>
-      <AlertDescription className="flex flex-wrap items-center gap-2">
-        <span>
-          {unsupported
-            ? 'This browser has no notifications here. The tab title still shows how many chats wait for you.'
-            : 'A permission prompt or question can wait a long time; this tells you when one arrives.'}
-        </span>
-        <span className="flex gap-2">
-          {!unsupported && (
-            <Button size="xs" onClick={() => void enableNotifications()}>
-              Turn on
+  const show = !dismissed && (unsupported || permission === 'default');
+  useEffect(() => {
+    if (!show) {
+      toast.dismiss(NOTIFY_TOAST);
+      return;
+    }
+    toast.custom(
+      (id) => (
+        <div
+          role="status"
+          className="flex w-[356px] max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-lg border border-l-4 border-l-notice-reminder bg-card p-3 text-card-foreground shadow-lg"
+        >
+          <p className="flex items-start gap-2 text-sm font-medium">
+            <BellRingIcon className="mt-0.5 size-4 shrink-0 text-notice-reminder" aria-hidden />
+            {unsupported
+              ? 'Add to Home Screen to get notifications'
+              : 'Turn on notifications to hear when Claude needs you'}
+          </p>
+          <p className="pl-6 text-sm text-muted-foreground">
+            {unsupported
+              ? 'This browser has no notifications here. The tab title still shows how many chats wait for you.'
+              : 'A permission prompt or question can wait a long time; this tells you when one arrives.'}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                toast.dismiss(id);
+                dismissBanner();
+              }}
+            >
+              Not now
             </Button>
-          )}
-          <Button size="xs" variant="outline" onClick={dismissBanner}>
-            Not now
-          </Button>
-        </span>
-      </AlertDescription>
-    </Alert>
-  );
+            {!unsupported && (
+              <Button
+                size="xs"
+                onClick={() => {
+                  toast.dismiss(id);
+                  void turnOnNotifications();
+                }}
+              >
+                Turn on
+              </Button>
+            )}
+          </div>
+        </div>
+      ),
+      { id: NOTIFY_TOAST, duration: Infinity },
+    );
+    return () => {
+      toast.dismiss(NOTIFY_TOAST);
+    };
+  }, [show, unsupported]);
+  return null;
 }

@@ -43,7 +43,7 @@
     "f5d080dcd3acf7c4f7f17ac1906f1bd3cbba5cfa0fd116bb8880507665fb7487": "3.0.0"
   },
   ".claude/skills/shipline-workflow/rules.md": {
-    "c4b235460d9074365a0342ad2419c26b159a1415d9e19782444ce5c18ddca1a5": "3.0.0"
+    "4c257ae5ce6029afb949dcdf2b23658361c4750baf0988f835fb4df3d6348a10": "3.0.0"
   },
   ".github/workflows/shipline.yml": {
     "f86f30aba4bb7f1a417fe5d4f00c435865a99545c66094543dac286ba9da129e": "1.0.0"
@@ -65,7 +65,7 @@
     "a8f3960790f0af4bd6e18c9b9322525d05504e28918d4b210185fc53921330ab": "2.0.0",
     "6f6bc5bc32695a0ef433b96420b6a6c989c37eefabad6ba8e0d6613f4186d83a": "2.1.0",
     "dd45c95c56c2dad87766cdd0544ea72d04aba9225fff546d2096d33b97357a03": "2.2.0",
-    "e6a1fcb038c10b8f477a9382a1ce4f6c8b470d5d7c529d09afb8db8273f56e51": "3.0.0"
+    "f5d93dc8dc95b077a19adc6ae38588280727997b09cd1573baae81b07c46ecb4": "3.0.0"
   },
   ".shipline/bin/prompt-submit.mjs": {
     "6a14bbaee6cc42c6bb65d03cddb30300647663402672fc75d6e1632f5c0ce75f": "1.0.0",
@@ -82,7 +82,7 @@
   ".shipline/bin/session-start.mjs": {
     "3df1dc88d1c5ab0e68ff12471b42689508f40ebf97bd8ecb97300cea0ebe91f6": "1.0.0",
     "a3dc6db6ec74452ba0cb863c3050f98e6d045ffa49ade56ee3c5fd1dfa7a2507": "2.2.0",
-    "080446cceed0813187ba4349881e9b14578a03caa6e1a1c1da33fcc2363d1e50": "3.0.0"
+    "9b76317d3aba52e2f581281792ea7bdb6f8691b0aa30fda3b32884db7996d5de": "3.0.0"
   },
   ".shipline/bin/shipped/bugfix.yml": {
     "ea8e44006730bbd796ba231afc50ccfa454761b9d9912a166f5f55b76caf45a4": "2.0.0"
@@ -117,7 +117,7 @@
     "7ca4007a7a165b012242e62cbc99ad56a7c4e6defd071933b1fe68a0602ed8fb": "2.0.0",
     "4d4c1c42a2b4c7900d0141b55920881e3e7c035fe874dc1779aaebed354e031b": "2.1.0",
     "9dabaa23d400db824300e0da3e5401ad6d7e914e138f4e03bac60b6ce658867e": "2.2.0",
-    "3c8ac1fc8486c5bd0e288b7a9d27e5acf89fe47693c7cc9f611db1f42a4abcab": "3.0.0"
+    "e7334e29515235110f94cc2d3e01c18ea9e22ecfb96cf9a5983cac4c6b8e6a03": "3.0.0"
   },
   ".shipline/bin/workflow-check.mjs": {
     "4b98feac1710c8574efbe39400deca95fe83ffcc2151b8e538263a024964b855": "2.0.0"

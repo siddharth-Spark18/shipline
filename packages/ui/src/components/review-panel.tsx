@@ -205,7 +205,10 @@ function ImageBody({ src, name }: { src: string; name: string }) {
   );
 }
 
-/** A task document: Markdown rendered, a wireframes page in a sandboxed iframe (scripts, no origin), or plain text. */
+/**
+ * A task document: Markdown rendered, a wireframes page in a sandboxed iframe (scripts, no origin), or plain text. Fills
+ * the room it is given, so it is the review panel's document view and the task tab's right column in wide mode alike.
+ */
 function DocBody({
   path,
   name,
@@ -241,7 +244,7 @@ function DocBody({
     <Selectable source={name} onQuote={onQuote}>
       {isMarkdown(data.path) ? (
         <div className="mx-auto max-w-3xl p-4">
-          <Markdown>{data.content}</Markdown>
+          <Markdown compact>{data.content}</Markdown>
         </div>
       ) : (
         <Code content={data.content} />
@@ -484,7 +487,7 @@ function FileBody({
         <Selectable source={path} onQuote={onQuote}>
           {isMarkdown(path) ? (
             <div className="mx-auto max-w-3xl p-4">
-              <Markdown>{content.data.content}</Markdown>
+              <Markdown compact>{content.data.content}</Markdown>
             </div>
           ) : (
             <Code content={content.data.content} />
@@ -499,7 +502,8 @@ function FileBody({
 export function itemTitle(item: PanelItem): string {
   switch (item.kind) {
     case 'doc':
-      return item.name;
+      // A document in the repo (docs/plans/<task>.md) shows where it lives; one in the task folder, its name.
+      return /^(\/|[A-Za-z]:)/.test(item.path) ? item.name : shortPath(item.path);
     case 'changes':
       return item.path ? shortPath(item.path) : 'Changes';
     case 'file':

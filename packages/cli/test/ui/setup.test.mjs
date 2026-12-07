@@ -154,7 +154,7 @@ describe('saving', () => {
     assert.equal(s3.config.model.team_owner, 'platform');
     assert.equal(s3.config.model.commands.typecheck, 'pnpm tsc');
     assert.equal(s3.config.model.tracker, 'jira');
-    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
+    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Where a task's plan[^]*?\n# plans_dir: docs\/plans\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
     assert.equal(s3.config.model.branch_pattern, '{type}/{slug}');
   });
 

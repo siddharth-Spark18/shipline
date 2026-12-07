@@ -90,6 +90,20 @@ export async function envFilesOf(root) {
   return names.filter((n) => !tracked.has(n)).sort();
 }
 
+// Whether the checkout has uncommitted work (tracked changes or untracked files that aren't ignored). A new chat there
+// would start on top of another task's changes, so it gets a worktree of its own instead. Untracked .env files in the
+// root don't count: they are settings, not work, and a worktree chat gets a copy of them.
+export async function hasUncommitted(root) {
+  const r = await tryGit(root, ['status', '--porcelain']);
+  if (!r.ok) return false;
+  return r.out
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .some(
+      (line) => !(line.startsWith('?? ') && ENV_FILE.test(line.slice(3).replace(/^"|"$/g, ''))),
+    );
+}
+
 // Whether a worktree can be made from `root`: { ok, reason: 'no-git' | 'bare' | 'no-shipline', base }. Shipline's
 // config must be committed on the very ref the worktree is created from, or the chat would run without its hooks.
 export async function canCreate(root, { fetch = false } = {}) {

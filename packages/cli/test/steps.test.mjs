@@ -3,7 +3,7 @@
 // Runs the vendored scripts of a real temp repo. Node 18+ (test:hooks).
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { hook, makeRepo, removeDir, stage, storeOf } from './helpers.mjs';
 import { FIXED_QUESTIONS, STEPS, STEP_IDS, TASK_TYPES, moveToStep, newSteps, skipStep, finishTask, stepRules } from '../templates/shipline/bin/lib.mjs';
@@ -102,7 +102,9 @@ describe('step', () => {
     assert.match(r.stdout, /^Now at Explore\./);
     assert.match(r.stdout, /Current step: Explore \[explore\] \(2 of 9\)/);
     const p = step(s, 'plan');
-    assert.match(p.stdout, new RegExp(`Document: ${path.join(storeOf(dir), 'tasks', slug, 'plan.md').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`));
+    // A new task's plan lives in the repo (plans_dir defaults to docs/plans); the wireframes go next to it.
+    assert.match(p.stdout, new RegExp(`^Document: docs/plans/${slug}\\.md$`, 'm'));
+    assert.match(p.stdout, new RegExp(`^Wireframes \\(UI work\\): docs/plans/${slug}\\.wireframes\\.html$`, 'm'));
   });
 
   test('the plan and pr steps print their fixed question word for word; other steps print none', () => {
@@ -320,5 +322,37 @@ describe('the step model (lib.mjs)', () => {
     finishTask(m, 't3');
     assert.equal(m.complete, true);
     assert.ok(m.steps.every((x) => x.status === 'done' || x.status === 'skipped'));
+  });
+});
+
+describe('the dev app line at Verify (3.0.0 Preview tab)', () => {
+  const file = () => path.join(storeOf(dir), 'ui', 'dev-servers.json');
+  const write = (map) => {
+    mkdirSync(path.dirname(file()), { recursive: true });
+    writeFileSync(file(), JSON.stringify(map));
+  };
+  const entry = (pid) => ({ url: 'http://localhost:5174/', pid, chat: 'c1', started: '2026-12-04T10:00:00.000Z' });
+
+  test('printed at Verify only, for this checkout (realpath key), only while its process is alive', () => {
+    const { s } = task();
+    try {
+      write({ [realpathSync.native(dir)]: entry(process.pid) });
+      const at = (id) => {
+        const r = step(s, id);
+        assert.equal(r.code, 0, r.stderr);
+        return r.stdout;
+      };
+      for (const id of ['explore', 'plan', 'build', 'test']) assert.doesNotMatch(at(id), /Dev app running at http/, id);
+      const v = at('verify');
+      assert.match(v, /Dev app running at http:\/\/localhost:5174\/ \(started from Shipline\); check the UI there/);
+      assert.match(stage(dir, ['status'], s).stdout, /Dev app running at http:\/\/localhost:5174\//);
+      // A process that is gone (an entry left by a crashed UI) and another checkout's entry print nothing.
+      write({ [realpathSync.native(dir)]: entry(2147483646) });
+      assert.doesNotMatch(stage(dir, ['status', '--verbose'], s).stdout, /Dev app running at http/);
+      write({ [path.join(realpathSync.native(dir), 'elsewhere')]: entry(process.pid) });
+      assert.doesNotMatch(stage(dir, ['status', '--verbose'], s).stdout, /Dev app running at http/);
+    } finally {
+      rmSync(file(), { force: true });
+    }
   });
 });

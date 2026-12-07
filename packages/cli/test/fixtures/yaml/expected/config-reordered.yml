@@ -9,6 +9,11 @@ commands:
   lint: ""
   build: ""
 
+# Where a task's plan and wireframes are written: docs/plans/<task>.md and docs/plans/<task>.wireframes.html, committed
+# with the PR. A folder inside the repo (no .., no .git/ or .shipline/), or false to keep them in the task folder under
+# ~/.shipline instead. Left out, it is docs/plans.
+# plans_dir: docs/plans
+
 # Optional. Show only this Jira project's tickets in the UI's New chat list (for example PROJ). Left out, it lists your open tickets from every project.
 # jira_project: PROJ
 

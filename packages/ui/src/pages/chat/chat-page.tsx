@@ -117,8 +117,10 @@ function WorktreeNote({
   projectName: string | undefined;
   creating: boolean;
 }) {
-  if (!info || info.activeChats === 0) return null;
-  const count = `${info.activeChats} ${info.activeChats === 1 ? 'chat is' : 'chats are'} active${projectName ? ` in ${projectName}` : ''}`;
+  if (!info || (info.activeChats === 0 && !info.checkoutDirty)) return null;
+  const count = info.checkoutDirty
+    ? `${projectName ?? 'This folder'} has uncommitted changes`
+    : `${info.activeChats} ${info.activeChats === 1 ? 'chat is' : 'chats are'} active${projectName ? ` in ${projectName}` : ''}`;
   const base = info.base.replace(/^origin\//, '') || 'main';
   return (
     <div
@@ -128,14 +130,17 @@ function WorktreeNote({
       <p className="font-medium">{count}</p>
       {info.worktreeWillBeCreated ? (
         <p className="text-muted-foreground">
-          Another chat is working in this folder. This one gets its own worktree (a new branch from{' '}
-          {base}).
+          {info.checkoutDirty
+            ? 'They belong to another task, so this chat gets its own worktree'
+            : 'Another chat is working in this folder. This one gets its own worktree'}{' '}
+          (a new branch from {base}).{info.checkoutDirty && ' Resume keeps a task in this folder.'}
           {info.copies.length > 0 && ` It gets a copy of ${info.copies.join(', ')}.`}
         </p>
       ) : info.blocked === 'no-shipline' ? (
         <p className="text-destructive">
-          Commit Shipline to {base} first so worktree chats get its hooks. Until then a second chat
-          can&apos;t start here.
+          {info.checkoutDirty
+            ? `Commit Shipline to ${base} to give new chats their own worktree. Until then a new chat starts on top of these changes.`
+            : `Commit Shipline to ${base} first so worktree chats get its hooks. Until then a second chat can't start here.`}
         </p>
       ) : null}
       {creating && info.worktreeWillBeCreated && (
@@ -201,14 +206,13 @@ function useStored(key: string): [string | null, (value: string) => void] {
 const CARD_KEY = 'shipline.chat.card';
 const CARD_TAB_KEY = 'shipline.chat.cardTab';
 
-/** Said once: terminal and extension sessions are not locked out. */
+/** Said once: chats started outside the UI aren't in its list. */
 function TerminalNote() {
   const [hidden, setHidden] = useState(() => localStorage.getItem(NOTE_KEY) === '1');
   if (hidden) return null;
   return (
     <div className="rounded-md border p-2 text-xs text-muted-foreground">
-      Chats started in a terminal or an IDE are not listed here, and are not blocked while a chat is
-      active.{' '}
+      Chats you start in a terminal or an IDE aren&apos;t listed here.{' '}
       <button
         type="button"
         className="underline"
@@ -298,10 +302,14 @@ export default function ChatPage({
   const [creating, setCreating] = useState(false);
   const newInfo = useNewChatInfo(!selectedId && !readOnly);
 
-  const startChat = async (text: string, images: ImageData[]): Promise<boolean> => {
+  const startChat = async (
+    text: string,
+    images: ImageData[],
+    opts: { inCheckout?: boolean } = {},
+  ): Promise<boolean> => {
     setCreating(true);
     try {
-      const { id, repoId } = await api.createChat(text, images);
+      const { id, repoId } = await api.createChat(text, images, opts);
       setBlocker(null);
       // A chat that got its own worktree belongs to another project: the app needs that project (and the chat's entry
       // in the flat list) before it can show it.
@@ -434,7 +442,9 @@ export default function ChatPage({
                 />
                 <UnfinishedTasks
                   tasks={resumable}
-                  onResume={(t) => void startChat(`Resume the Shipline task ${t.slug}`, [])}
+                  onResume={(t) =>
+                    void startChat(`Resume the Shipline task ${t.slug}`, [], { inCheckout: true })
+                  }
                 />
               </>
             )}
@@ -513,14 +523,41 @@ function ChatView({
   const chatTask = detail.data?.tasks?.find(
     (t) => chat?.task_dir && normDir(t.dir) === normDir(chat.task_dir),
   );
-  const chatTasks = detail.data?.tasks ?? [];
+  // The card shows only the chat's current task, never the others it touched earlier.
+  const chatTasks = chatTask ? [chatTask] : [];
   const hasTask = chatTasks.length > 0 || Boolean(chat?.task_dir);
   const branch = tasksQuery.data?.branch ?? null;
   const pr = usePullRequest(branch);
+  // `gh pr create` finished in this chat: ask for the PR at once (past the server's cache) instead of waiting for the
+  // 2-minute refresh. The calls already in the log when the chat opened are only the baseline.
+  const prSeen = useRef<{ chat: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!live.loaded) return;
+    const before = prSeen.current?.chat === id ? prSeen.current.ids : null;
+    const ids = new Set<string>();
+    let fresh = false;
+    for (const it of items) {
+      if (it.kind !== 'tool' || it.name !== 'Bash' || !it.result || it.result.isError || it.outcome)
+        continue;
+      const cmd = (it.input as { command?: unknown } | null)?.command;
+      if (typeof cmd !== 'string' || !/\bgh\s+pr\s+create\b/.test(cmd)) continue;
+      ids.add(it.id);
+      if (before && !before.has(it.id)) fresh = true;
+    }
+    prSeen.current = { chat: id, ids };
+    if (!fresh) return;
+    api
+      .pr(true)
+      .then((found) => queryClient.setQueryData([...queryKeys.pr, branch], found))
+      .catch(() => void queryClient.invalidateQueries({ queryKey: queryKeys.pr }));
+  }, [items, live.loaded, id, branch]);
   const jiraSite = useJiraSite(Boolean(chatTask?.key));
   const editor = useEditor();
   const cardTab: CardTab =
-    storedTab === 'changes' || storedTab === 'documents' || storedTab === 'task'
+    storedTab === 'changes' ||
+    storedTab === 'documents' ||
+    storedTab === 'task' ||
+    storedTab === 'preview'
       ? storedTab
       : 'task';
   // Beside the column the card follows the remembered toggle (open by default when the chat has a task); over it, it
@@ -556,12 +593,15 @@ function ChatView({
   const fixedPrompt = ended ? undefined : prompts.find((p) => p.fixed);
   const fixedId = fixedPrompt?.id;
   const fixedKind = fixedPrompt?.fixed;
+  // The path a task document opens by: its repo path when it lives in the repo, else the task folder.
+  const docPath = (name: string) =>
+    chatTask?.files.find((f) => f.name === name)?.repoPath ?? `${taskDir}/${name}`;
   // The plan question opens plan.md; "ready to commit" opens the Changes diff. Focus never moves.
   useEffect(() => {
     if (!fixedId) return;
     if (fixedKind === 'plan' && taskDir)
       reviewPanel.autoOpen(
-        { kind: 'doc', path: `${taskDir}/plan.md`, name: 'plan.md' },
+        { kind: 'doc', path: docPath('plan.md'), name: 'plan.md' },
         'Plan ready to review',
       );
     else if (fixedKind === 'commit')
@@ -581,7 +621,7 @@ function ChatView({
       const m = files.get(name);
       if (m !== undefined && m !== prev.get(name))
         reviewPanel.autoOpen(
-          { kind: 'doc', path: `${taskDir}/${name}`, name },
+          { kind: 'doc', path: docPath(name), name },
           name === 'verification.md'
             ? 'Verification ready to review'
             : 'Wireframes ready to review',
@@ -616,7 +656,10 @@ function ChatView({
   const approvalHere =
     fixedPrompt &&
     item &&
-    ((fixedKind === 'plan' && item.kind === 'doc' && /(^|\/)plan\.md$/.test(item.path)) ||
+    // The plan is a doc named plan.md: in the task folder, or at its repo path (docs/plans/<task>.md).
+    ((fixedKind === 'plan' &&
+      item.kind === 'doc' &&
+      (/(^|\/)plan\.md$/.test(item.path) || item.path === docPath('plan.md'))) ||
       (fixedKind === 'commit' && item.kind === 'changes'));
   const approval =
     approvalHere && fixedPrompt && parseQuestions(fixedPrompt.input) ? (
@@ -858,6 +901,9 @@ function ChatView({
     branch,
     fallbackStat: tasksQuery.data?.diffStat ?? null,
     waiting: prompts.length > 0 && !ended,
+    busy: busy && !ended,
+    pr: pr.data ?? null,
+    onOpenSetup: onOpenProject && repoId ? () => onOpenProject(repoId) : undefined,
     tab: cardTab,
     onTab: setStoredTab,
     onClose: () => {
@@ -1041,7 +1087,7 @@ function ChatView({
         {inline && (
           <aside
             aria-label="Task card"
-            className="absolute top-3 right-3 z-10 flex max-h-[calc(100%-1.5rem)] w-[316px]"
+            className="absolute top-3 right-3 z-10 flex max-h-[calc(100%-1.5rem)] w-[360px]"
           >
             <ChatRightCard {...cardProps} />
           </aside>

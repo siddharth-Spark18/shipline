@@ -219,6 +219,8 @@ export function connectEvents(queryClient: QueryClient): () => void {
       if (
         data.kind === 'controls' ||
         data.kind === 'context' ||
+        data.kind === 'dev' ||
+        data.kind === 'dev-log' ||
         data.kind === 'busy' ||
         data.kind === 'user' ||
         data.kind === 'queue' ||

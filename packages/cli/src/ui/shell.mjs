@@ -27,8 +27,10 @@ function untrack(run) {
 }
 
 // Starts `command` in `root`. onEvent gets { chatId, runId, kind: 'start' | 'output' | 'truncated' | 'exit', ... }.
-// Returns { runId, stop }; stop() returns false when the run already finished.
-export function startShell({ chatId, root, command, onEvent }) {
+// `env` (optional) is merged over process.env for the child (the dev server passes PORT).
+// Returns { runId, pid, stop }; pid is the process-group leader (undefined when it did not start); stop() returns false
+// when the run already finished.
+export function startShell({ chatId, root, command, onEvent, env }) {
   const runId = crypto.randomUUID();
   const startedAt = Date.now();
   const emit = (e) => {
@@ -39,6 +41,7 @@ export function startShell({ chatId, root, command, onEvent }) {
     }
   };
   const win = process.platform === 'win32';
+  const childEnv = env ? { ...process.env, ...env } : undefined;
   let child;
   let spawnError = null;
   try {
@@ -48,12 +51,14 @@ export function startShell({ chatId, root, command, onEvent }) {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         windowsVerbatimArguments: true,
+        env: childEnv,
       });
     } else {
       child = spawn(process.env.SHELL || '/bin/sh', ['-c', command], {
         cwd: root,
         stdio: ['ignore', 'pipe', 'pipe'],
         detached: true, // its own process group, so Stop takes the whole tree
+        env: childEnv,
       });
     }
   } catch (e) {
@@ -121,7 +126,7 @@ export function startShell({ chatId, root, command, onEvent }) {
     return true;
   };
   run.stop = stop;
-  return { runId, stop };
+  return { runId, pid: child ? child.pid : undefined, stop };
 }
 
 // Stops one run. False when it doesn't exist (anymore) for that chat.

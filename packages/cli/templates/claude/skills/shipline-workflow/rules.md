@@ -18,10 +18,10 @@ One section per step of the Shipline standard path. `node .shipline/bin/stage.mj
 
 ## Plan
 
-- Write `plan.md` in the task folder with: the scope (the goal, what is in and out of scope); `## Files to touch` (each file marked create, modify or delete: `stage.mjs check` compares the changed files with this list); the behavior and edge cases (error handling, empty states, what happens to existing data and callers); and the verification (how each acceptance criterion will be checked).
+- Write the plan at the path `stage.mjs` prints as the Document (by default `docs/plans/<task>.md` in the repo; with `plans_dir: false` it is `plan.md` in the task folder) with: the scope (the goal, what is in and out of scope); `## Files to touch` (each file marked create, modify or delete: `stage.mjs check` compares the changed files with this list); the behavior and edge cases (error handling, empty states, what happens to existing data and callers); and the verification (how each acceptance criterion will be checked).
 - No code in the plan. Describe what changes and why, not how each line looks. Build on what the repo already does: name the existing code, patterns and helpers to reuse, so a second way of doing the same thing isn't introduced. Keep the scope to what was asked; put extra ideas under out of scope.
 - For a bug, name the root cause: the cause itself and file-and-line evidence someone else can check. Trace it from the symptom back to the first thing that goes wrong, say what else it affects, and check it against the reproduction (if fixing it would not make the failing case pass, it is not the cause). Separate what you verified from what you suspect.
-- For UI work, also produce wireframes: ask the wireframe-proposer agent when it is installed. Follow the existing UI (its components, spacing, colors and wording), show every state (empty, loading, error, filled) and label each variant. Save them with the plan as `wireframes.html`.
+- For UI work, also produce wireframes: ask the wireframe-proposer agent when it is installed. Follow the existing UI (its components, spacing, colors and wording), show every state (empty, loading, error, filled) and label each variant. Save them at the Wireframes path `stage.mjs` prints (by default `docs/plans/<task>.wireframes.html`, next to the plan).
 - Ask the developer to approve the plan with the question `stage.mjs` prints, word for word, with AskUserQuestion. On "Not yet", revise the plan and ask again. For a small change, state a one-line plan instead and don't ask.
 
 ## Build
@@ -42,7 +42,7 @@ One section per step of the Shipline standard path. `node .shipline/bin/stage.mj
 ## Verify
 
 - Check the result against each acceptance criterion, with evidence: a test, a command's output, or something you saw. Write `verification.md` in the task folder: a checklist (each criterion with its evidence and whether it holds), then a step-by-step test plan for the developer (what to do, what to expect), including the edge cases from the plan.
-- For UI work, run the app and check it in a browser, including the empty, loading and error states, when the tooling allows it; otherwise say plainly what could not be checked.
+- For UI work, run the app and check it in a browser, including the empty, loading and error states, when the tooling allows it; otherwise say plainly what could not be checked. When `stage.mjs` prints a `Dev app running at <url>` line, the developer started the app from Shipline: use that URL instead of starting another dev server.
 - If something fails or can't be verified, say so. Don't mark a criterion as met without evidence.
 - Then always ask the developer, with AskUserQuestion, whether to run the QA agent (qa-bug-hunter) on the change. Run it only if they say yes.
 
@@ -54,8 +54,8 @@ One section per step of the Shipline standard path. `node .shipline/bin/stage.mj
 ## Commit & PR
 
 - Always ask the developer "Ready to commit and raise the PR?" with the question `stage.mjs` prints, word for word, with AskUserQuestion, before you commit anything. Don't commit until they answer yes; on "Not yet", ask what should change.
-- Commit with a clear conventional message: the task type as the prefix (`feat`, `fix`, `chore`, `docs` or `refactor`), an optional scope, and a short summary in the imperative. Work on the branch named by `branch_pattern` in `.shipline/config.yml`; never push to the default branch.
-- Open the PR with `gh pr create`, using the developer's own credentials, with a description: a summary of the change, a test plan (from `verification.md`), and anything reviewers should look at closely. Don't link task files; they're local. Put the ticket key in the title or description, and `Closes #<n>` for a GitHub issue.
+- Commit with a clear conventional message (the plan and wireframes in the repo are part of the commit): the task type as the prefix (`feat`, `fix`, `chore`, `docs` or `refactor`), an optional scope, and a short summary in the imperative. Work on the branch named by `branch_pattern` in `.shipline/config.yml`; never push to the default branch.
+- Open the PR with `gh pr create`, using the developer's own credentials, with a description: a summary of the change, a test plan (from `verification.md`), and anything reviewers should look at closely. When the plan and wireframes are in the repo (the paths `stage.mjs` printed), include them in the commit and link them in the description with relative links: "Plan: `docs/plans/<task>.md` · Wireframes: `docs/plans/<task>.wireframes.html`" (leave out the wireframes when none were written). Don't link `brief.md` or `verification.md`; they're local. Put the ticket key in the title or description, and `Closes #<n>` for a GitHub issue.
 - Don't force-push or rewrite history that others have.
 - In a non-interactive run (`SHIPLINE_NONINTERACTIVE=1`) the questions can't be asked: report that and stop before committing.
 

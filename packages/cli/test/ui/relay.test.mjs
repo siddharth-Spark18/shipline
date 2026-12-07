@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
 import { CLI_ROOT, makeRepo, removeDir } from '../helpers.mjs';
@@ -447,6 +447,8 @@ describe('round trips through claude and the relay', () => {
   test('a repo .mcp.json that already defines shipline_ui refuses to start the chat', async () => {
     const mcpJson = path.join(dir, '.mcp.json');
     const before = readSessions(dir).length;
+    // Kept out of `git status`: uncommitted work would send the chat to a worktree, which has no .mcp.json.
+    appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '\n.mcp.json\n');
     try {
       writeFileSync(mcpJson, JSON.stringify({ mcpServers: { shipline_ui: { command: 'node', args: ['x.mjs'] } } }));
       fake.script('normal-turn');

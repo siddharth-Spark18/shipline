@@ -10,6 +10,7 @@
 //   pnpm a11y --only <text>    only the scenarios and states whose name contains <text>
 //   pnpm a11y --no-phone       skip the 390x844 pass
 //   pnpm a11y --reflow         also report pages that scroll sideways at 320 px (a warning, not a failure)
+//   pnpm a11y --shots <dir>    also save a screenshot of every state and combination (to look at by eye)
 //
 // Chromium is found through PLAYWRIGHT_CHROMIUM_PATH, or in the playwright cache; if there is none the script says how to
 // install it (`npx playwright install chromium`). Node 22+. Not part of the published package.
@@ -49,7 +50,12 @@ const PHONE = { width: 390, height: 844 };
 
 const args = process.argv.slice(2);
 const flag = (f) => args.includes(f);
-const only = args.includes('--only') ? String(args[args.indexOf('--only') + 1] || '').toLowerCase() : '';
+const shots = args.includes('--shots')
+  ? path.resolve(String(args[args.indexOf('--shots') + 1] || 'a11y-shots'))
+  : '';
+const only = args.includes('--only')
+  ? String(args[args.indexOf('--only') + 1] || '').toLowerCase()
+  : '';
 
 const log = (m) => console.log(m);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -69,17 +75,38 @@ function findChromium() {
       : process.platform === 'darwin'
         ? path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright')
         : process.platform === 'win32'
-          ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright')
+          ? path.join(
+              process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+              'ms-playwright',
+            )
           : path.join(os.homedir(), '.cache', 'ms-playwright');
   const rel = {
     darwin: [
-      ['chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
-      ['chrome-mac-x64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'],
+      [
+        'chrome-mac-arm64',
+        'Google Chrome for Testing.app',
+        'Contents',
+        'MacOS',
+        'Google Chrome for Testing',
+      ],
+      [
+        'chrome-mac-x64',
+        'Google Chrome for Testing.app',
+        'Contents',
+        'MacOS',
+        'Google Chrome for Testing',
+      ],
       ['chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'],
       ['chrome-mac-arm64', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'],
     ],
-    win32: [['chrome-win64', 'chrome.exe'], ['chrome-win', 'chrome.exe']],
-    linux: [['chrome-linux64', 'chrome'], ['chrome-linux', 'chrome']],
+    win32: [
+      ['chrome-win64', 'chrome.exe'],
+      ['chrome-win', 'chrome.exe'],
+    ],
+    linux: [
+      ['chrome-linux64', 'chrome'],
+      ['chrome-linux', 'chrome'],
+    ],
   }[process.platform] || [['chrome-linux', 'chrome']];
   let names = [];
   try {
@@ -107,7 +134,10 @@ function findChromium() {
 
 // ---------- fixtures ----------
 
-const git = (cwd, ...a) => execFileSync('git', a, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+const git = (cwd, ...a) =>
+  execFileSync('git', a, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    .toString()
+    .trim();
 
 function makeFixtureRepo(scratch) {
   const dir = path.join(scratch, 'repo');
@@ -119,14 +149,33 @@ function makeFixtureRepo(scratch) {
   git(dir, 'config', 'commit.gpgsign', 'false');
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'initial');
-  const r = spawnSync(process.execPath, [path.join(CLI, 'bin', 'shipline.mjs'), 'init', '--dir', dir], {
-    env: process.env,
-    encoding: 'utf8',
-  });
+  const r = spawnSync(
+    process.execPath,
+    [path.join(CLI, 'bin', 'shipline.mjs'), 'init', '--dir', dir],
+    {
+      env: process.env,
+      encoding: 'utf8',
+    },
+  );
   if (r.status !== 0) throw new Error(`shipline init failed: ${r.stderr || r.stdout}`);
+  // The Preview tab's dev command: a small server that prints its URL (scripts/a11y-fixture/dev-app.mjs).
+  setDevCommand(dir, `node ${JSON.stringify(path.join(FIXTURE, 'dev-app.mjs'))}`);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'shipline init');
   return dir;
+}
+
+/** Sets `commands.dev` in the fixture's config.yml (the server reads it when Start is pressed). */
+function setDevCommand(dir, command) {
+  const file = path.join(dir, '.shipline', 'config.yml');
+  const text = readFileSync(file, 'utf8');
+  const line = `  dev: ${JSON.stringify(command)}`;
+  writeFileSync(
+    file,
+    /^ {2}dev:.*$/m.test(text)
+      ? text.replace(/^ {2}dev:.*$/m, () => line)
+      : text.replace(/^commands:\n/m, () => `commands:\n${line}\n`),
+  );
 }
 
 /** Uncommitted work in the fixture repo (the Changes diff), and an untracked .env that worktrees copy. */
@@ -135,8 +184,14 @@ function dirtyFixtureRepo(dir) {
     path.join(dir, 'src', 'index.js'),
     `import { formatRow } from './format.js';\n\nexport function exportRows(rows) {\n  const header = 'id,name';\n  return [header, ...rows.map(formatRow)].join('\\n');\n}\n`,
   );
-  writeFileSync(path.join(dir, 'src', 'format.js'), `export function formatRow(row) {\n  return \`\${row.id},"\${row.name}"\`;\n}\n`);
-  writeFileSync(path.join(dir, 'src', 'quote.js'), `export const quote = (s) => \`"\${String(s).replaceAll('"', '""')}"\`;\n`);
+  writeFileSync(
+    path.join(dir, 'src', 'format.js'),
+    `export function formatRow(row) {\n  return \`\${row.id},"\${row.name}"\`;\n}\n`,
+  );
+  writeFileSync(
+    path.join(dir, 'src', 'quote.js'),
+    `export const quote = (s) => \`"\${String(s).replaceAll('"', '""')}"\`;\n`,
+  );
   cpSync(path.join(dir, 'assets', 'pixel.png'), path.join(dir, 'assets', 'shot.png'));
   writeFileSync(path.join(dir, '.env'), 'EXAMPLE=1\n');
 }
@@ -145,21 +200,28 @@ function dirtyFixtureRepo(dir) {
 
 /** Starts `shipline ui` for the fixture repo with this env; resolves { url, base, stop }. */
 async function startServer(env, dir, home, claudeConfig) {
-  const child = spawn(process.execPath, [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', dir, '--no-open'], {
-    env: {
-      ...process.env,
-      SHIPLINE_HOME: home,
-      CLAUDE_CONFIG_DIR: claudeConfig,
-      SHIPLINE_CLAUDE_BIN: FAKE_CLAUDE,
-      ...env,
+  const child = spawn(
+    process.execPath,
+    [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', dir, '--no-open'],
+    {
+      env: {
+        ...process.env,
+        SHIPLINE_HOME: home,
+        CLAUDE_CONFIG_DIR: claudeConfig,
+        SHIPLINE_CLAUDE_BIN: FAKE_CLAUDE,
+        ...env,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  );
   let out = '';
   let err = '';
   child.stderr.on('data', (d) => (err += d));
   const url = await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`the UI server did not start in 20 s:\n${out}\n${err}`)), 20_000);
+    const t = setTimeout(
+      () => reject(new Error(`the UI server did not start in 20 s:\n${out}\n${err}`)),
+      20_000,
+    );
     child.stdout.on('data', (d) => {
       out += d;
       const m = /(http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]+#\/\S*)/.exec(out);
@@ -216,16 +278,30 @@ async function axeCheck(page, label, viewport) {
   if (!(await page.evaluate(() => typeof window.axe !== 'undefined'))) {
     await page.addScriptTag({ path: AXE });
     // No transition is mid-way when axe reads a colour after the palette was switched.
-    await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });
+    await page.addStyleTag({
+      content: '*,*::before,*::after{transition:none!important;animation:none!important}',
+    });
   }
   for (const combo of COMBOS) {
     await applyCombo(page, combo);
     const results = await page.evaluate(
-      (tags) => window.axe.run(document, { runOnly: { type: 'tag', values: tags }, resultTypes: ['violations'] }),
+      (tags) =>
+        window.axe.run(document, {
+          runOnly: { type: 'tag', values: tags },
+          resultTypes: ['violations'],
+        }),
       TAGS,
     );
     checks++;
     counts.set(label, (counts.get(label) || 0) + 1);
+    if (shots) {
+      mkdirSync(shots, { recursive: true });
+      const name = `${label} ${viewport} ${combo.palette} ${combo.dark ? 'dark' : 'light'}`.replace(
+        /[^\w.-]+/g,
+        '-',
+      );
+      await page.screenshot({ path: path.join(shots, `${name}.png`) });
+    }
     for (const v of results.violations) {
       for (const n of v.nodes) {
         violations.push({
@@ -275,7 +351,16 @@ function scenarios(ctx) {
     await page.goto(`${s.base}/${hash}`);
     await settle(page);
   };
-  const dismissToasts = (page) => page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((t) => t.remove()));
+  // Stops the chat's dev server (the Preview states leave none running for the next state).
+  const stopDev = (page, s) =>
+    page.evaluate(
+      (url) => fetch(url, { method: 'DELETE' }).then((r) => r.status),
+      `${s.base}/api/repos/${s.repoId}/chats/${s.chatId}/dev`,
+    );
+  const dismissToasts = (page) =>
+    page.evaluate(() =>
+      document.querySelectorAll('[data-sonner-toast]').forEach((t) => t.remove()),
+    );
 
   const tickets = (name, extraEnv, ready) => ({
     name: `tickets ${name}`,
@@ -296,7 +381,12 @@ function scenarios(ctx) {
   S.push(
     tickets(
       'empty',
-      { FAKE_CLAUDE_FETCH_RESULT: JSON.stringify({ site: 'https://acme.atlassian.net', tickets: [] }) },
+      {
+        FAKE_CLAUDE_FETCH_RESULT: JSON.stringify({
+          site: 'https://acme.atlassian.net',
+          tickets: [],
+        }),
+      },
       'text=/no open tickets|nothing assigned|No tickets|empty/i',
     ),
   );
@@ -310,18 +400,31 @@ function scenarios(ctx) {
   S.push(
     tickets(
       'needs-auth',
-      { FAKE_CLAUDE_MCP_SERVERS: JSON.stringify([{ name: 'claude.ai Atlassian', status: 'needs-auth' }]) },
+      {
+        FAKE_CLAUDE_MCP_SERVERS: JSON.stringify([
+          { name: 'claude.ai Atlassian', status: 'needs-auth' },
+        ]),
+      },
       'text=/sign in|authenticate|needs|Atlassian/i',
     ),
   );
-  S.push(tickets('error', { FAKE_CLAUDE_FETCH: 'envelope-error' }, 'text=/could not|couldn.t|failed|error/i'));
+  S.push(
+    tickets(
+      'error',
+      { FAKE_CLAUDE_FETCH: 'envelope-error' },
+      'text=/could not|couldn.t|failed|error/i',
+    ),
+  );
 
   // The pages that need no chat, and the chat with activity groups, the minimap and the composer.
   S.push({
     name: 'pages',
     env: { FAKE_CLAUDE_SCRIPT: 'normal-turn', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Explain the repo, then run the tests' });
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Explain the repo, then run the tests',
+        inCheckout: true,
+      });
       s.chatId = r.id;
       await api.waitFor(async () => {
         const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
@@ -343,7 +446,8 @@ function scenarios(ctx) {
           await go(page, s, `#/chat/${s.chatId}`);
           await page.waitForSelector('[role="log"]');
           for (const b of await page.locator('button[aria-expanded="false"]').all()) {
-            if (/Ran|Read|Edited|Worked/.test((await b.innerText().catch(() => '')) || '')) await b.click().catch(() => {});
+            if (/Ran|Read|Edited|Worked/.test((await b.innerText().catch(() => '')) || ''))
+              await b.click().catch(() => {});
           }
           await page.waitForTimeout(200);
         },
@@ -421,6 +525,17 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'setup: the Plans card, kept out of the repo',
+        async run(page, s) {
+          await go(page, s, `#/setup/${s.repoId}/config`);
+          const field = page.getByLabel('Plans folder');
+          await field.scrollIntoViewIfNeeded();
+          await page.getByLabel(/Keep plans out of the repo/).click();
+          await page.waitForSelector('[aria-label="Unsaved changes"]');
+          await field.scrollIntoViewIfNeeded();
+        },
+      },
+      {
         name: 'setup commands, with a validation error and the save bar',
         phone: true,
         async run(page, s) {
@@ -429,6 +544,16 @@ function scenarios(ctx) {
           await field.fill('feature/no-slug-here');
           await page.waitForSelector('text=Must contain {slug}');
           await page.waitForSelector('[aria-label="Unsaved changes"]');
+        },
+      },
+      {
+        name: 'setup: the Dev server field in the Commands card',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/setup/${s.repoId}/config`);
+          const field = page.getByLabel('Dev server');
+          await field.scrollIntoViewIfNeeded();
+          await field.focus();
         },
       },
       {
@@ -443,10 +568,14 @@ function scenarios(ctx) {
         name: 'install screen',
         phone: true,
         async run(page, s) {
-          const r = spawnSync(process.execPath, [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', plain, '--no-open'], {
-            env: { ...process.env, SHIPLINE_HOME: s.home },
-            encoding: 'utf8',
-          });
+          const r = spawnSync(
+            process.execPath,
+            [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', plain, '--no-open'],
+            {
+              env: { ...process.env, SHIPLINE_HOME: s.home },
+              encoding: 'utf8',
+            },
+          );
           const url = /(http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]+#\/\S*)/.exec(r.stdout)?.[1];
           if (!url) throw new Error(`no install URL from the handoff: ${r.stdout}${r.stderr}`);
           await page.goto(url);
@@ -470,7 +599,9 @@ function scenarios(ctx) {
             route.fulfill({
               status: 403,
               contentType: 'application/json',
-              body: JSON.stringify({ error: { code, message: 'This device cannot use Shipline.' } }),
+              body: JSON.stringify({
+                error: { code, message: 'This device cannot use Shipline.' },
+              }),
             }),
           );
           await page.goto(`${s.base}/`);
@@ -484,7 +615,10 @@ function scenarios(ctx) {
     name: 'working turn',
     env: { FAKE_CLAUDE_SCRIPT: 'busy-turn', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Do a long task' });
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Do a long task',
+        inCheckout: true,
+      });
       s.chatId = r.id;
     },
     states: [
@@ -503,7 +637,10 @@ function scenarios(ctx) {
     name: `prompt ${label}`,
     env: { FAKE_CLAUDE_SCRIPT: script, FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Start' });
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Start',
+        inCheckout: true,
+      });
       s.chatId = r.id;
     },
     states: [
@@ -519,52 +656,131 @@ function scenarios(ctx) {
       ...(extra.more || []),
     ],
   });
-  S.push(promptScenario('permission-turn', 'permission prompt', '[role="radiogroup"][aria-label="Your answer"]', {
-    more: [
+  S.push(
+    promptScenario(
+      'permission-turn',
+      'permission prompt',
+      '[role="radiogroup"][aria-label="Your answer"]',
       {
-        name: 'chat: permission prompt, Deny row chosen (message field)',
+        more: [
+          {
+            name: 'chat: permission prompt, Deny row chosen (message field)',
+            async run(page, s) {
+              await go(page, s, `#/chat/${s.chatId}`);
+              await page.waitForSelector('[role="radiogroup"][aria-label="Your answer"]');
+              await page.getByRole('radio', { name: /^Deny/ }).focus();
+              await page.keyboard.press('Escape');
+              await page.waitForSelector('input[aria-label="Message for Claude"]');
+            },
+          },
+          {
+            // Headless Chromium reports notifications as denied: this page acts as if it was never asked.
+            name: 'chat: permission prompt with the notifications toast',
+            keepToasts: true,
+            async run(page, s) {
+              await page.addInitScript(() => {
+                Object.defineProperty(Notification, 'permission', { get: () => 'default' });
+                localStorage.removeItem('shipline.notify.bannerDismissed');
+              });
+              await go(page, s, `#/chat/${s.chatId}`);
+              await page.waitForSelector('[role="radiogroup"][aria-label="Your answer"]');
+              await page.waitForSelector(
+                'text=Turn on notifications to hear when Claude needs you',
+              );
+              await settle(page, 600);
+            },
+          },
+        ],
+      },
+    ),
+  );
+  S.push(
+    promptScenario(
+      'relay-ask',
+      'question prompt (single and multi-select tabs)',
+      '[data-question-card]',
+    ),
+  );
+  S.push(
+    promptScenario(
+      'a11y-question-multi',
+      'question prompt (checkboxes, Other)',
+      '[data-question-card]',
+      {
+        more: [
+          {
+            name: 'chat: question prompt, Other typed',
+            async run(page, s) {
+              await go(page, s, `#/chat/${s.chatId}`);
+              await page.waitForSelector('[data-question-card]');
+              await page.getByLabel(/^Other answer for: Which columns/).fill('everything');
+              await page.waitForTimeout(100);
+            },
+          },
+        ],
+      },
+    ),
+  );
+
+  // A task is running and Claude is working (the fake never asks): the current step's dot beats.
+  S.push({
+    name: 'task working',
+    env: { FAKE_CLAUDE_SCRIPT: 'a11y-plan-approval', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Add a CSV export',
+        inCheckout: true,
+      });
+      s.chatId = r.id;
+      await api.waitFor(async () => {
+        const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
+        return c.chat.task_dir || null;
+      });
+    },
+    states: [
+      {
+        name: 'task panel: compact Task tab, Claude working',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[role="radiogroup"][aria-label="Your answer"]');
-          await page.getByRole('radio', { name: /^Deny/ }).focus();
-          await page.keyboard.press('Escape');
-          await page.waitForSelector('input[aria-label="Message for Claude"]');
+          await page.waitForSelector('[aria-current="step"]');
+          await settle(page, 200);
         },
       },
     ],
-  }));
-  S.push(promptScenario('relay-ask', 'question prompt (single and multi-select tabs)', '[data-question-card]'));
-  S.push(
-    promptScenario('a11y-question-multi', 'question prompt (checkboxes, Other)', '[data-question-card]', {
-      more: [
-        {
-          name: 'chat: question prompt, Other typed',
-          async run(page, s) {
-            await go(page, s, `#/chat/${s.chatId}`);
-            await page.waitForSelector('[data-question-card]');
-            await page.getByLabel(/^Other answer for: Which columns/).fill('everything');
-            await page.waitForTimeout(100);
-          },
-        },
-      ],
-    }),
-  );
+  });
 
   // Plan approval: the task's documents are written first, then the fake claude asks the fixed plan question.
   S.push({
     name: 'plan approval and the review panel',
     env: { FAKE_CLAUDE_SCRIPT: 'a11y-plan-approval', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Add a CSV export' });
-      s.chatId = r.id;
-      const taskDir = await api.waitFor(async () => {
-        const t = await api('GET', `/api/repos/${s.repoId}/tasks`);
-        return t.tasks[0] && t.tasks[0].dir;
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Add a CSV export',
+        inCheckout: true,
       });
-      for (const f of ['plan.md', 'verification.md', 'wireframes.html'])
-        cpSync(path.join(FIXTURE, 'task', f), path.join(taskDir, f));
+      s.chatId = r.id;
+      // This chat's own task (an earlier scenario may have left another task in the fixture repo).
+      const taskDir = await api.waitFor(async () => {
+        const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
+        return c.chat.task_dir || null;
+      });
+      // The plan and wireframes go where the task keeps them (task.docs: docs/plans/<task>.md in the repo); the
+      // verification stays in the task folder.
+      const docs = JSON.parse(readFileSync(path.join(taskDir, 'manifest.json'), 'utf8')).task.docs;
+      const target = (f) =>
+        docs && f === 'plan.md'
+          ? path.join(s.fixture, docs.plan)
+          : docs && f === 'wireframes.html'
+            ? path.join(s.fixture, docs.wireframes)
+            : path.join(taskDir, f);
+      for (const f of ['plan.md', 'verification.md', 'wireframes.html']) {
+        mkdirSync(path.dirname(target(f)), { recursive: true });
+        cpSync(path.join(FIXTURE, 'task', f), target(f));
+      }
       writeFileSync(s.release, 'go');
-      await api.waitFor(async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).entries.length > 2);
+      await api.waitFor(
+        async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).entries.length > 2,
+      );
     },
     states: [
       {
@@ -575,7 +791,9 @@ function scenarios(ctx) {
           await page.waitForSelector('[aria-label="Your approval"]', { timeout: 15_000 });
           await page.waitForSelector('text=Plan: add a CSV export');
           if (page.viewportSize().width > 800) {
-            const focused = await page.evaluate(() => document.activeElement?.closest('[data-review-panel]') !== null);
+            const focused = await page.evaluate(
+              () => document.activeElement?.closest('[data-review-panel]') !== null,
+            );
             if (focused) throw new Error('auto-open moved keyboard focus into the panel');
           }
           await settle(page, 200);
@@ -640,6 +858,93 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'panel: expanded wide, Task tab with Needs you',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('button', { name: 'Full width' }).click();
+          await page.getByRole('tab', { name: 'Task' }).click();
+          await page.getByText('Needs you', { exact: true }).locator('visible=true').first().waitFor();
+          await settle(page, 200);
+        },
+      },
+      {
+        name: 'panel: Documents tab (rows with step chips)',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Documents' }).click();
+          await page.waitForSelector('text=/updated/');
+        },
+      },
+      {
+        name: 'panel: an open document with checklists (verification.md)',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Documents' }).click();
+          await page.getByRole('button', { name: 'verification.md' }).click();
+          await page.waitForSelector('[role="img"][aria-label="Done"]');
+        },
+      },
+      {
+        name: 'panel: Preview stopped',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Preview' }).click();
+          await page.getByRole('button', { name: 'Start', exact: true }).waitFor();
+        },
+      },
+      {
+        name: 'panel: Preview running and embedded',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Preview' }).click();
+          await page.getByRole('button', { name: 'Start', exact: true }).click();
+          await page.waitForSelector('text=http://localhost:', { timeout: 15_000 });
+          await page.getByRole('switch', { name: 'Show preview' }).click();
+          await page.waitForSelector('iframe[title="App preview"]');
+          await settle(page, 400);
+        },
+        after: (page, s) => stopDev(page, s),
+      },
+      {
+        name: 'panel: Preview running on the phone (no embed)',
+        phoneOnly: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Preview' }).click();
+          await page.getByRole('button', { name: 'Start', exact: true }).click();
+          await page.waitForSelector('text=http://localhost:', { timeout: 15_000 });
+          await page.waitForSelector('text=localhost opens only on the computer running Shipline');
+        },
+        after: (page, s) => stopDev(page, s),
+      },
+      {
+        name: 'panel: Preview crashed',
+        async run(page, s) {
+          setDevCommand(
+            s.fixture,
+            `node -e "console.log('compiling'); console.error('boom'); process.exit(3)"`,
+          );
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Preview' }).click();
+          await page.getByRole('button', { name: 'Start', exact: true }).click();
+          await page.waitForSelector('text=Exited with code 3', { timeout: 15_000 });
+          await settle(page, 200);
+        },
+        async after(page, s) {
+          setDevCommand(s.fixture, `node ${JSON.stringify(path.join(FIXTURE, 'dev-app.mjs'))}`);
+          await stopDev(page, s);
+        },
+      },
+      {
         name: 'panel: wireframes.html in the sandboxed iframe',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
@@ -676,7 +981,10 @@ function scenarios(ctx) {
     name: 'commit approval',
     env: { FAKE_CLAUDE_SCRIPT: 'a11y-commit-approval', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Finish up' });
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Finish up',
+        inCheckout: true,
+      });
       s.chatId = r.id;
     },
     states: [
@@ -697,9 +1005,17 @@ function scenarios(ctx) {
     name: 'worktree chat',
     env: { FAKE_CLAUDE_SCRIPT: 'hang', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
     async prepare(s, api) {
-      const a = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'First chat' });
-      await api.waitFor(async () => (await api('GET', `/api/repos/${s.repoId}/chats/${a.id}`)).entries.length > 0);
-      const b = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Second chat, in a worktree' });
+      const a = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'First chat',
+        inCheckout: true,
+      });
+      await api.waitFor(
+        async () => (await api('GET', `/api/repos/${s.repoId}/chats/${a.id}`)).entries.length > 0,
+      );
+      const b = await api('POST', `/api/repos/${s.repoId}/chats`, {
+        message: 'Second chat, in a worktree',
+        inCheckout: true,
+      });
       if (b.repoId === s.repoId) throw new Error('the second chat did not get a worktree');
       s.chatId = b.id;
       s.worktreeRepoId = b.repoId;
@@ -749,7 +1065,9 @@ function scenarios(ctx) {
 
 async function main() {
   if (process.platform === 'win32') {
-    console.log('a11y: the check runs on macOS and Linux (the fake claude needs a POSIX shebang); skipped on Windows.');
+    console.log(
+      'a11y: the check runs on macOS and Linux (the fake claude needs a POSIX shebang); skipped on Windows.',
+    );
     return 0;
   }
   const executablePath = findChromium();
@@ -789,7 +1107,17 @@ async function main() {
         home,
         claudeConfig,
       );
-      const context = await browser.newContext({ viewport: DESKTOP, reducedMotion: 'reduce', colorScheme: 'light' });
+      const context = await browser.newContext({
+        viewport: DESKTOP,
+        reducedMotion: 'reduce',
+        colorScheme: 'light',
+      });
+      // The notifications toast stays away unless a state asks for it (it would sit over what a state clicks).
+      await context.addInitScript(() => {
+        try {
+          localStorage.setItem('shipline.notify.bannerDismissed', '1');
+        } catch {}
+      });
       const s = { ...server, home, release, fixture };
       const api = async (method, p, body) => {
         const r = await context.request.fetch(`${server.base}${p}`, {
@@ -827,14 +1155,25 @@ async function main() {
             await page.setViewportSize(size);
             try {
               await st.run(page, s);
-              await sc.dismissToasts(page);
+              if (!st.keepToasts) await sc.dismissToasts(page);
               await axeCheck(page, label, vname);
               if (flag('--reflow')) await reflowCheck(page, `${label} (${vname})`);
               log(`  checked ${label} (${vname})`);
             } catch (e) {
               failed = true;
               console.error(`  ERROR in ${label} (${vname}): ${e.message.split('\n')[0]}`);
+              // What the page showed when the state failed, to look at by eye.
+              if (shots) {
+                mkdirSync(shots, { recursive: true });
+                const name = `ERROR-${label}-${vname}`.replace(/[^A-Za-z0-9]+/g, '-');
+                await page.screenshot({ path: path.join(shots, `${name}.png`) }).catch(() => {});
+              }
             } finally {
+              // A state's cleanup runs after its check (e.g. stopping a dev server it started).
+              if (st.after)
+                await st
+                  .after(page, s)
+                  .catch((e) => console.error(`  cleanup in ${label}: ${e.message}`));
               await page.close();
             }
           }
@@ -860,10 +1199,14 @@ async function main() {
   const byPage = new Map();
   for (const g of grouped.values()) byPage.set(g.page, (byPage.get(g.page) || 0) + 1);
   for (const g of grouped.values()) {
-    console.error(`\n[${g.impact}] ${g.rule}: ${g.help}\n  page:    ${g.page}\n  element: ${g.target}\n  why:     ${g.summary}\n  in:      ${[...g.where].join(', ')}`);
+    console.error(
+      `\n[${g.impact}] ${g.rule}: ${g.help}\n  page:    ${g.page}\n  element: ${g.target}\n  why:     ${g.summary}\n  in:      ${[...g.where].join(', ')}`,
+    );
   }
   for (const r of reflow) console.warn(`reflow: ${r}`);
-  log(`\n${checks} axe runs over ${counts.size} pages and states (wcag2a, wcag2aa, wcag21a, wcag21aa; mocha and graphite, light and dark).`);
+  log(
+    `\n${checks} axe runs over ${counts.size} pages and states (wcag2a, wcag2aa, wcag21a, wcag21aa; mocha and graphite, light and dark).`,
+  );
   log('Violations by page:');
   for (const [p] of counts) log(`  ${String(byPage.get(p) || 0).padStart(3)}  ${p}`);
   log(`Total: ${grouped.size} violation${grouped.size === 1 ? '' : 's'}.`);

@@ -49,9 +49,7 @@ function RowText({ option }: { option: ChoiceOption }) {
           )}
         </span>
         {option.description && (
-          <span className="truncate text-xs text-muted-foreground" title={option.description}>
-            {option.description}
-          </span>
+          <span className="text-xs break-words text-muted-foreground">{option.description}</span>
         )}
       </span>
       {option.rule && (

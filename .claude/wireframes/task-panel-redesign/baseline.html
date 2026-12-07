@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Task panel - baseline (current)</title>
+<link rel="stylesheet" href="tokens.css"><script src="theme.js"></script>
+<style>
+.tl{list-style:none;margin:0;padding:0}.tl li{position:relative;display:flex;gap:12px;padding:8px 0}
+/* current step: bordered box wider than the rows (-mx-1 p-3) and the line is dropped on it */
+.tl li:not(:last-child):not(.cur)::before{content:"";position:absolute;top:24px;bottom:-8px;left:4.5px;width:1px;background:var(--border)}
+.tl li.cur{margin:0 -4px;border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--card);box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.tl .dot{margin-top:6px}
+.trow{border:1px solid var(--border);border-radius:10px;background:var(--card)}
+</style></head><body>
+<h1 class="sheet">Task panel - BASELINE (current UI, code-only capture)</h1>
+<p class="sheet">Source: packages/ui/src/components/task-panel.tsx, review-panel.tsx, approval-bar.tsx, stage-dots.tsx, markdown.tsx. Tokens: default palette in index.css. Repeated and inconsistent items are marked with a red tag.</p>
+<div class="row">
+<div>
+<div class="cap">Compact card, Task tab (ChatRightCard, compact branch)</div>
+<!-- ChatRightCard compact -->
+<div class="card compact">
+  <div class="hd" style="padding:10px 12px;gap:8px"><!-- header row 1 -->
+    <span class="b" style="flex:1">SHP-42</span>
+    <!-- branch + DiffCounts pill -->
+    <span class="pill" style="max-width:62%"><span aria-hidden>&#x2387;</span><span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">feat/todo-app</span><span class="mut">&middot;</span><span class="add">+312</span><span class="del">&minus;4</span></span>
+    <button class="ib" aria-label="Close">&#x2715;</button>
+  </div>
+  <div class="hd" style="padding:6px 8px 0"><div class="tabs"><span class="tab on">Task</span><span class="tab">Changes</span><span class="tab">Documents</span></div></div><!-- TabsList line variant, row 2 -->
+  <div class="body" style="overflow:auto">
+    <!-- ChatTaskRow -->
+    <div class="trow">
+      <div style="display:flex;gap:8px;padding:8px 12px;align-items:center"><span class="mut">&#x25BE;</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>Simple, visually polished todo app</b><span class="mut"> &middot; feat &middot; 5/9 steps</span></span></div>
+      <div style="border-top:1px solid var(--border);padding:12px;display:flex;flex-direction:column;gap:12px">
+        <!-- TaskHeading -->
+        <div><b>Simple, visually polished todo app</b> <span class="badge">feat</span><div class="mono xs mut">feat/todo-app</div></div>
+        <!-- Answers -->
+        <dl style="display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0;font-size:12px"><dt class="mut">Plan approved by you</dt><dd style="margin:0;color:var(--stage-done);font-weight:500">Yes</dd><dt class="mut">Commit approved</dt><dd style="margin:0">Not asked yet</dd></dl>
+        <!-- StepTimeline -->
+        <ol class="tl">
+          <li><span class="dot d"></span><span>Understand <span class="xs mut">Done</span></span></li>
+          <li><span class="dot s"></span><span style="color:var(--stage-skipped);text-decoration:line-through">Explore</span> <span class="xs mut">Skipped: Empty repo</span></li>
+          <li><span class="dot d"></span><span>Plan <span class="xs mut">Done</span></span></li>
+          <li><span class="dot d"></span><span>Build <span class="xs mut">Done</span></span></li>
+          <li><span class="dot d"></span><div><span>Test <span class="xs mut">Done</span></span><div class="xs mut" style="margin-top:8px">No commands are configured.</div></div></li>
+          <li class="cur"><span class="dot c"></span><div><b>Verify</b><p class="xs mut" style="margin:8px 0 0">Document: <span class="mono" style="color:var(--foreground)">verification.md</span> (not written yet)</p></div></li>
+          <li style="color:var(--muted-foreground)"><span class="dot p"></span><span>Self-review <span class="xs">Pending</span></span></li>
+          <li style="color:var(--muted-foreground)"><span class="dot p"></span><span>Commit &amp; PR <span class="xs">Pending</span></span></li>
+          <li style="color:var(--muted-foreground)"><span class="dot p"></span><span>PR follow-up <span class="xs">Pending</span></span></li>
+        </ol>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="anno" style="width:340px"><b>Problems.</b> Ticket key, branch and diff counts repeat the chat header. Collapsible row repeats title and type; inside it title, type and branch appear again. Current-step box is wider than the rows and the vertical line is broken around it. Tabs sit below a title row.</div>
+</div>
+
+<div>
+<div class="cap">Expanded panel, document open (ChatRightCard expanded + ReviewViewer + ApprovalBar)</div>
+<div class="card side">
+  <!-- expanded header: one crowded row -->
+  <div class="hd" style="padding:6px 8px;gap:8px;flex-wrap:nowrap">
+    <button class="btn" style="height:28px;border:0">&larr; Back</button>
+    <span class="mono xs b" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">plan.md</span>
+    <div class="tabs" style="flex:none"><span class="tab" style="padding:6px 10px">Task</span><span class="tab" style="padding:6px 10px">Changes</span><span class="tab on" style="padding:6px 10px">Documents</span></div>
+    <button class="ib" aria-label="Full width">&#x26F6;</button><button class="ib" aria-label="Close">&#x2715;</button>
+  </div>
+  <div class="body doc" style="overflow:hidden;padding:16px;max-width:none">
+    <!-- DocBody > Markdown (prose-sm, but H1 renders ~30px) -->
+    <h1 style="font-size:30px;line-height:1.2">Plan: Simple, visually polished todo app</h1>
+    <h2 style="font-size:22px">Verification checklist</h2>
+    <ul style="padding-left:20px;margin:0">
+      <li>&#x2022; <span style="opacity:.45">&#x2610;</span> Add a todo and see it in the list</li>
+      <li>&#x2022; <span style="opacity:.45">&#x2610;</span> Completed todos are struck through</li>
+      <li>&#x2022; <span style="opacity:.45">&#x2610;</span> Todos persist after reload</li>
+    </ul>
+  </div>
+  <div class="appr"><p>Do you approve this plan?</p><span class="xs mut">4:52</span><button class="btn p">&#x2713; Yes, build it</button><button class="btn">Not yet</button></div>
+</div>
+<div class="anno" style="width:760px"><b>Problems.</b> Back is always visible; mono file title, tabs, full-width and close share one row (wraps when narrow). Oversized H1; checklists show a bullet plus a faded, disabled checkbox. Approval bar is a plain border-top row.</div>
+</div>
+</div>
+</body></html>

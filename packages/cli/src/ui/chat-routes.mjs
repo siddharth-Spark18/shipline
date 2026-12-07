@@ -5,11 +5,13 @@
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { listCommands } from './commands.mjs';
 import { readDefaults, validateControls } from './controls.mjs';
+import * as devServer from './dev-server.mjs';
 import { HttpError, MAX_IMAGE_BODY } from './http.mjs';
 import { getChat, listChats, liveLock } from './sessions.mjs';
 import { startShell, stopRun } from './shell.mjs';
 import { chatTasks } from './tasks.mjs';
 import { trustRepo } from './trust.mjs';
+import { hasUncommitted } from './worktrees.mjs';
 import { findProject } from '../registry.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTranscriptImage } from './transcript.mjs';
@@ -110,6 +112,21 @@ export function worktreeNote({ root, branch, copied = [], headFallback = false }
 
 export function routes(app) {
   const root = app.repo.root;
+  // `commands.dev` of this checkout's config.yml, read now ('' when unset or unreadable).
+  const devCommand = () => {
+    try {
+      const c = app.repo.lib.loadConfig(root).commands;
+      return c && typeof c.dev === 'string' ? c.dev.trim() : '';
+    } catch {
+      return '';
+    }
+  };
+  // The Preview tab's view of a chat's dev server: 'none' when nothing runs and no command is configured.
+  const devView = (chatId) => {
+    const command = devCommand();
+    const st = devServer.status(chatId);
+    return { command, ...st, state: st.state === 'stopped' && !command ? 'none' : st.state };
+  };
   const preflight = async () => {
     app.repo.requireWritable();
     const activeId = app.chats.activeId();
@@ -165,6 +182,20 @@ export function routes(app) {
         app.repo.requireWritable();
         const health = await requireClaude();
         if (app.chats.activeId()) return startInWorktree(body, images);
+        // The checkout holds another task's uncommitted work: the new chat gets a worktree so the two don't mix.
+        // `inCheckout` (Resume on an unfinished task) means the chat is meant to continue that work right here. When a
+        // worktree can't be made, the chat starts in the checkout as before.
+        if (body.inCheckout !== true && (await hasUncommitted(root))) {
+          try {
+            return await app.startWorktreeChat({ message: body.message, images });
+          } catch (e) {
+            if (
+              !(e instanceof HttpError) ||
+              (e.code !== 'worktree-unavailable' && e.code !== 'worktree-no-shipline')
+            )
+              throw e;
+          }
+        }
         try {
           const id = await app.chats.start({
             message: body.message,
@@ -321,6 +352,54 @@ export function routes(app) {
         if (!stopRun(params.id, params.runId))
           throw new HttpError(404, 'not-found', 'No such running command');
         return { stopped: true };
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/chats/:id/dev',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        return devView(params.id);
+      },
+    },
+    {
+      // Runs `commands.dev` in this chat's checkout or worktree. Nothing starts by itself.
+      method: 'POST',
+      path: '/api/chats/:id/dev',
+      handler: async ({ params }) => {
+        requireChat(app, params.id);
+        app.repo.requireWritable();
+        const command = devCommand();
+        if (!command)
+          throw new HttpError(
+            400,
+            'no-dev-command',
+            'No dev command is set (commands.dev in config.yml).',
+          );
+        if (devServer.isActive(params.id))
+          throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+        try {
+          await devServer.start({
+            chatId: params.id,
+            root,
+            command,
+            onEvent: (payload) => app.hub.send('chat', payload),
+          });
+        } catch (e) {
+          if (devServer.isActive(params.id))
+            throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+          throw e;
+        }
+        return devView(params.id);
+      },
+    },
+    {
+      method: 'DELETE',
+      path: '/api/chats/:id/dev',
+      handler: async ({ params }) => {
+        requireChat(app, params.id);
+        await devServer.stop(params.id);
+        return devView(params.id);
       },
     },
     {

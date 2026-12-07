@@ -13,7 +13,7 @@ every task, nothing to pick up front, and quick questions don't start a task. Th
 | --- | --- | --- |
 | **Understand** | Reads the request. If it names a ticket (a key or a URL) it fetches it with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can, it asks you to paste it. Checks the acceptance criteria and asks open questions in chat. For a bug, reproduces it. | `brief.md` |
 | **Explore** | Reads the relevant code. | none |
-| **Plan** | Writes the plan; for a bug it names the root cause; for UI work it adds wireframes. Asks you to approve it, except for a small change. | `plan.md` |
+| **Plan** | Writes the plan; for a bug it names the root cause; for UI work it adds wireframes. Asks you to approve it, except for a small change. | `docs/plans/<task>.md` (and `<task>.wireframes.html`) in the repo |
 | **Build** | Implements, with the builder agent. For a bug in a repo with tests it writes a failing test first. Adds or updates tests. | none |
 | **Test** | Runs `stage.mjs check` (your configured test, lint and build commands) and fixes failures. | results kept with the task |
 | **Verify** | Checks the result against the acceptance criteria and gives you a step-by-step test plan, then always asks whether to run the QA agent. | `verification.md` |
@@ -214,7 +214,7 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     whether it is safe to remove, with **Remove** (refused while its chat runs). A worktree folder you deleted by hand is
     pruned the next time Health or the project list loads.
 - **Review panel.** The task card grows into a wide, full-height panel on the right when you open something in it:
-  - **What opens.** A task document (`brief.md`, `plan.md`, `verification.md` as Markdown; `wireframes.html` in a
+  - **What opens.** A task document (`brief.md`, the plan, `verification.md` as Markdown; `wireframes.html` in a
     sandboxed frame that can run scripts but has no access to Shipline), a changed file's diff (with **Unified** and
     **Split**), a file path in Claude's text (an inline code span inside the repo) or an Edit, Write or Read row of an
     activity group (on its diff when the file changed, with a **File** / **Diff** switch), and an attachment at full size
@@ -236,15 +236,39 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     plan?").
   - **Ask Claude about this.** Select text in a document, diff or file and press the button: the selection goes into the
     message box as a quote with the file name and line range, and isn't sent. The panel is read-only.
-- **Task card:** the toggle in the top bar opens a floating card with three tabs (the last one used is remembered in
-  this browser, and so is whether the card is open). **Task** lists every task the chat touched; the current one shows
-  the nine steps (done, current, pending, or skipped with the reason), "Plan approved by you" and "Commit approved" (or
-  "Not yet"), "Needs you" while Claude waits for an answer, and the latest check results. **Changes** shows
-  `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to the working tree,
-  commits included, and under it the uncommitted files (a file opens its diff in the review panel). **Documents** opens `brief.md`, `plan.md`,
-  `verification.md` and the task's other files (such as `wireframes.html`) read-only, in the review panel. With no task in the chat only
-  Changes shows. Below 1200 px the card overlays the conversation and closes on Esc or a click outside it; on a phone
-  it is a full-screen sheet.
+- **Task card:** the toggle in the top bar opens a floating card with one header row: the tabs **Task**, **Changes**,
+  **Documents** and **Preview** on the left (an underline slides to the active one), then an expand button and Close
+  (the last tab used is remembered in this browser, and so is whether the card is open). The header never repeats the
+  task's title, ticket or branch: the chat header has them. The expand button opens the expanded panel; there it toggles
+  full width. On a phone the sheet has the same tabs and no expand button.
+  - **Task** opens on "Plan approved by you" and "Commit approved" (or "Not yet"), then the nine steps on one
+    continuous rail (done, pending, or skipped with the reason). The current step carries a tinted block with its
+    document ("written 2 min ago"), the check results at Test, and "Needs you" while Claude waits for an answer. Its dot
+    beats while Claude works and pulses amber while it waits (both off with reduced motion). Once the pull request exists,
+    Commit & PR and PR follow-up show **PR #12 · Open** with its state. In the expanded panel at 720 px or wider the steps
+    sit on the left and the current step's document (the brief, the plan or the verification; else the plan, else the
+    brief) on the right, read-only, with Ask Claude about this.
+  - **Changes** shows `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to
+    the working tree, commits included, and under it the uncommitted files (a file opens its diff in the review panel).
+  - **Documents** has one row per document: its name, the step that owns it (Understand, Plan or Verify), when it was
+    updated and, for the plan and wireframes, their repo path. A row opens in the review panel, where a slim Back row
+    (Back, the file name, the "Plan ready: view" pill) shows only while something is open. Checklist items show a tick or
+    an empty box.
+  - **Preview** runs your app from the chat: see **Preview tab** below. With no task in the chat only Changes and Preview
+    show. Below 1200 px the card overlays the conversation and closes on Esc or a click outside it; on a phone it is a
+    full-screen sheet.
+- **Preview tab:** set `commands.dev` in Setup, Commands (Shipline fills it from `package.json` at install: the `dev`
+  script, else `start`). **Start** runs it in the chat's own checkout or worktree with a free port in `PORT`, and the
+  first `http://localhost:<port>` (or 127.0.0.1, 0.0.0.0, [::1]) URL in its output becomes the dev URL. Nothing starts by
+  itself, there is one server per chat, and Stop, ending the chat, removing its worktree or stopping `shipline ui` ends
+  it. **Open** opens the URL; **Show preview** frames it in the panel (off by default), unless the app sends
+  `X-Frame-Options` or a `Content-Security-Policy` whose `frame-ancestors` is not `*`, in which case Shipline says so and
+  you use Open. Shipline never proxies the app or changes its headers. The last 500 lines of output are kept in memory.
+  If no URL appears within 60 s it keeps running and shows its logs; if it exits you see the exit code and **Restart**.
+  While it runs, Claude is told its URL at the Verify step. On a phone you get the status, URL, logs, Start and Stop but
+  no embed: localhost opens only on the computer running Shipline.
+- **Pull request link:** the PR shows in the step list, and appears within seconds of Claude running `gh pr create` in
+  the chat (the chat header chip still follows its 2-minute refresh).
 - **Questions** (Claude's multiple-choice questions) use the same compact rows: the recommended option is marked
   **Recommended**, an option's preview shows beside the rows while it is hovered or focused, a multi-select question has
   real checkboxes and a **Submit** button, and **Other** is a text field in the last row (typing selects it, Enter

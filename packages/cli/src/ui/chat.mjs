@@ -20,6 +20,7 @@ import {
 import { HttpError } from './http.mjs';
 import { stateDir } from '../store.mjs';
 import { log } from './log.mjs';
+import { stop as stopDevServer } from './dev-server.mjs';
 import { stopAll as stopShells } from './shell.mjs';
 import {
   acquireLock,
@@ -551,6 +552,7 @@ export function createChats(app) {
       entry.sig = transcriptSignature(root, chat.id);
     }
     if (chat.stateWatch) chat.stateWatch.close();
+    stopDevServer(chat.id).catch(() => {}); // before the shells: it is told it is being stopped
     stopShells(chat.id).catch(() => {});
     bindTask(chat);
     app.prompts.denyAll(chat.id);
@@ -598,6 +600,7 @@ export function createChats(app) {
   async function stopChat(chat) {
     if (chat.done) return;
     chat.stopping = true;
+    stopDevServer(chat.id).catch(() => {}); // the Preview tab's dev server ends with its chat too
     stopShells(chat.id).catch(() => {}); // `!` commands end with their chat
     try {
       try {
@@ -691,7 +694,9 @@ export function createChats(app) {
       chat.models = defaults.models;
       const mcpConfig = app.prompts.writeMcpConfig(id, app.port);
       const argv = buildArgs({ sessionId: id, resume, mcpConfig, controls: chat.picked });
-      const env = { ...process.env, SHIPLINE_SESSION: id };
+      // SHIPLINE_UI_CHAT: the session-start hook doesn't bind a UI chat to the branch's open task on its own; the chat
+      // gets a task when it starts or resumes one (the Resume button asks for that).
+      const env = { ...process.env, SHIPLINE_SESSION: id, SHIPLINE_UI_CHAT: '1' };
       // Verified 2026-11-05 (claude 2.1.317): Bash sees SHIPLINE_SESSION with the UI's value under -p.
       if (MCP_TOOL_TIMEOUT_ENV) env.MCP_TOOL_TIMEOUT = MCP_TOOL_TIMEOUT_ENV;
       log('spawn', { argv, claudeVersion, sessionId: id, resume });

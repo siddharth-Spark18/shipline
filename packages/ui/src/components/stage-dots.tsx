@@ -10,22 +10,33 @@ export function StepDot({
   status,
   className,
   title,
+  working = false,
+  waiting = false,
 }: {
   status: StepStatus;
   className?: string;
   title?: string;
+  /** The current step while Claude is working: a primary-colour heartbeat. */
+  working?: boolean;
+  /** The current step while Claude waits for an answer: an amber pulse that replaces the heartbeat. */
+  waiting?: boolean;
 }) {
+  const current = status === 'current';
   return (
     <span
       role="img"
       aria-label={STATUS_LABEL[status]}
       title={title}
       className={cn(
-        'inline-block size-2.5 shrink-0 rounded-full',
-        status === 'done' && 'bg-stage-done',
-        status === 'current' && 'bg-stage-progress ring-4 ring-stage-progress/25',
-        status === 'pending' && 'border-2 border-stage-pending',
-        status === 'skipped' && 'border-2 border-dashed border-stage-skipped',
+        // The fill and ring change over 180 ms when a step moves on (off under reduced motion, see index.css).
+        'inline-block size-2.5 shrink-0 rounded-full border-2 border-transparent bg-card transition-[background-color,border-color,box-shadow] duration-[180ms] ease-out',
+        status === 'done' && 'border-stage-done bg-stage-done',
+        current && 'border-stage-progress bg-stage-progress ring-4 ring-stage-progress/25',
+        current && waiting && 'border-enf-warn bg-enf-warn ring-enf-warn/25',
+        status === 'pending' && 'border-stage-pending',
+        status === 'skipped' && 'border-dashed border-stage-skipped',
+        current && waiting && 'step-dot-waiting',
+        current && working && !waiting && 'step-dot-working',
         className,
       )}
     />

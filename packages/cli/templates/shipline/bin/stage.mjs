@@ -25,7 +25,7 @@ import {
   findRoot, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
   fingerprint, scopeOf, scopeText, listOpenTasks, listAllTasks, currentBranch, bindSession, writeOwner,
   activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, newSteps, moveToStep, skipStep, finishTask,
-  stepById, stepRules,
+  stepById, stepRules, taskDocPaths, stepDocument, devServerFor,
 } from './lib.mjs';
 
 function die(msg) {
@@ -174,13 +174,35 @@ function guidanceFor(stepId) {
   return stepRules(root, stepId) || DEFAULT_STEP_GUIDANCE[stepId];
 }
 
+// How a step's document is named in the output: repo-relative for a plan in the repo, else the task-folder path.
+function docLabel(taskDir, manifest, step, short) {
+  if (step.id === 'plan') {
+    const d = taskDocPaths(root, manifest, taskDir);
+    if (d.repo) return d.repo.plan;
+  }
+  return short ? step.document : `${taskDir}/${step.document}`;
+}
+
+// At Verify: the dev app the developer started from Shipline's Preview tab, when one is running for this checkout.
+function devLine(stepId) {
+  if (stepId !== 'verify') return null;
+  const d = devServerFor(root);
+  return d ? `Dev app running at ${d.url} (started from Shipline); check the UI there` : null;
+}
+
 function describeCurrent(taskDir, manifest) {
   const cur = currentStep(manifest);
   if (!cur || manifest.complete) return 'All steps are done. The task is complete.';
   const step = stepById(cur.id);
   const n = STEPS.findIndex((s) => s.id === cur.id) + 1;
   const lines = [`Current step: ${step.name} [${step.id}] (${n} of ${STEPS.length})`];
-  if (step.document) lines.push(`Document: ${taskDir}/${step.document}`);
+  if (step.document) lines.push(`Document: ${docLabel(taskDir, manifest, step, false)}`);
+  if (step.id === 'plan') {
+    const d = taskDocPaths(root, manifest, taskDir);
+    lines.push(`Wireframes (UI work): ${d.repo ? d.repo.wireframes : `${taskDir}/wireframes.html`}`);
+  }
+  const dev = devLine(step.id);
+  if (dev) lines.push(dev);
   lines.push('', guidanceFor(step.id));
   if (Array.isArray(cfg.skills) && cfg.skills.length) lines.push('', `Repo skills you can use: ${cfg.skills.join(', ')}`);
   const q = questionFor(step.id);
@@ -215,7 +237,17 @@ function shortStatus(taskDir, manifest) {
   if (!cur || manifest.complete) return [...lines, 'All steps are done. The task is complete.'].join('\n');
   const step = stepById(cur.id);
   lines.push(`Current step: ${step.name} [${cur.id}]`);
-  if (step.document) lines.push(`Document: ${step.document}${existsSync(path.join(taskDir, step.document)) ? '' : ' (not written yet)'}`);
+  if (step.document) {
+    const file = stepDocument(root, manifest, taskDir, step);
+    const label = docLabel(taskDir, manifest, step, true);
+    lines.push(`Document: ${label}${existsSync(file) ? '' : step.id === 'plan' && taskDocPaths(root, manifest, taskDir).repo ? ` (plan not found at ${label})` : ' (not written yet)'}`);
+  }
+  if (step.id === 'plan') {
+    const d = taskDocPaths(root, manifest, taskDir);
+    if (d.repo) lines.push(`Wireframes (UI work): ${d.repo.wireframes}`);
+  }
+  const dev = devLine(step.id);
+  if (dev) lines.push(dev);
   const q = questionFor(cur.id);
   if (q) lines.push(`Fixed question to ask: "${q.question}" (options: ${q.options.map((o) => `"${o}"`).join(', ')})`);
   lines.push('(--verbose adds the step guidance and full paths)');
@@ -281,10 +313,10 @@ function afterRun(pre) {
   };
 }
 
-// The text of the task's plan.md, or null when there is none.
-function planText(taskDir) {
+// The text of the task's plan (in the repo, or plan.md in the task folder), or null when there is none.
+function planText(taskDir, manifest) {
   try {
-    return readFileSync(path.join(taskDir, 'plan.md'), 'utf8');
+    return readFileSync(taskDocPaths(root, manifest, taskDir).plan, 'utf8');
   } catch {
     return null;
   }
@@ -294,15 +326,15 @@ function planText(taskDir) {
 function recordScope(taskDir, manifest) {
   if (!cfg.scope_check.enabled) return;
   try {
-    manifest.checks.scope = scopeOf(root, manifest, planText(taskDir), cfg);
+    manifest.checks.scope = scopeOf(root, manifest, planText(taskDir, manifest), cfg);
   } catch (e) {
     manifest.checks.scope = { changed: null, sensitive: [], outside_plan: null, note: `unknown (${e.message})` };
   }
 }
 
-function printScope(taskDir, sc) {
+function printScope(taskDir, manifest, sc) {
   if (!sc) return;
-  console.log(`Scope: ${scopeText(sc, cfg, planText(taskDir) !== null)}`);
+  console.log(`Scope: ${scopeText(sc, cfg, planText(taskDir, manifest) !== null)}`);
   if (sc.changed === null) return;
   if (sc.sensitive.length) console.log(`  Test, lint and CI files edited:\n${sc.sensitive.map((f) => `    ${f}`).join('\n')}`);
   if (sc.outside_plan && sc.outside_plan.length) console.log(`  Files outside the plan's "Files to touch":\n${sc.outside_plan.map((f) => `    ${f}`).join('\n')}`);
@@ -381,6 +413,28 @@ function explain(d) {
   console.log(lines.join('\n'));
 }
 
+// The repo paths a new task writes its plan and wireframes to ({ plan, wireframes }, repo-relative, POSIX), or null with
+// plans_dir: false. A name that exists in the checkout, or that another open task already has, gets -2, -3, ... for both.
+function newDocs(name) {
+  if (cfg.plans_dir === false) return null;
+  const taken = new Set();
+  for (const t of listOpenTasks(root)) {
+    try {
+      const m = readManifest(root, t.dir);
+      const d = m && m.task && m.task.docs;
+      if (d && typeof d.plan === 'string') taken.add(d.plan);
+    } catch {
+      // An unreadable manifest has no docs to clash with.
+    }
+  }
+  for (let n = 1; ; n++) {
+    const base = n === 1 ? name : `${name}-${n}`;
+    const plan = `${cfg.plans_dir}/${base}.md`;
+    const wireframes = `${cfg.plans_dir}/${base}.wireframes.html`;
+    if (!taken.has(plan) && !existsSync(path.join(root, plan)) && !existsSync(path.join(root, wireframes))) return { plan, wireframes };
+  }
+}
+
 // ---------- commands ----------
 
 switch (cmd) {
@@ -404,6 +458,7 @@ switch (cmd) {
       slug = `${baseSlug}-${n}`;
       taskDir = path.join(tasksBase, key ? `${key}-${slug}` : slug);
     }
+    const docs = newDocs(path.basename(taskDir));
     const manifest = {
       version: MANIFEST_VERSION,
       task: {
@@ -415,6 +470,7 @@ switch (cmd) {
         created: now(),
         updated: now(),
         base_commit: baseCommit(),
+        docs,
       },
       complete: false,
       steps: newSteps(now()),
@@ -423,6 +479,7 @@ switch (cmd) {
     mkdirSync(taskDir, { recursive: true });
     bind(taskDir);
     save(taskDir, manifest);
+    if (docs && docs.plan !== `${cfg.plans_dir}/${path.basename(taskDir)}.md`) console.log(`${cfg.plans_dir}/${path.basename(taskDir)}.md or its wireframes already exist; using ${docs.plan}.`);
     if (slug !== baseSlug) console.log(`A task folder for "${baseSlug}" already exists; using ${path.basename(taskDir)}.`);
     console.log(`Started ${type} task in ${taskDir}\nSuggested branch: ${manifest.task.branch}\n\n${describeCurrent(taskDir, manifest)}`);
     break;
@@ -521,7 +578,7 @@ switch (cmd) {
       recordScope(taskDir, manifest);
       save(taskDir, manifest);
       console.log('No test, lint or build commands are configured in .shipline/config.yml.');
-      printScope(taskDir, manifest.checks.scope);
+      printScope(taskDir, manifest, manifest.checks.scope);
       break;
     }
     // The fingerprint is taken before the commands run; afterRun() replaces it if they changed any files.
@@ -537,7 +594,7 @@ switch (cmd) {
     save(taskDir, manifest);
     const failed = results.filter((r) => r.exit !== 0);
     console.log(`\n${checksLine(results)}`);
-    printScope(taskDir, manifest.checks.scope);
+    printScope(taskDir, manifest, manifest.checks.scope);
     for (const r of failed) console.log(`\n--- ${r.name} (${r.exit === null ? 'did not run' : `exit ${r.exit}`}) last output ---\n${r.tail}`);
     if (post.note) console.log(`\n${post.note}`);
     console.log(`\nFingerprint: ${post.fp ? post.fp.slice(0, 12) : 'none'}`);

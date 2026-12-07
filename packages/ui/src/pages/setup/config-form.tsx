@@ -1,7 +1,16 @@
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Field, FormCard } from '@/components/field';
 import { Input } from '@/components/ui/input';
-import { jiraProjectError, withJiraProject } from '@/pages/setup/config-edits';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import {
+  jiraProjectError,
+  plansDirError,
+  withDevCommand,
+  withJiraProject,
+  withPlansDir,
+  withPlansOutOfRepo,
+} from '@/pages/setup/config-edits';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
 
@@ -11,6 +20,7 @@ const TOP_KEYS = [
   'branch_pattern',
   'stale_task_days',
   'jira_project',
+  'plans_dir',
   'commands',
   'skills',
   'rails',
@@ -41,6 +51,7 @@ function TextField({
   value,
   error,
   hint,
+  disabled,
   onChange,
 }: {
   id: string;
@@ -48,6 +59,7 @@ function TextField({
   value: string;
   error?: string | null;
   hint?: string;
+  disabled?: boolean;
   onChange: (v: string) => void;
 }) {
   return (
@@ -57,6 +69,7 @@ function TextField({
           {...p}
           className="font-mono"
           value={value}
+          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
@@ -133,7 +146,14 @@ export function ConfigForm({
             />
           ))}
         </div>
-        {model.commands && <OtherFields value={model.commands} known={COMMAND_KEYS} />}
+        <TextField
+          id="cfg-cmd-dev"
+          label="Dev server"
+          value={(model.commands?.dev as string | undefined) ?? ''}
+          hint="Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it."
+          onChange={(v) => onChange(withDevCommand(model, v))}
+        />
+        {model.commands && <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev']} />}
       </FormCard>
 
       <FormCard
@@ -175,6 +195,33 @@ export function ConfigForm({
             hint="Optional, for example PROJ. The New chat ticket list shows only this project's tickets."
             onChange={(v) => onChange(withJiraProject(model, v))}
           />
+        </div>
+      </FormCard>
+
+      <FormCard
+        title="Plans"
+        description="Where a task's plan and wireframes are written. In the repo they are committed with the PR."
+      >
+        <div className="flex flex-col gap-4">
+          <TextField
+            id="cfg-plans-dir"
+            label="Plans folder"
+            value={typeof model.plans_dir === 'string' ? model.plans_dir : ''}
+            error={plansDirError(model.plans_dir)}
+            disabled={model.plans_dir === false}
+            hint="A folder inside the repo, for example docs/plans (the default). Each task writes <task>.md and <task>.wireframes.html there."
+            onChange={(v) => onChange(withPlansDir(model, v))}
+          />
+          <div className="flex items-center gap-3">
+            <Switch
+              id="cfg-plans-out"
+              checked={model.plans_dir === false}
+              onCheckedChange={(on) => onChange(withPlansOutOfRepo(model, on))}
+            />
+            <Label htmlFor="cfg-plans-out">
+              Keep plans out of the repo (they stay in the task folder under ~/.shipline)
+            </Label>
+          </div>
         </div>
       </FormCard>
 

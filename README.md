@@ -115,7 +115,7 @@ reached" are in [Phone access](docs/phone-access.md).
 | `prune` | Removes the task data of repos that no longer exist. `--dry-run`, `--yes` |
 | `relink` | Gives a moved repo the task data of its old path. `--from <old path>`, `--dry-run`, `--dir <path>` |
 
-Run `npx @forgeyard/shipline <command> --help` for details, and `npx @forgeyard/shipline@latest upgrade` to update (`@latest` avoids npx's cached older copy). Task data lives in `~/.shipline`, not in your repo.
+Run `npx @forgeyard/shipline <command> --help` for details, and `npx @forgeyard/shipline@latest upgrade` to update (`@latest` avoids npx's cached older copy). Task data lives in `~/.shipline`, not in your repo, except the plan and wireframes, which go to `docs/plans/` (see `plans_dir`).
 
 ## FAQ
 
@@ -126,7 +126,7 @@ Run `npx @forgeyard/shipline <command> --help` for details, and `npx @forgeyard/
 - `CLAUDE.md` gets one marked block.
 
 They're committed so everyone who clones the repo gets the same rules and hooks, with no install step and no
-network call when a hook runs. Your tasks and their documents live in `~/.shipline`, not in the repo.
+network call when a hook runs. Your tasks and their brief and verification documents live in `~/.shipline`; the plan and wireframes live in the repo (`docs/plans/`, or `~/.shipline` with `plans_dir: false`).
 `npx @forgeyard/shipline uninstall` removes everything `init` added.
 
 **How many tokens does it cost?** A little. These are estimates for the default install, at about 4 characters per token:

@@ -41,6 +41,20 @@ test('a new session on the branch of exactly one open task is bound to it and to
   assert.equal(JSON.parse(readFileSync(path.join(tasks, 'LL-12-add-export', 'owner.json'), 'utf8')).session, 'fresh');
 });
 
+test('a chat started in the Shipline UI is not bound to the branch task; the task is listed to offer instead', () => {
+  process.env.SHIPLINE_UI_CHAT = '1';
+  try {
+    const r = hook(dir, 'session-start.mjs', { session_id: 'ui-chat', cwd: dir, hook_event_name: 'SessionStart' });
+    assert.equal(r.code, 0, r.stderr);
+    const ctx = r.json.hookSpecificOutput.additionalContext;
+    assert.ok(!ctx.includes('continuing task'), ctx);
+    assert.match(ctx, /- LL-12-add-export \[feat\]: .*\(matches the current git branch, likely this one\)/);
+    assert.ok(!existsSync(path.join(storeOf(dir), 'state', 'ui-chat.json')), 'no binding written');
+  } finally {
+    delete process.env.SHIPLINE_UI_CHAT;
+  }
+});
+
 test('a session already bound to a task is told so', () => {
   const r = hook(dir, 'session-start.mjs', { session_id: 's2', cwd: dir });
   assert.ok(r.json.hookSpecificOutput.additionalContext.includes(`already working on task ${path.join(tasks, 'fix-crash')}`), r.stdout);

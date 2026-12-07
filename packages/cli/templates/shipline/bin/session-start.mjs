@@ -33,9 +33,12 @@ try {
     lines.push(`This session is already working on task ${active.task_dir}. Run: node .shipline/bin/stage.mjs status`);
   } else {
     // Detached HEAD (mid-rebase, a checked-out tag) or no git: no auto-bind. Tasks without a branch never match.
+    // A chat started in the Shipline UI (SHIPLINE_UI_CHAT) isn't bound either: it may be about another ticket, and the
+    // UI shows a chat's task as its own. It gets one when it runs `stage.mjs start` or `resume`.
     const onBranch = open.filter((t) => t.onBranch && branch !== 'HEAD');
+    const uiChat = process.env.SHIPLINE_UI_CHAT === '1';
     let bound = null;
-    if (sid && onBranch.length === 1) {
+    if (sid && !uiChat && onBranch.length === 1) {
       const t = onBranch[0];
       try {
         const other = activeOtherOwner(t.dir, sid);

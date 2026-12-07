@@ -21,7 +21,7 @@ createRoot(document.getElementById('root')!).render(
         <TooltipProvider>
           <App />
         </TooltipProvider>
-        <Toaster richColors />
+        <Toaster />
       </QueryClientProvider>
     </ThemeProvider>
   </StrictMode>,

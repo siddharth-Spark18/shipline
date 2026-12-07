@@ -96,7 +96,9 @@ function hasShiplineHooks(settingsText) {
 const AGENT_PATH = (name) => `.claude/agents/${name}.md`;
 const ID_RE = /^[A-Za-z0-9_-]+$/;
 const COMMAND_KEYS = ['test', 'lint', 'build'];
-const pickCommands = (detected) => Object.fromEntries(COMMAND_KEYS.map((k) => [k, (detected && detected[k]) || '']));
+// What config.yml's `commands` gets: the check commands plus `dev` (the Preview tab's; `check` never runs it).
+const CONFIG_COMMAND_KEYS = [...COMMAND_KEYS, 'dev'];
+const pickCommands = (detected) => Object.fromEntries(CONFIG_COMMAND_KEYS.map((k) => [k, (detected && detected[k]) || '']));
 // The agent that only makes sense for UI work: installed only when a UI is detected.
 export const UI_AGENT = 'wireframe-proposer';
 
@@ -160,7 +162,7 @@ export function installInfo(root) {
 function configText(from, detected) {
   const text = readFileSync(from, 'utf8');
   const commands = pickCommands(detected);
-  if (!COMMAND_KEYS.some((k) => commands[k])) return text;
+  if (!CONFIG_COMMAND_KEYS.some((k) => commands[k])) return text;
   const model = parseYaml(text) || {};
   model.commands = commands;
   return emitConfig(model, { layout: configLayout(), raw: text });

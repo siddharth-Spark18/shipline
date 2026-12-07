@@ -16,11 +16,13 @@ import {
 import { mainRoot, storeDir, uiDir } from '../store.mjs';
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { createChats } from './chat.mjs';
+import { stopForRoot as stopDevServersIn } from './dev-server.mjs';
 import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
 import {
   canCreate,
   createChatWorktree,
   envFilesOf,
+  hasUncommitted,
   listChatWorktrees,
   pruneMissing,
   removeChatWorktree,
@@ -788,9 +790,12 @@ export function createProjects(app) {
       )
         activeChats++;
     const check = await canCreate(main.root);
+    const chatRunning = Boolean(ctx.chats.activeId());
+    const checkoutDirty = !chatRunning && (await hasUncommitted(ctx.repo.root));
     return {
       activeChats,
-      worktreeWillBeCreated: Boolean(ctx.chats.activeId()) && check.ok,
+      checkoutDirty,
+      worktreeWillBeCreated: (chatRunning || checkoutDirty) && check.ok,
       blocked: check.ok ? null : check.reason,
       base: check.base ? check.base.ref : '',
       copies: check.ok ? await envFilesOf(main.root) : [],
@@ -820,6 +825,7 @@ export function createProjects(app) {
       throw new HttpError(409, 'chat-active', 'End the chat first.', { chatId: active });
     const main = findProject(entry.worktreeOf);
     const mainRootPath = main ? main.root : path.dirname(entry.group || entry.root);
+    await stopDevServersIn(entry.root).catch(() => {}); // a dev server running in it would hold the folder
     const result = await removeChatWorktree(entry, mainRootPath, { force });
     if (result.removed) {
       if (ctx) await dispose(ctx);

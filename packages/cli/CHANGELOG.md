@@ -33,6 +33,20 @@ Claude Code sessions afterwards.
 - **PR follow-up** (only when you ask): Claude reads the PR's comments and checks with `gh`, and before the first fix asks
   once whether to push fixes as it goes or ask before each push. It never resolves others' threads or merges.
 
+### Plan and wireframes in the repo
+
+- **A task's plan and wireframes are written to `docs/plans/<task>.md` and `docs/plans/<task>.wireframes.html`**, are
+  committed with the PR, and the PR description links them. `brief.md`, `verification.md` and the session state stay in
+  `~/.shipline`. The new `plans_dir` key in `config.yml` picks the folder; `plans_dir: false` keeps them in the task
+  folder as before. `stage.mjs start` records the paths in the manifest (`task.docs`) and prints them; a name that
+  already exists in the checkout gets `-2`, `-3`, ... and nothing is overwritten. Tasks started earlier keep reading
+  `plan.md` from the task folder.
+- **The task's own plan and wireframes are always in scope:** `stage.mjs check` never lists them as outside the plan.
+  They count in the commit fingerprint like any file.
+- **Setup** has a Plans folder field and a "Keep plans out of the repo" switch; an invalid folder (absolute, `..`,
+  `.git/`, `.shipline/`, `.ssh/`, `.aws/`) is an inline error, and the hooks fall back to `docs/plans`.
+- **The task panel and the review panel** open the repo copy; the plan auto-opens from it at the approval question.
+
 ### Install, upgrade and the UI
 
 - **`init` asks nothing.** It detects the commands, installs the defaults and installs `wireframe-proposer` only when a UI
@@ -87,6 +101,16 @@ Claude Code sessions afterwards.
   pickers, All projects and the project cards. `GET /api/projects` gains `worktreeOf`, `GET /api/chats` gains
   `mainRepoId`, `worktree` and `worktreeRemoved`, `POST /api/chats` answers `{ id, repoId }`, `GET /api/chats/new-info`
   is new, and `POST /api/chats/:id/stop` takes `{ removeWorktree, force }`.
+- **A new chat also gets a worktree when the checkout has uncommitted work** (tracked changes or untracked files; an
+  untracked `.env` alone doesn't count), so it never starts on top of another task's changes. **Resume** on an
+  unfinished task keeps the chat in the checkout (`POST /api/chats` takes `inCheckout: true`). When no worktree can be
+  made, the chat starts in the checkout as before. `GET /api/chats/new-info` gains `checkoutDirty`.
+- **A UI chat is not bound to the branch's open task on its own.** The session-start hook skips its auto-bind when
+  `SHIPLINE_UI_CHAT=1` (set for every UI chat) and lists the task to offer instead; the chat gets a task when it runs
+  `stage.mjs start` or `resume`. The chat's card shows only its current task.
+- **Toasts in the app's colours** (card surface, border and a coloured stripe per kind; no more bright rich colours),
+  bottom right and lifted clear of the composer and the review panel's approval bar. The notifications banner is now
+  one of them; **Turn on** always closes it and says what happened, including when the browser didn't ask.
 - **Ending a worktree chat** asks "Also remove its worktree?", ticked only when nothing is uncommitted and the branch is
   merged into the default branch or pushed (or has no changes). Removal is `git worktree remove`, then
   `git branch -d chat/<id>` only when no other worktree has it checked out (never `-D`; the task branch is never
@@ -114,6 +138,27 @@ Claude Code sessions afterwards.
   panel, inert page content behind modals, reduced-motion support, and `pnpm a11y` (axe-core over every page and state in
   headless Chromium, light and dark, mocha and graphite; `playwright-core` and `axe-core` are root devDependencies and
   CI runs it). See `docs/accessibility.md`.
+
+### The task panel, the Preview tab and the PR link
+
+- **One compact task panel.** A single header row (Task, Changes, Documents and Preview tabs with a sliding underline,
+  an expand button and Close) in the compact card, the expanded panel and the phone sheet; no title, ticket, branch or
+  diff counts repeated from the chat header. A slim Back row shows only while a document, file or diff is open. The Task
+  tab opens on the two approvals, then the steps on one continuous rail with a tinted block for the current step; Commit &
+  PR and PR follow-up show **PR #n · Open** with its state. At 720 px or wider the expanded panel puts the steps on the
+  left and the current step's document on the right. The Documents tab has a row per document (step chip, updated time,
+  repo path), documents use a compact type scale and task lists show a tick or an empty box. The current step's dot beats
+  while Claude works and pulses amber while it waits; the panel, tabs, documents and approval bar move in 120 to 200 ms,
+  and all of it is off with reduced motion.
+- **Preview tab and `commands.dev`.** New `commands.dev` in `config.yml` (Setup, Commands, Dev server; `init` fills it from
+  `package.json`; `check` never runs it). Start runs it per chat in its checkout or worktree with a free `PORT`, finds the
+  printed localhost URL, keeps the last 500 lines in memory and offers Open and an optional embedded preview (not when the
+  app sends `X-Frame-Options` or a `frame-ancestors` other than `*`; Shipline never proxies the app). Stop, ending the
+  chat, removing its worktree and shutting down the UI all stop it. New `GET`, `POST` and `DELETE /api/chats/:id/dev`, and
+  SSE `chat` events `dev` and `dev-log`. `stage.mjs` prints the dev URL at Verify while one runs, and `rules.md` tells
+  Claude to use it.
+- **The PR link appears at once.** When a Bash call running `gh pr create` finishes in the chat, the UI asks for the PR
+  right away; `GET /api/pr` takes `?fresh=1` to skip its 2-minute cache.
 
 ### Upgrading from 2.x
 

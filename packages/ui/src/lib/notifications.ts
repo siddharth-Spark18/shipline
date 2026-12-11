@@ -5,10 +5,10 @@ import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys, subscribeChat } from '@/lib/events';
 import { chatHash } from '@/lib/routes';
-import type { ChatListItem, PromptEvent } from '@/lib/types';
+import type { ChatListItem, PrFollowup, PromptEvent } from '@/lib/types';
 import { inputSummary, toMs } from '@/pages/chat/timeline';
 
-export type NotifyKind = 'prompt' | 'stage' | 'turn' | 'ended';
+export type NotifyKind = 'prompt' | 'stage' | 'turn' | 'ended' | 'pr';
 
 /** The per-device toggles, in the order the popover lists them. */
 export const NOTIFY_KINDS: { kind: NotifyKind; label: string; hint: string }[] = [
@@ -16,6 +16,7 @@ export const NOTIFY_KINDS: { kind: NotifyKind; label: string; hint: string }[] =
   { kind: 'stage', label: 'Stage gates', hint: 'A stage asks to move on' },
   { kind: 'turn', label: 'Turn finished', hint: 'Only while this tab is hidden' },
   { kind: 'ended', label: 'Chat stopped unexpectedly', hint: 'Claude crashed or exited' },
+  { kind: 'pr', label: 'PR feedback', hint: 'New comments, failing checks or conflicts on a PR' },
 ];
 
 export type NotifyPrefs = Record<NotifyKind, boolean>;
@@ -23,7 +24,7 @@ export type NotifyPrefs = Record<NotifyKind, boolean>;
 const PREFS_KEY = 'shipline.notify.prefs';
 const BANNER_KEY = 'shipline.notify.bannerDismissed';
 const NOTIFIED_KEY = 'shipline.notify.notified';
-const DEFAULT_PREFS: NotifyPrefs = { prompt: true, stage: true, turn: true, ended: true };
+const DEFAULT_PREFS: NotifyPrefs = { prompt: true, stage: true, turn: true, ended: true, pr: true };
 /** The last minute of a prompt's wait: it turns warning-coloured and notifies once more. */
 export const LAST_MINUTE_MS = 60_000;
 
@@ -76,6 +77,7 @@ export function getPrefs(): NotifyPrefs {
         stage: p.stage !== false,
         turn: p.turn !== false,
         ended: p.ended !== false,
+        pr: p.pr !== false,
       };
     }
   } catch {
@@ -287,9 +289,44 @@ export function useChatNotifications(enabled: boolean) {
       }
     });
 
+    // New PR feedback (the watcher's `pr` event): one notification when the count of new items goes up.
+    const prSeen = new Map<string, number>();
+    const stopPr = queryClient.getQueryCache().subscribe((e) => {
+      const key = e.query.queryKey;
+      if (
+        e.type !== 'updated' ||
+        key[0] !== 'pr' ||
+        key[2] !== 'chat' ||
+        typeof key[3] !== 'string'
+      )
+        return;
+      const chatId = key[3];
+      const v = e.query.state.data as PrFollowup | null | undefined;
+      let count = 0;
+      if (v?.state === 'open') count = v.newCount ?? 0;
+      else if (v?.state === 'closed' && !v.kept && !v.finished) count = 1;
+      const before = prSeen.get(chatId) ?? 0;
+      prSeen.set(chatId, count);
+      if (!v || count <= before) return;
+      if (!markNotified(`pr:${chatId}:${v.number}:${v.state}:${v.summary ?? ''}`)) return;
+      notify('pr', {
+        title:
+          v.state === 'closed' ? `PR #${v.number} was closed` : `PR #${v.number}: new feedback`,
+        body: [
+          titleOf(chatId),
+          v.state === 'closed' ? 'Finish the task or keep it open' : v.summary,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        chatId,
+        tag: `pr:${chatId}`,
+      });
+    });
+
     return () => {
       stopCache();
       stopChat();
+      stopPr();
       timers.forEach((t) => clearTimeout(t));
     };
   }, [enabled, queryClient]);

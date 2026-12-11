@@ -57,6 +57,9 @@ const SPECIAL_SESSION = [
   { type: 'user', uuid: 'sp-5', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } },
   { type: 'user', uuid: 'sp-6', message: { role: 'user', content: 'yes' } },
   { type: 'user', uuid: 'sp-7', message: { role: 'user', content: 'yes' } },
+  // A background agent finished: Claude Code's own message, not one the user typed.
+  { type: 'user', uuid: 'sp-8', origin: { kind: 'task-notification' }, message: { role: 'user', content: '<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent "Wireframes" finished</summary>\n</task-notification>' } },
+  { type: 'user', uuid: 'sp-9', message: { role: 'user', content: '<task-notification>\n<status>killed</status>\n</task-notification>' } },
 ]
   .map((e) => JSON.stringify(e))
   .join('\n');
@@ -68,6 +71,8 @@ const SPECIAL_ENTRIES = [
   // Repeated identical messages are all kept.
   { type: 'user', text: 'yes' },
   { type: 'user', text: 'yes' },
+  { type: 'notice', level: 'info', text: 'Agent "Wireframes" finished' },
+  { type: 'notice', level: 'info', text: 'A background task finished.' },
 ];
 
 // C1.4a: tool calls with no result. toolu_a resolved; toolu_b was in an earlier turn; toolu_c is from the last turn.
@@ -189,7 +194,7 @@ describe('readEntries', () => {
     assert.deepEqual(readEntries(dir, '../x'), { entries: [] });
   });
 
-  test('a compact summary, a command\'s stdout, a command line and an interrupt are not user bubbles; identical messages all stay', () => {
+  test('a compact summary, a command\'s stdout, a command line, an interrupt and a task notification are not user bubbles; identical messages all stay', () => {
     assert.deepEqual(readEntries(dir, SPECIAL), { entries: SPECIAL_ENTRIES });
   });
 

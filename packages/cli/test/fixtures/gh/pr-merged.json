@@ -1,0 +1,11 @@
+{
+  "number": 12,
+  "url": "https://github.com/acme/app/pull/12",
+  "state": "MERGED",
+  "mergeable": "UNKNOWN",
+  "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseRefName": "main",
+  "reviews": [],
+  "comments": [],
+  "statusCheckRollup": []
+}

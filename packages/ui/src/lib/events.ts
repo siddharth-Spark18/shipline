@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { getCurrentRepo, reportAccessIssue } from '@/lib/api';
+import { toast } from 'sonner';
+import { getCurrentRepo, reportAccessIssue, usageQueryString, type UsageQuery } from '@/lib/api';
 import { applyPalette, isPaletteId } from '@/lib/palette';
 import type {
   AccessEndedEvent,
@@ -7,9 +8,12 @@ import type {
   ChatEvent,
   ChatListItem,
   PromptEvent,
+  PrFollowup,
   PromptResolvedEvent,
   Preferences,
   Project,
+  LiveReviewEvent,
+  LiveReviewSettings,
   ShellEvent,
   TasksData,
   TicketsData,
@@ -22,6 +26,8 @@ export const keysFor = (repoId: string) => ({
   tasks: ['tasks', repoId] as const,
   tickets: ['tickets', repoId] as const,
   pr: ['pr', repoId] as const,
+  /** The PR follow-up state of a chat's task (the `pr` SSE event writes it). */
+  chatPr: (chatId: string) => ['pr', repoId, 'chat', chatId] as const,
   banners: ['banners', repoId] as const,
   chats: ['chats', repoId] as const,
   chat: (id: string) => ['chat', repoId, id] as const,
@@ -57,6 +63,7 @@ export const queryKeys = {
     return cur().chats;
   },
   chat: (id: string) => cur().chat(id),
+  chatPr: (chatId: string) => cur().chatPr(chatId),
   file: (path: string, mode: string) => cur().file(path, mode),
   /** Pending prompts of every repo; each carries its repoId. */
   prompts: ['prompts'] as const,
@@ -68,14 +75,24 @@ export const queryKeys = {
   /** The flat chat list across every project. (`chats` above is one project's own list.) */
   allChats: ['all-chats'] as const,
   health: ['health'] as const,
-  /** Chat worktrees (Health). */
+  /** The explorer's report for a view (range, grouping, filters); every usage query starts with 'usage'. */
+  usage: (q: UsageQuery) => ['usage', 'report', usageQueryString(q)] as const,
+  /** One task's usage, for the task panel and the task page. */
+  usageTask: (repoId: string, slug: string) => ['usage', 'task', repoId, slug] as const,
+  usageSession: (repoId: string, sessionId: string) =>
+    ['usage', 'session', repoId, sessionId] as const,
+  /** A transcript section (a task step, a session or a subagent run). Not refetched when the index refreshes. */
+  usageTranscript: (...parts: string[]) => ['usage-transcript', ...parts] as const,
+  /** The Live review page's data (header, what it can read, usage, the conversation); `key` is the review key. */
+  liveReview: (key: string) => ['live-review', key] as const,
+  /** The Live review list across every project (not a prefix of `liveReview`'s keys). */
+  liveReviewList: ['live-review-list'] as const,
+  /** The Live review mode, cap, spend and unseen problems. */
+  liveReviewSettings: ['live-review-settings'] as const,
+  /** Chat worktrees (Setup > Maintenance). */
   worktrees: ['worktrees'] as const,
   /** What the new-chat screen says about worktrees. */
   newInfo: ['new-info'] as const,
-  /** One project's diagnostics, for its Health row. */
-  diagnostics: (repoId: string) => ['diagnostics', repoId] as const,
-  /** One project's status, for its Health row. */
-  statusOf: (repoId: string) => ['status-of', repoId] as const,
 };
 
 type ChatListener = (event: ChatEvent) => void;
@@ -85,6 +102,15 @@ const chatListeners = new Set<ChatListener>();
 export function subscribeChat(listener: ChatListener): () => void {
   chatListeners.add(listener);
   return () => chatListeners.delete(listener);
+}
+
+type LiveReviewListener = (event: LiveReviewEvent) => void;
+const liveReviewListeners = new Set<LiveReviewListener>();
+
+/** The Live review store subscribes here: `live-review` events are streams, not cache entries. */
+export function subscribeLiveReview(listener: LiveReviewListener): () => void {
+  liveReviewListeners.add(listener);
+  return () => liveReviewListeners.delete(listener);
 }
 
 type ShellListener = (event: ShellEvent) => void;
@@ -105,6 +131,8 @@ export function subscribeReconnect(listener: ReconnectListener): () => void {
   return () => reconnectListeners.delete(listener);
 }
 
+const REVIEW_LIST_DELAY = 1000;
+
 const MIN_DELAY = 1000;
 const MAX_DELAY = 15000;
 
@@ -119,6 +147,16 @@ export function connectEvents(queryClient: QueryClient): () => void {
   let delay = MIN_DELAY;
   let stopped = false;
   let opened = false;
+  let reviewListTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // The Live review list refetches at most once a second, however many events arrive.
+  const refreshReviewList = () => {
+    if (reviewListTimer) return;
+    reviewListTimer = setTimeout(() => {
+      reviewListTimer = null;
+      void queryClient.invalidateQueries({ queryKey: queryKeys.liveReviewList });
+    }, REVIEW_LIST_DELAY);
+  };
 
   const parse = <T>(e: MessageEvent): T | null => {
     try {
@@ -147,6 +185,8 @@ export function connectEvents(queryClient: QueryClient): () => void {
         void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
         void queryClient.invalidateQueries({ queryKey: queryKeys.health });
         void queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
+        void queryClient.invalidateQueries({ queryKey: ['usage'] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.liveReviewList });
         reconnectListeners.forEach((fn) => fn());
       }
       opened = true;
@@ -159,9 +199,9 @@ export function connectEvents(queryClient: QueryClient): () => void {
       if (!data) return;
       queryClient.setQueryData(queryKeys.projects, data);
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
-      // The health dot follows registration, state and waiting changes.
+      // The Overview's health dot follows registration, state and waiting changes.
       void queryClient.invalidateQueries({ queryKey: queryKeys.health });
-      // Chats starting and ending change what the new-chat screen says, and Health's worktree list.
+      // Chats starting and ending change what the new-chat screen says, and Maintenance's worktree list.
       void queryClient.invalidateQueries({ queryKey: queryKeys.newInfo });
       void queryClient.invalidateQueries({ queryKey: queryKeys.worktrees });
     });
@@ -174,10 +214,33 @@ export function connectEvents(queryClient: QueryClient): () => void {
       applyPalette(data.palette);
     });
 
+    // The usage index was refreshed: every usage view refetches.
+    es.addEventListener('usage', () => {
+      void queryClient.invalidateQueries({ queryKey: ['usage'] });
+    });
+
+    // A Live review answer streamed, or ended: the page's store folds the entries in (pages/review/live-review-store.ts).
+    es.addEventListener('live-review', (e) => {
+      const data = parse<LiveReviewEvent>(e as MessageEvent);
+      if (!data) return;
+      liveReviewListeners.forEach((fn) => fn(data));
+      // The list shows the review's state and cost: refetch when an answer ends or a review starts over, not per chunk.
+      if (data.busy === false) refreshReviewList();
+    });
+
+    // An Auto review ended, or a setting changed: the settings carry the spend and the unseen problems; the list its badges.
+    es.addEventListener('live-review-auto', (e) => {
+      const data = parse<LiveReviewSettings>(e as MessageEvent);
+      if (!data) return;
+      queryClient.setQueryData(queryKeys.liveReviewSettings, data);
+      if (queryClient.getQueryData(queryKeys.liveReviewList)) refreshReviewList();
+    });
+
     // The flat chat list: a chat was added, a task's step or a waiting state changed.
     es.addEventListener('chats', (e) => {
       const data = parse<ChatListItem[]>(e as MessageEvent);
       if (data) queryClient.setQueryData(queryKeys.allChats, data);
+      refreshReviewList();
     });
 
     es.addEventListener('tasks', (e) => {
@@ -187,6 +250,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // A chat's task list is part of GET /api/repos/<id>/chats/<id>; refresh the chats being shown.
       void queryClient.invalidateQueries({ queryKey: ['chat', data.repoId] });
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+      refreshReviewList();
     });
 
     // A Jira ticket fetch ended (or its state changed): the New chat picker's list.
@@ -200,10 +264,10 @@ export function connectEvents(queryClient: QueryClient): () => void {
     es.addEventListener('banner', (e) => {
       const data = parse<BannerEvent>(e as MessageEvent);
       if (!data || !data.repoId) return;
-      queryClient.setQueryData<BannerEvent[]>(keysFor(data.repoId).banners, (old = []) => [
-        ...old.filter((b) => b.id !== data.id),
-        data,
-      ]);
+      queryClient.setQueryData<BannerEvent[]>(keysFor(data.repoId).banners, (old = []) => {
+        const rest = old.filter((b) => b.id !== data.id);
+        return data.removed ? rest : [...rest, data];
+      });
     });
 
     es.addEventListener('chat', (e) => {
@@ -234,10 +298,24 @@ export function connectEvents(queryClient: QueryClient): () => void {
         void queryClient.invalidateQueries({ queryKey: keys.chats });
         void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
         void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
+        refreshReviewList();
         if (data.kind !== 'event') {
           void queryClient.invalidateQueries({ queryKey: keys.chat(data.chatId) });
         }
       }
+    });
+
+    // The PR watcher found new feedback, a closed or merged PR, or nothing any more for a chat's task.
+    es.addEventListener('pr', (e) => {
+      const data = parse<
+        (PrFollowup & { repoId?: string; chatId?: string; gone?: boolean }) | null
+      >(e as MessageEvent);
+      if (!data || !data.repoId || !data.chatId) return;
+      const { repoId, chatId, gone, ...view } = data;
+      queryClient.setQueryData<PrFollowup | null>(
+        keysFor(repoId).chatPr(chatId),
+        gone ? null : view,
+      );
     });
 
     es.addEventListener('shell', (e) => {
@@ -287,6 +365,7 @@ export function connectEvents(queryClient: QueryClient): () => void {
   return () => {
     stopped = true;
     if (timer) clearTimeout(timer);
+    if (reviewListTimer) clearTimeout(reviewListTimer);
     source?.close();
     source = null;
   };

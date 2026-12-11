@@ -1,5 +1,7 @@
 # Shipline 3.1.0, release 2 of 4: Verify, running the app and the test plan
 
+**Unnumbered, later (2026-12-07).** Not part of a numbered release yet; it is scheduled after the releases already planned.
+
 **Status:** Approved
 
 **Release:** 3.1.0 on `release/3-1-0`, after 3.0.0 ([standard path](shipline-3-0-0-standard-path.md) and [chat redesign](shipline-3-0-0-chat-redesign-ticket-picker.md)) has merged. **Note 2026-12-01:** the run-app section goes in the floating right card from 3.0.0's chat redesign (its Task, Changes and Documents sections), not a separate panel.

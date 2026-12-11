@@ -1,4 +1,4 @@
-import type { StepStatus, TaskStep } from '@/lib/types';
+import type { StepStatus, TaskAnswers, TaskStep } from '@/lib/types';
 
 /** The nine steps of the standard path, in order (the ids `stage.mjs step` takes). */
 export const STEP_IDS = [
@@ -40,4 +40,30 @@ export function answerText(
   if (!answer) return { label, value: 'Not asked yet' };
   const yes = kind === 'plan' ? 'Approve' : 'Yes, commit and raise the PR';
   return { label, value: answer.answer === yes ? 'Yes' : 'Not yet' };
+}
+
+/**
+ * The PR follow-up's two recorded answers, once the developer gave them: the push mode ("Push as you go" or "Ask before each
+ * push"), and, in ask mode, "Push approved" (Yes or Not yet) with its time. Empty before the follow-up's first question.
+ */
+export function pushRows(
+  answers: TaskAnswers,
+  time: (at: string | null) => string,
+): { label: string; value: string }[] {
+  const mode = answers.push_mode;
+  if (!mode) return [];
+  const rows = [
+    {
+      label: 'Push mode',
+      value: mode.answer === 'auto' ? 'Push as you go' : 'Ask before each push',
+    },
+  ];
+  if (mode.answer !== 'auto' && answers.push) {
+    const yes = answers.push.answer === 'Yes, push and reply';
+    rows.push({
+      label: 'Push approved',
+      value: `${yes ? 'Yes' : 'Not yet'}${answers.push.at ? `, ${time(answers.push.at)}` : ''}`,
+    });
+  }
+  return rows;
 }

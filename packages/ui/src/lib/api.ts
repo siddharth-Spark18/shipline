@@ -16,7 +16,6 @@ import type {
   WorktreeResult,
   WorktreeRow,
   HealthData,
-  Diagnostics,
   FileMode,
   FileResponse,
   ImageData,
@@ -26,6 +25,7 @@ import type {
   PreviewResponse,
   PickedControls,
   PromptAnswer,
+  PrFollowup,
   QueueResponse,
   RemoteInfo,
   SaveRequest,
@@ -36,6 +36,18 @@ import type {
   Overview,
   Preferences,
   Project,
+  UsageFilters,
+  UsageGroup,
+  UsageRange,
+  UsageReport,
+  UsageSessionDetail,
+  UsageTaskDetail,
+  UsageTranscript,
+  LiveReviewData,
+  LiveReviewListItem,
+  LiveReviewSettings,
+  ReviewModel,
+  ReviewTarget,
   PullRequest,
   Status,
   TasksData,
@@ -146,6 +158,31 @@ function repoRequest<T>(
   return request<T>(method, repoPath(path), body);
 }
 
+/** The explorer's query: a range, a grouping and the filters (its chips). */
+export interface UsageQuery {
+  range: UsageRange;
+  group: UsageGroup;
+  filters: UsageFilters;
+}
+
+/** `range=7d&group=task&repo=...`: the explorer's query string (the API's and the CSV's). */
+export function usageQueryString(q: UsageQuery): string {
+  const p = new URLSearchParams({ range: q.range, group: q.group });
+  for (const [k, v] of Object.entries(q.filters)) if (v) p.set(k, v);
+  return p.toString();
+}
+
+/** A query string of the given parameters that have a value. */
+const idQuery = (o: Record<string, string | undefined>): string =>
+  new URLSearchParams(
+    Object.entries(o).filter((e): e is [string, string] => Boolean(e[1])),
+  ).toString();
+
+/** The review target as the API's parameters: `repoId` with `slug` (a task) or `chatId` (a chat). */
+const reviewBody = (t: ReviewTarget) =>
+  t.kind === 'task' ? { repoId: t.repoId, slug: t.slug } : { repoId: t.repoId, chatId: t.chatId };
+const reviewQuery = (t: ReviewTarget): string => idQuery(reviewBody(t));
+
 export const api = {
   projects: () => request<Project[]>('GET', '/api/projects'),
   overview: () => request<Overview>('GET', '/api/overview'),
@@ -155,17 +192,57 @@ export const api = {
   chatRepo: (chatId: string) =>
     request<{ repoId: string }>('GET', `/api/chats/${encodeURIComponent(chatId)}/repo`),
   health: () => request<HealthData>('GET', '/api/health'),
-  /** The Health page asks about a project that isn't on screen, so these name the repo. */
-  statusOf: (repoId: string) =>
-    request<Status>('GET', `/api/repos/${encodeURIComponent(repoId)}/status`),
-  diagnosticsOf: (repoId: string) =>
-    request<Diagnostics>('GET', `/api/repos/${encodeURIComponent(repoId)}/diagnostics`),
   /** Unregisters the project (or dismisses a "Not set up" one). The folder and its task data stay. */
   removeProject: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/projects/${encodeURIComponent(id)}`),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
   setPreferences: (body: Partial<Preferences>) =>
     request<Preferences>('POST', '/api/preferences', body),
+  usage: (q: UsageQuery) => request<UsageReport>('GET', `/api/usage?${usageQueryString(q)}`),
+  usageTask: (repoId: string, slug: string) =>
+    request<UsageTaskDetail>('GET', `/api/usage/task?${idQuery({ repoId, slug })}`),
+  /** One step's section of a task's transcript ('—' is the section of requests with no step). */
+  usageTaskTranscript: (repoId: string, slug: string, step: string) =>
+    request<UsageTranscript>(
+      'GET',
+      `/api/usage/task/transcript?${idQuery({ repoId, slug, step })}`,
+    ),
+  usageSession: (repoId: string, sessionId: string) =>
+    request<UsageSessionDetail>('GET', `/api/usage/session?${idQuery({ repoId, sessionId })}`),
+  usageSessionTranscript: (repoId: string, sessionId: string) =>
+    request<UsageTranscript>(
+      'GET',
+      `/api/usage/session/transcript?${idQuery({ repoId, sessionId })}`,
+    ),
+  /** One subagent run's own entries (loaded when its block is opened). */
+  usageSubagent: (repoId: string, sessionId: string, agentId: string) =>
+    request<UsageTranscript>(
+      'GET',
+      `/api/usage/subagent?${idQuery({ repoId, sessionId, agentId })}`,
+    ),
+  /** The explorer's CSV: exactly the rows and columns of the view. */
+  usageCsvUrl: (q: UsageQuery) => `/api/usage/export.csv?${usageQueryString(q)}`,
+  /** Every task and every task-less chat of every project, newest activity first. */
+  liveReviewList: () => request<{ items: LiveReviewListItem[] }>('GET', '/api/live-review/list'),
+  /** The Live review mode (On demand or Auto), the daily cap, today's spend and the unseen problems. */
+  liveReviewSettings: () => request<LiveReviewSettings>('GET', '/api/live-review/settings'),
+  saveLiveReviewSettings: (patch: Partial<Pick<LiveReviewSettings, 'mode' | 'dailyCapUsd'>>) =>
+    request<LiveReviewSettings>('PUT', '/api/live-review/settings', patch),
+  /** The Live review of a task or of a chat with no task (404 when it no longer exists). */
+  liveReview: (t: ReviewTarget) =>
+    request<LiveReviewData>('GET', `/api/live-review?${reviewQuery(t)}`),
+  /** Asks a question; the answer streams back as SSE `live-review`. */
+  sendLiveReview: (t: ReviewTarget, text: string, model: ReviewModel) =>
+    request<{ key: string }>('POST', '/api/live-review/message', {
+      ...reviewBody(t),
+      text,
+      model,
+    }),
+  stopLiveReview: (t: ReviewTarget) =>
+    request<Record<string, never>>('POST', '/api/live-review/stop', reviewBody(t)),
+  /** Removes the review conversation (the next question starts a new one). */
+  startOverLiveReview: (t: ReviewTarget) =>
+    request<Record<string, never>>('DELETE', `/api/live-review?${reviewQuery(t)}`),
   remote: () => request<RemoteInfo>('GET', '/api/remote'),
   setRemote: (enabled: boolean) => request<RemoteInfo>('POST', '/api/remote', { enabled }),
   createPairing: () => request<PairResponse>('POST', '/api/remote/pair'),
@@ -195,6 +272,23 @@ export const api = {
   /** `fresh` skips the server's 2-minute cache (right after the chat ran `gh pr create`). */
   pr: (fresh = false) =>
     repoRequest<PullRequest | null>('GET', fresh ? '/api/pr?fresh=1' : '/api/pr'),
+  /** The PR follow-up state of a chat's task (null: nothing to show). */
+  prFollowup: (chatId: string) =>
+    repoRequest<PrFollowup | null>('GET', `/api/chats/${encodeURIComponent(chatId)}/pr`),
+  /**
+   * Address them: sends "Address the new PR feedback" to the chat (queued while Claude works). An ended chat is resumed
+   * first (`resumed`), and the server sends the message once Claude is running again.
+   */
+  addressPr: (chatId: string) =>
+    repoRequest<{ queued: boolean; sent: boolean; resumed?: boolean }>(
+      'POST',
+      `/api/chats/${encodeURIComponent(chatId)}/pr/address`,
+    ),
+  /** A closed PR: finish the task, or keep it open. */
+  closePr: (chatId: string, finish: boolean) =>
+    repoRequest<PrFollowup>('POST', `/api/chats/${encodeURIComponent(chatId)}/pr/close`, {
+      finish,
+    }),
   file: (path: string, mode: FileMode) =>
     repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),

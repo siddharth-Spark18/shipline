@@ -33,7 +33,7 @@ Common problems and what to do.
   writes no such file and isn't detected: stop it, or its per-repo chat lock will refuse a second chat in that repo
   ("A chat is active in another Shipline UI process").
 - **A repo shows "Folder not found".** The folder (or its `.shipline/config.yml`) is gone: it was moved, renamed or
-  uninstalled. It is never removed automatically; use **Remove from list** on its card in All projects (or in Health), then run
+  uninstalled. It is never removed automatically; use **Remove from list** on its card in All projects (or in Setup > Maintenance), then run
   `shipline ui` in the new location.
 - **A repo shows "Newer Shipline" or "Needs reinstall".** That repo isn't served by this server; the others are. For a
   newer one, stop the server and run the version it names, for example `npx @forgeyard/shipline@<version> ui`.

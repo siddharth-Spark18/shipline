@@ -1,0 +1,23 @@
+{
+  "number": 12,
+  "url": "https://github.com/acme/app/pull/12",
+  "state": "OPEN",
+  "mergeable": "MERGEABLE",
+  "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseRefName": "main",
+  "reviews": [
+    { "id": "PRR_1", "author": { "login": "alice" }, "state": "CHANGES_REQUESTED", "body": "Please handle the empty list." },
+    { "id": "PRR_2", "author": { "login": "bob" }, "state": "APPROVED", "body": "" }
+  ],
+  "comments": [
+    { "id": "IC_1", "author": { "login": "dependabot[bot]" }, "body": "Bumps lodash from 4.17.20 to 4.17.21.", "url": "https://github.com/acme/app/pull/12#issuecomment-1" },
+    { "id": "IC_2", "author": { "login": "dev" }, "body": "Thanks, fixed in the next push.", "url": "https://github.com/acme/app/pull/12#issuecomment-2" },
+    { "id": "IC_3", "author": { "login": "carol", "type": "User" }, "body": "Could you add a test for the export?", "url": "https://github.com/acme/app/pull/12#issuecomment-3" }
+  ],
+  "statusCheckRollup": [
+    { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/acme/app/actions/runs/9001/job/1" },
+    { "__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/acme/app/actions/runs/9001/job/2" },
+    { "__typename": "CheckRun", "name": "e2e", "status": "IN_PROGRESS", "conclusion": "", "detailsUrl": "https://github.com/acme/app/actions/runs/9002/job/3" },
+    { "__typename": "StatusContext", "context": "ci/legacy", "state": "FAILURE", "targetUrl": "https://ci.example.com/build/7" }
+  ]
+}

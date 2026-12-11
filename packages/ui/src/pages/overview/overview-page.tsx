@@ -91,7 +91,7 @@ function ProjectCard({
 }) {
   const state = STATE_LABEL[p.state];
   return (
-    <div className="flex flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
+    <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
       <div className="flex min-w-0 items-center gap-2">
         <span
           role="img"
@@ -125,7 +125,7 @@ function ProjectCard({
         {p.upgradeAvailable && <span className="text-notice-reminder">Upgrade available</span>}
       </div>
       {p.note && <div className="text-xs text-muted-foreground">{p.note}</div>}
-      <div className="flex flex-wrap gap-2">
+      <div className="mt-auto flex flex-wrap gap-2">
         {p.state === 'ok' && (
           <Button size="xs" onClick={() => onNewChat(p.id)}>
             New chat here
@@ -152,12 +152,10 @@ export function OverviewPage({
   onOpenChat,
   onNewChat,
   onSetup,
-  onOpenHealth,
 }: {
   onOpenChat: (chatId: string) => void;
   onNewChat: (repoId: string) => void;
   onSetup: (repoId: string) => void;
-  onOpenHealth: () => void;
 }) {
   const queryClient = useQueryClient();
   const overview = useOverview();
@@ -174,6 +172,9 @@ export function OverviewPage({
     onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't remove this project"),
   });
   const groups = useMemo(() => groupProjects(overview.data?.projects ?? []), [overview.data]);
+  const solos = groups.filter((g) => g.items.length === 1).flatMap((g) => g.items);
+  const multis = groups.filter((g) => g.items.length > 1);
+  const gridClass = 'grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3';
 
   if (overview.isPending) return <p className="p-4 text-sm text-muted-foreground">Loading...</p>;
   if (overview.error || !overview.data) {
@@ -188,7 +189,7 @@ export function OverviewPage({
   for (const t of tasks) tasksByProject.set(t.repoId, [...(tasksByProject.get(t.repoId) ?? []), t]);
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-6 p-4">
+    <div className="mx-auto flex max-w-6xl flex-col gap-6 p-4">
       <Section title="Needs you" count={needsYou.length}>
         {needsYou.length === 0 ? (
           <Empty>Nothing is waiting for you.</Empty>
@@ -216,25 +217,36 @@ export function OverviewPage({
           <Empty>No projects yet. Run `shipline init` or `shipline ui` in a repo.</Empty>
         ) : (
           <div className="flex flex-col gap-3">
-            {groups.map((g) => {
-              const lone = g.items.length === 1;
-              return (
-                <div key={g.key} className="flex flex-col gap-2">
-                  {!lone && <h3 className="truncate text-xs text-muted-foreground">{g.label}</h3>}
-                  <div className={cn('grid gap-2 sm:grid-cols-2', !lone && 'pl-3')}>
-                    {g.items.map((p) => (
-                      <ProjectCard
-                        key={p.id}
-                        p={p}
-                        onNewChat={onNewChat}
-                        onSetup={onSetup}
-                        onRemove={setRemoving}
-                      />
-                    ))}
-                  </div>
+            {/* Projects without worktrees share one grid; a repo with worktrees gets its own labelled grid. */}
+            {solos.length > 0 && (
+              <div className={gridClass}>
+                {solos.map((p) => (
+                  <ProjectCard
+                    key={p.id}
+                    p={p}
+                    onNewChat={onNewChat}
+                    onSetup={onSetup}
+                    onRemove={setRemoving}
+                  />
+                ))}
+              </div>
+            )}
+            {multis.map((g) => (
+              <div key={g.key} className="flex flex-col gap-2">
+                <h3 className="truncate text-xs text-muted-foreground">{g.label}</h3>
+                <div className={cn(gridClass, 'pl-3')}>
+                  {g.items.map((p) => (
+                    <ProjectCard
+                      key={p.id}
+                      p={p}
+                      onNewChat={onNewChat}
+                      onSetup={onSetup}
+                      onRemove={setRemoving}
+                    />
+                  ))}
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         )}
       </Section>
@@ -283,13 +295,9 @@ export function OverviewPage({
 
       <Section title="Health">
         {attention > 0 ? (
-          <button
-            type="button"
-            className="self-start text-sm underline underline-offset-2"
-            onClick={onOpenHealth}
-          >
-            {attention} {attention === 1 ? 'project needs' : 'projects need'} attention → Health
-          </button>
+          <p className="text-sm">
+            {attention} {attention === 1 ? 'project needs' : 'projects need'} attention
+          </p>
         ) : (
           <p className="text-sm text-muted-foreground">All projects healthy</p>
         )}

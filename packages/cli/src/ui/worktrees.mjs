@@ -375,7 +375,7 @@ export async function pruneMissing(entries) {
   return pruned;
 }
 
-// Health's rows: [{ repoId, mainRepoId, path, branch, chatId, chatStatus, diskBytes, safe, reason? }].
+// Setup > Maintenance's rows: [{ repoId, mainRepoId, path, branch, chatId, chatStatus, diskBytes, safe, reason? }].
 // `chatStatusOf(entry)` gives the chat's state ('active' | 'ended' | 'unknown').
 export async function listChatWorktrees(entries, chatStatusOf) {
   const rows = [];
@@ -399,7 +399,7 @@ export async function listChatWorktrees(entries, chatStatusOf) {
   return rows;
 }
 
-// The server-wide routes (Health's Worktrees section). `app.projects` does the work that needs contexts.
+// The server-wide routes (Maintenance's Worktrees section). `app.projects` does the work that needs contexts.
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/worktrees', handler: () => app.projects.listWorktrees() },

@@ -52,8 +52,8 @@ describe('token exchange', () => {
   });
 });
 
-describe('status and diagnostics', () => {
-  test('GET /api/status and /api/diagnostics report versions, root and watch mode', async () => {
+describe('status', () => {
+  test('GET /api/status reports versions and root; /api/diagnostics is gone', async () => {
     const pkg = JSON.parse(readFileSync(path.join(CLI_ROOT, 'package.json'), 'utf8')).version;
     const status = await api(ui, 'GET', '/api/status');
     const files = JSON.parse(readFileSync(path.join(dir, '.shipline', 'bin', 'VERSION'), 'utf8')).files;
@@ -67,16 +67,7 @@ describe('status and diagnostics', () => {
       storeDir: storeOf(dir),
       versionMessage: null,
     });
-    const d = await api(ui, 'GET', '/api/diagnostics');
-    assert.equal(d.status, 200);
-    assert.equal(d.json.root, dir);
-    assert.equal(d.json.uiInterface, INTERFACE);
-    assert.equal(d.json.storeDir, storeOf(dir));
-    assert.equal(d.json.versionMessage, null);
-    assert.ok(!('needsUpgrade' in d.json), 'the pre-store flag is gone');
-    assert.equal(d.json.port, ui.port);
-    assert.ok(['watch', 'poll'].includes(d.json.watchMode));
-    assert.ok(Array.isArray(d.json.logTail) && d.json.logTail.length > 0);
+    assert.equal((await api(ui, 'GET', '/api/diagnostics')).status, 404);
   });
 });
 
@@ -260,13 +251,13 @@ describe('logging', () => {
   test('the token never appears in ui.log', async () => {
     await fetch(ui.url, { redirect: 'manual' });
     await fetch(`${ui.base}/?t=wrong`, { redirect: 'manual' });
-    await api(ui, 'GET', '/api/diagnostics');
+    await api(ui, 'GET', '/api/status');
     assert.ok(!existsSync(path.join(dir, '.shipline', '.state')), 'nothing is logged inside the repo');
     const text = readFileSync(path.join(storeOf(dir), 'ui', 'ui.log'), 'utf8');
     assert.ok(text.length > 0);
     assert.ok(!text.includes(ui.token));
-    const diag = await api(ui, 'GET', '/api/diagnostics');
-    assert.ok(!diag.text.includes(ui.token));
+    const status = await api(ui, 'GET', '/api/status');
+    assert.ok(!status.text.includes(ui.token));
   });
 });
 

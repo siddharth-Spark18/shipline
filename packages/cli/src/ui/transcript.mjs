@@ -5,7 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { encodePath } from '../store.mjs';
-import { DENIED_TEXT, INTERRUPTED_NOTICE, INTERRUPTED_TEXT, capText } from './chat-log.mjs';
+import {
+  DENIED_TEXT,
+  INTERRUPTED_NOTICE,
+  INTERRUPTED_TEXT,
+  capText,
+  taskNotificationText,
+} from './chat-log.mjs';
 import { guardDenial, toolResultText } from './stream.mjs';
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -13,7 +19,7 @@ const SUMMARY_LIMIT = 200;
 const READ_CHUNK = 64 * 1024;
 
 // Read on every call so CLAUDE_CONFIG_DIR changes (tests) take effect.
-const projectsDir = () =>
+export const projectsDir = () =>
   path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
 
 // <projects>/<repo path with every non-alphanumeric character replaced by "-">/<id>.jsonl, then a scan of
@@ -49,7 +55,7 @@ export function transcriptSignature(root, sessionId) {
 }
 
 // The lines of a file, one at a time, read in chunks (a session file can be large).
-function* fileLines(file) {
+export function* fileLines(file) {
   const fd = openSync(file, 'r');
   try {
     const buf = Buffer.alloc(READ_CHUNK);
@@ -81,7 +87,7 @@ function textOf(content) {
     .join('\n');
 }
 
-function summarize(name, input) {
+export function summarize(name, input) {
   const i = input && typeof input === 'object' ? input : {};
   const s = i.command ?? i.file_path ?? i.path ?? i.pattern ?? i.description ?? '';
   const text = typeof s === 'string' && s ? s : '';
@@ -104,6 +110,11 @@ function commandText(text) {
 function userTextEntries(text, out) {
   const t = text.trim();
   if (!t) return;
+  const task = taskNotificationText(t);
+  if (task) {
+    out.push({ type: 'notice', level: 'info', text: task });
+    return;
+  }
   const stdout = LOCAL_COMMAND_OUTPUT.exec(text);
   if (stdout) {
     if (stdout[1].trim()) out.push({ type: 'notice', level: 'info', text: stdout[1].trim() });

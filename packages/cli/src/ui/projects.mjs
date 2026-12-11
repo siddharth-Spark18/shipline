@@ -46,10 +46,15 @@ import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { redact } from './log.mjs';
 import { listChats, liveLock } from './sessions.mjs';
 import { routes as preferencesRoutes } from './preferences.mjs';
-import { createPr } from './pr.mjs';
+import { createPr, ghVersion } from './pr.mjs';
+import { createPrWatch } from './pr-watch.mjs';
 import { createTickets } from './tickets.mjs';
 import { routes as setupRoutes } from './setup.mjs';
 import { makeTaskView, readOpenTasks, readTask, routes as taskRoutes } from './tasks.mjs';
+import { createLiveReview } from './live-review.mjs';
+import { createAutoReview } from './live-review-auto.mjs';
+import { liveReviewRoutes } from './live-review-routes.mjs';
+import { createUsage } from './usage/routes.mjs';
 import { startTaskWatch } from './watch.mjs';
 
 const CLAUDE_HEALTH_TTL_MS = 60_000;
@@ -68,6 +73,10 @@ export function createProjects(app) {
   const promptTimeoutMs = promptTimeoutFromEnv(); // read at server start (contexts are created later)
   let scheduled = false;
   let stopped = false;
+  const usage = createUsage(app);
+  usage.start();
+  const liveReview = createLiveReview(app, { refresh: usage.refreshed });
+  const auto = createAutoReview({ liveReview, hub: app.hub });
 
   // ---------- contexts ----------
 
@@ -92,17 +101,25 @@ export function createProjects(app) {
       },
       logger: app.serverLogger,
       log: (event, data) => ctx.logger.log(event, data),
+      // A chat turn ended with an error (chat.mjs): an Auto review checkpoint.
+      onChatError: (chat) => auto.onChatError(ctx.worktreeOf || id, root, chat),
       prompts: null,
       chats: null,
       watch: null,
+      prWatch: null,
       table: [],
       banners,
       connectFns,
       hub: {
         send: (type, data, eventId) => {
           app.hub.send(type, { ...data, repoId: id }, eventId);
-          // A task's steps changed: the flat chat list carries them.
-          if (type === 'tasks') scheduleChange();
+          // A task's steps changed: the flat chat list carries them, and the PR counts follow what `pr-feedback` marked seen.
+          if (type === 'tasks') {
+            scheduleChange();
+            if (ctx.prWatch) ctx.prWatch.recompute();
+            // Auto review: a step that just ended, or a task that just left the list, is a checkpoint.
+            auto.onTasks(ctx.worktreeOf || id, root, data && data.tasks);
+          }
         },
         size: () => app.hub.size(),
         onConnect: (fn) => connectFns.push(fn),
@@ -110,6 +127,11 @@ export function createProjects(app) {
       addBanner(banner) {
         banners.set(banner.id, banner);
         ctx.hub.send('banner', banner);
+      },
+      // Takes a banner away (by id), here and in every open page (a `banner` event with `removed`). A no-op when it isn't there.
+      removeBanner(id) {
+        if (!banners.delete(id)) return;
+        ctx.hub.send('banner', { id, removed: true });
       },
       // { at, mcpServers } of the most recent chat's system/init in any repo, or null when no chat has started since
       // the server did (the Jira ticket picker's detection).
@@ -142,6 +164,8 @@ export function createProjects(app) {
         };
         if (ctx.prompts) add(ctx.prompts.waiting());
         if (ctx.chats) add(ctx.chats.unseenErrors());
+        // New PR feedback, or a closed PR waiting for a decision.
+        if (ctx.prWatch) add(ctx.prWatch.waiting());
         return {
           count: items.length,
           items,
@@ -179,12 +203,14 @@ export function createProjects(app) {
       ctx.chats = createChats(ctx);
       ctx.tickets = createTickets(ctx);
       ctx.pr = createPr(ctx);
+      ctx.prWatch = createPrWatch(ctx);
       try {
         ctx.watch = await startTaskWatch(ctx);
       } catch (e) {
         await ctx.chats.close();
         throw e;
       }
+      ctx.prWatch.start();
       ctx.table = [
         ...diagnosticsRoutes(ctx),
         ...ctx.prompts.routes(),
@@ -274,6 +300,7 @@ export function createProjects(app) {
   async function dispose(ctx) {
     contexts.delete(ctx.id);
     if (ctx.watch) await ctx.watch.close();
+    if (ctx.prWatch) ctx.prWatch.stop();
     if (ctx.tickets) ctx.tickets.close();
     if (ctx.chats) await ctx.chats.close();
     ctx.connectFns.length = 0;
@@ -574,6 +601,15 @@ export function createProjects(app) {
     return value;
   }
 
+  // The installed gh's version, or null when gh is missing (asked at most once a minute).
+  let ghCache = null; // { at, value }
+  async function ghInfo() {
+    if (ghCache && Date.now() - ghCache.at < CLAUDE_HEALTH_TTL_MS) return ghCache.value;
+    const value = await ghVersion();
+    ghCache = { at: Date.now(), value };
+    return value;
+  }
+
   // red: Claude missing or not signed in, repo-newer / pre-1.0, a config parse error. amber: missing, other warnings.
   // green otherwise.
   function dotOf({ state, configError, warnings }, claude) {
@@ -632,6 +668,7 @@ export function createProjects(app) {
         uiVersion: app.uiVersion,
         cliVersion: app.uiVersion,
         claude,
+        gh: await ghInfo(),
         node: process.version,
         port: app.port,
         phone: app.remote ? app.remote.snapshot() : null,
@@ -937,6 +974,8 @@ export function createProjects(app) {
         handler: ({ params }) => chatRepo(params.chatId),
       },
       { method: 'GET', path: '/api/health', handler: () => health() },
+      ...usage.routes(),
+      ...liveReviewRoutes(liveReview, auto),
       {
         method: 'GET',
         path: '/api/handoff/ping',
@@ -959,7 +998,15 @@ export function createProjects(app) {
     // chat and its lock.
     async closeWatches() {
       stopped = true;
-      await Promise.all([...contexts.values()].map((ctx) => ctx.watch && ctx.watch.close()));
+      usage.stop();
+      auto.clearQueues();
+      liveReview.stopAll();
+      await Promise.all(
+        [...contexts.values()].map((ctx) => {
+          if (ctx.prWatch) ctx.prWatch.stop();
+          return ctx.watch && ctx.watch.close();
+        }),
+      );
     },
     async closeChats() {
       for (const ctx of contexts.values()) {

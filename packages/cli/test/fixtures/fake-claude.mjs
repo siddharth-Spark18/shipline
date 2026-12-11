@@ -13,7 +13,8 @@
 //   $FAKE_CLAUDE_ARGV_OUT (one JSON line appended per run).
 //   Replays test/fixtures/streams/$FAKE_CLAUDE_SCRIPT.jsonl line by line. Template values in emitted lines:
 //   {{SESSION_ID}} (the --session-id / --resume value), {{OTHER_SESSION_ID}} (a fixed different uuid),
-//   {{CWD}}. Lines starting with '#' are comments. Lines starting with '@' are directives:
+//   {{CWD}}, {{REPLY}} ($FAKE_CLAUDE_REPLY, default "Done.": the text of a reply, e.g. a Live review verdict line).
+//   Lines starting with '#' are comments. Lines starting with '@' are directives:
 //     @wait-user               wait until the next stream-json user message arrives on stdin
 //     @raw <text>              write <text> verbatim (used for an invalid line)
 //     @stderr <text>           write <text> to stderr
@@ -68,7 +69,8 @@
 //          and prints one -p JSON envelope. $FAKE_CLAUDE_FETCH picks the answer: ok (default, a canned ticket list),
 //          fenced (the same inside a ```json fence), prose (text around the JSON), partial (cut off), shape (wrong
 //          shape), envelope-error (is_error: true), exit1 (exit code 1), hang (never answers).
-//          $FAKE_CLAUDE_FETCH_RESULT replaces the canned `result` text; $FAKE_CLAUDE_FETCH_DELAY_MS delays the answer.
+//          $FAKE_CLAUDE_FETCH_RESULT replaces the canned `result` text; $FAKE_CLAUDE_FETCH_DELAY_MS delays the answer;
+//          the envelope carries total_cost_usd ($FAKE_CLAUDE_FETCH_COST, default 0.002).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
@@ -170,7 +172,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       await new Promise(() => {});
     }
     if (mode === 'exit1') process.exit(1);
-    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: mode === 'envelope-error', result }) + '\n');
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: mode === 'envelope-error', result, total_cost_usd: Number(process.env.FAKE_CLAUDE_FETCH_COST ?? 0.002) }) + '\n');
     process.exit(0);
   }
 }
@@ -198,6 +200,10 @@ const fill = (s, json = false) =>
     .replaceAll('{{OTHER_SESSION_ID}}', OTHER_SESSION_ID)
     .replaceAll('{{MCP_SERVERS}}', process.env.FAKE_CLAUDE_MCP_SERVERS || CAPTURED_MCP_SERVERS)
     .replaceAll('{{MODEL}}', current.model || 'claude-opus-5-5')
+    .replaceAll('{{REPLY}}', () => {
+      const reply = process.env.FAKE_CLAUDE_REPLY ?? 'Done.';
+      return json ? JSON.stringify(reply).slice(1, -1) : reply;
+    })
     .replaceAll('{{PERMISSION_MODE}}', current.mode)
     .replaceAll('{{CWD}}', json ? JSON.stringify(process.cwd()).slice(1, -1) : process.cwd());
 

@@ -23,7 +23,8 @@ export const PERMISSION_TOOL = 'mcp__shipline_ui__approve';
 //
 // The one documented exception is --allowedTools on the Shipline-internal Jira ticket fetch (fetchArgs below, run by
 // tickets.mjs): it lists only the Jira read/search tools and it never reaches a chat. buildArgs, the chat's argv,
-// still refuses it.
+// still refuses it. The Live review (reviewArgs below) restricts its tools with --tools and adds its own system
+// prompt; neither reaches a chat either.
 export const FORBIDDEN_FLAGS = [
   '--bare',
   '--settings',
@@ -193,6 +194,38 @@ export function fetchArgs({ serverName }) {
     '--allowedTools',
     jiraSearchTools(serverName).join(','),
   ];
+}
+
+// The review models the Live review offers.
+export const REVIEW_MODELS = ['haiku', 'sonnet', 'opus'];
+
+// The argv of one Live review answer (live-review.mjs): a read-only stream-json run. The first question passes
+// --session-id, later ones --resume (never --fork-session). Only Read, Grep and Glob, and only inside the added
+// directories (a read outside them is refused by Claude Code); no MCP servers (--strict-mcp-config without --mcp-config) and no permission prompt tool.
+export function reviewArgs({ sessionId, resume = false, model, addDirs = [], systemPromptFile }) {
+  if (!REVIEW_MODELS.includes(model)) throw new Error(`Unknown review model ${model}`);
+  const argv = [
+    '-p',
+    '--input-format',
+    'stream-json',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    resume ? '--resume' : '--session-id',
+    sessionId,
+    '--model',
+    model,
+    '--tools',
+    'Read,Grep,Glob',
+    '--permission-mode',
+    'default',
+    '--strict-mcp-config', // with no --mcp-config: no MCP server loads
+  ];
+  for (const dir of addDirs) argv.push('--add-dir', dir);
+  // A file, not the text: on Windows claude is a .cmd run through cmd.exe, which cuts an argument at its first newline.
+  argv.push('--append-system-prompt-file', systemPromptFile);
+  return argv;
 }
 
 // The argv of the MCP probe: a stream-json run that is killed as soon as its system/init event arrives, before any

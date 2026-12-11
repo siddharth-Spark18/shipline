@@ -68,7 +68,7 @@ export interface Project {
   worktreeOf?: string | null;
 }
 
-export type WaitingReason = 'permission' | 'question' | 'error';
+export type WaitingReason = 'permission' | 'question' | 'error' | 'pr';
 
 export type HealthDot = 'green' | 'amber' | 'red';
 
@@ -109,7 +109,7 @@ export interface NewChatInfo {
   copies: string[];
 }
 
-/** One row of GET /api/worktrees (Health). */
+/** One row of GET /api/worktrees (Setup > Maintenance). */
 export interface WorktreeRow {
   repoId: string;
   mainRepoId: string | null;
@@ -173,6 +173,8 @@ export interface HealthData {
       minVersion: string;
       error?: string;
     };
+    /** The installed GitHub CLI's version, or null when `gh` is missing. */
+    gh: string | null;
     node: string;
     port: number;
     phone: {
@@ -380,6 +382,10 @@ export interface TaskAnswer {
 export interface TaskAnswers {
   plan?: TaskAnswer;
   commit?: TaskAnswer;
+  /** The PR follow-up's push mode, asked once before the first fix: `answer` is "auto" (push as you go) or "ask". */
+  push_mode?: TaskAnswer;
+  /** "Push these fixes and reply to the comments?": "Yes, push and reply" or "Not yet". */
+  push?: TaskAnswer;
 }
 
 export interface TaskFile {
@@ -438,6 +444,8 @@ export interface Task {
   owner?: { session: string; last_seen: string; active: boolean } | null;
   /** Lines added and removed from the task's base commit to the working tree (commits included); null when unknown. */
   diffStat?: DiffStat | null;
+  /** The PR `stage.mjs pr-feedback` found for the task, and when it last looked; null before the first run. */
+  followup?: { pr: { number: number; url: string } | null; lastChecked: string | null } | null;
 }
 
 /** Lines added and removed. */
@@ -502,27 +510,47 @@ export interface PullRequest {
   state: string;
 }
 
+/**
+ * GET /api/repos/<id>/chats/<chatId>/pr: the PR follow-up state of the chat's task (also the SSE `pr` event, with `chatId`).
+ * Null when the task isn't at the follow-up step or has no PR; `{ paused }` alone while `gh` can't be read.
+ */
+export interface PrFollowup {
+  number?: number;
+  url?: string;
+  /** open, merged or closed. */
+  state?: 'open' | 'merged' | 'closed';
+  base?: string;
+  /** Unresolved review threads. */
+  unresolved?: number;
+  /** Failing checks. */
+  failing?: number;
+  /** Checks still running. */
+  pending?: number;
+  conflicting?: boolean;
+  /** New since `stage.mjs pr-feedback` last ran: comments, threads and reviews, failing checks and a conflict together. */
+  newCount?: number;
+  newComments?: number;
+  newChecks?: number;
+  newConflict?: boolean;
+  /** "3 new comments, 1 failing check, conflicts with main". */
+  summary?: string;
+  lastChecked?: string | null;
+  /** The task was finished because the PR merged (or Finish task was chosen). */
+  finished?: boolean;
+  /** A closed PR the developer chose to keep open. */
+  kept?: boolean;
+  /** False when the repo's Shipline templates are too old to finish a task from here. */
+  canFinish?: boolean;
+  /** "PR checks paused: gh not signed in" while gh can't be read. */
+  paused?: string | null;
+}
+
 export type FileMode = 'content' | 'diff';
 
 export type FileResponse =
   | { path: string; content: string }
   | { path: string; hunks: DiffHunk[]; /** Cut at 3000 lines. */ truncated?: boolean }
   | { path: string; binary: true };
-
-// --- Diagnostics ---
-
-/** Redacted by the server. Known fields are listed; anything else is shown as raw JSON. */
-export interface Diagnostics {
-  uiVersion?: string | VersionInfo;
-  repoVersion?: VersionInfo;
-  versionState?: VersionState;
-  root?: string;
-  watchMode?: string;
-  watch?: { mode?: string } | string;
-  log?: string[];
-  logTail?: string[];
-  [key: string]: unknown;
-}
 
 // --- SSE events ---
 
@@ -537,6 +565,8 @@ export interface BannerEvent extends Partial<RepoTagged> {
   id: string;
   kind: BannerKind;
   text: string;
+  /** Sent with only the id: the banner is gone (e.g. a chat's lost-task banner once it tracks a task). */
+  removed?: boolean;
   /** kind 'trust': the repo path Claude Code reported, exactly as it keys it in ~/.claude.json. */
   path?: string;
 }
@@ -918,6 +948,231 @@ export interface Preferences {
   palette: PaletteId;
   /** The editor the chat's "Open in" button uses. */
   editor: EditorId;
+}
+
+export type UsageRange = 'today' | '7d' | '30d' | 'all';
+/** How the explorer groups its rows. `target` and `session` are only reached by drilling down. */
+export type UsageGroup = 'task' | 'project' | 'step' | 'agent' | 'tool' | 'target' | 'session';
+export type UsageFilterKey = 'repo' | 'task' | 'step' | 'agent' | 'tool' | 'target' | 'session';
+/** The explorer's filters (its chips): a project id, a task slug (or `none`), a step, an agent type, a tool, a target, a session. */
+export type UsageFilters = Partial<Record<UsageFilterKey, string>>;
+
+/** Token counts and API-equivalent cost of a group of requests. Thinking tokens are part of `output`. */
+export interface UsageTotals {
+  input: number;
+  output: number;
+  /** Part of `output`; null when no request reported it (older files). */
+  thinking: number | null;
+  cacheRead: number;
+  cacheWrite5m: number;
+  cacheWrite1h: number;
+  requests: number;
+  /** null when every request is unpriced. */
+  costUsd: number | null;
+  unknownPriceRequests: number;
+}
+
+/** One day of the explorer's trend: the totals of that day. */
+export interface UsageTrendDay extends UsageTotals {
+  date: string;
+}
+
+/** One row of the explorer, or of a table on the task and session pages. */
+export interface UsageRow {
+  key: string;
+  label: string;
+  /** The project of a task row, the step of a target... whatever helps tell rows apart. */
+  context?: string;
+  repoId?: string;
+  slug?: string;
+  sessionId?: string;
+  totals: UsageTotals;
+  toolCalls: number;
+  requests: number;
+  /** Agent rows: how many runs. */
+  runs?: number;
+  /** Tool, target and step rows: failed calls, and the estimated tokens of their results (characters / 4). */
+  errors?: number;
+  estResultTokens?: number;
+  /** What a click does: regroup by `group`, with `filter` added. Null when there is nowhere further to go. */
+  drill: { group: UsageGroup; filter: UsageFilters } | null;
+  open:
+    | { kind: 'task'; repoId: string; slug: string }
+    | { kind: 'session'; repoId: string; sessionId: string }
+    | null;
+}
+
+export interface UsageIndexing {
+  done: number;
+  total: number;
+}
+
+/** GET /api/usage?range=&group=&repo=&task=&step=&agent=&tool=&target=&session= */
+export interface UsageReport {
+  range: UsageRange;
+  group: UsageGroup;
+  filters: UsageFilters;
+  totals: UsageTotals;
+  trend: UsageTrendDay[];
+  rows: UsageRow[];
+  pricesAsOf: string | null;
+  indexing: UsageIndexing | null;
+  refreshedAt: string | null;
+}
+
+/** GET /api/usage/task?repoId=&slug= */
+export interface UsageTaskDetail {
+  task: {
+    slug: string;
+    title: string;
+    type: string | null;
+    status: 'open' | 'done' | 'abandoned';
+    chatId: string | null;
+  };
+  totals: UsageTotals;
+  byStep: UsageRow[];
+  byAgent: UsageRow[];
+  byTool: UsageRow[];
+  /** The step sections, in step order; `entryCount` is its requests plus its tool calls. */
+  steps: { step: string; totals: UsageTotals; entryCount: number; errors: number }[];
+  indexing: UsageIndexing | null;
+}
+
+/** GET /api/usage/session?repoId=&sessionId= */
+export interface UsageSessionDetail {
+  session: {
+    sessionId: string;
+    repoId: string;
+    project: string;
+    first: number | null;
+    last: number | null;
+  };
+  totals: UsageTotals;
+  byAgent: UsageRow[];
+  byTool: UsageRow[];
+  indexing: UsageIndexing | null;
+}
+
+/** One entry of a transcript (task step, session or subagent run). */
+export type UsageEntry =
+  | { type: 'user'; text: string }
+  | { type: 'text'; text: string }
+  /** `text` is null when the file doesn't carry the thinking; `tokens` is then its size. */
+  | { type: 'thinking'; text: string | null; tokens: number }
+  | { type: 'tool_use'; id: string; name: string; input: string }
+  | { type: 'tool_result'; toolUseId: string; text: string; isError: boolean; estTokens: number }
+  | {
+      type: 'request';
+      requestId: string;
+      model: string;
+      input: number;
+      output: number;
+      cacheRead: number;
+      cacheWrite: number;
+      costUsd: number | null;
+    }
+  | {
+      type: 'subagent';
+      /** The session the run belongs to (a task's section can span several). */
+      sessionId: string;
+      agentId: string;
+      agentType: string;
+      description: string;
+      totals: UsageTotals;
+      toolCalls: number;
+    }
+  | { type: 'note'; text: string };
+
+/** The transcript routes' body; `truncated` is how many entries were cut (0 when complete). */
+export interface UsageTranscript {
+  entries: UsageEntry[];
+  truncated: number;
+}
+
+export type ReviewModel = 'haiku' | 'sonnet' | 'opus';
+
+/** What a Live review is about: a task, or a chat that has no task. */
+export type ReviewTarget =
+  { kind: 'task'; repoId: string; slug: string } | { kind: 'chat'; repoId: string; chatId: string };
+
+/** GET /api/live-review?repoId=&slug= (or &chatId=) */
+export interface LiveReviewData {
+  /** `task~<repoId>~<slug>` or `chat~<repoId>~<chatId>`: the key of its SSE events. */
+  key: string;
+  target: ReviewTarget;
+  header: {
+    kind: 'task' | 'chat';
+    title: string;
+    project: string;
+    step: string | null;
+    running: boolean;
+    chatId: string | null;
+  };
+  /** What the reviewer may read, one line each. */
+  readable: { label: string; path: string }[];
+  /** The target's usage totals; null when the index has nothing yet. */
+  usage: UsageTotals | null;
+  review: {
+    sessionId: string | null;
+    model: ReviewModel;
+    costUsd: number | null;
+    busy: boolean;
+    epoch: string;
+    version: number;
+    entries: ChatEntry[];
+  };
+}
+
+/** One row of GET /api/live-review/list: a task, or a chat that has no task, of any project. */
+export interface LiveReviewListItem {
+  kind: 'task' | 'chat';
+  repoId: string;
+  project: string;
+  /** Set on a task row. */
+  slug?: string;
+  /** Set on a chat row. */
+  chatId?: string;
+  title: string;
+  /** A task: running, open, finished or abandoned. A chat: running or ended. */
+  status: 'running' | 'open' | 'finished' | 'abandoned' | 'ended';
+  /** A task's current step id; null for a chat and for a finished or abandoned task. */
+  step: string | null;
+  /** ISO time; null when nothing is known. */
+  lastActivity: string | null;
+  usage: { tokens: number; costUsd: number | null } | null;
+  /** null when no review exists yet. */
+  review: { updated: string; costUsd: number | null } | null;
+  /** The last Auto review's verdict; null when none ran. */
+  auto: LiveReviewAuto | null;
+}
+
+/** An Auto review's verdict, kept in the review's record. `unseen` stays true until the review is opened. */
+export interface LiveReviewAuto {
+  at: string;
+  verdict: 'ok' | 'problem';
+  /** The problem in one line; null for ok. */
+  summary: string | null;
+  unseen: boolean;
+}
+
+/** GET and PUT /api/live-review/settings, and the body of SSE `live-review-auto`. */
+export interface LiveReviewSettings {
+  mode: 'on-demand' | 'auto';
+  dailyCapUsd: number;
+  spentTodayUsd: number;
+  /** Auto is on and today's cap is reached. */
+  paused: boolean;
+  /** Reviews whose Auto verdict is a problem nobody has opened yet. */
+  unseenProblems: number;
+}
+
+/** SSE `live-review`: the entries a question's answer created or changed; `busy: false` once when the run ends. */
+export interface LiveReviewEvent {
+  key: string;
+  epoch: string;
+  entries: ChatEntry[];
+  busy: boolean;
+  costUsd?: number | null;
 }
 
 /** The editors the "Open in" button knows, as their URL scheme. */

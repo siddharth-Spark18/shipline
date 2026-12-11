@@ -34,7 +34,7 @@ function packFiles() {
 describe('package.json', () => {
   test('name, version, bin and files', () => {
     assert.equal(pkg.name, '@forgeyard/shipline');
-    assert.equal(pkg.version, '3.0.0');
+    assert.equal(pkg.version, '3.1.0');
     assert.deepEqual(pkg.bin, { shipline: 'bin/shipline.mjs' });
     // npm adds LICENSE on its own but not CHANGELOG.md; both are listed (1.0 plan, item 1-2).
     for (const f of ['bin', 'src', 'templates', 'ui-dist', 'CHANGELOG.md', 'LICENSE']) assert.ok(pkg.files.includes(f), f);
@@ -237,12 +237,16 @@ describe('known-hashes.json', () => {
       assert.ok(mine.length <= 1, `${p}: more than one ${PACKAGE_VERSION} hash`);
       assert.match(byHash[h], /^\d+\.\d+\.\d+$/);
     }
-    // The templates 3.0 rewrote or added are recorded as 3.0.0 with their 2.2.0 text kept where there was one.
+    // The templates 3.0 rewrote or added keep their 3.0.0 hash, and their 2.2.0 text where there was one.
     for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/guard.mjs', '.claude/skills/shipline-workflow/SKILL.md', 'CLAUDE.md#shipline']) {
-      assert.equal(KNOWN[p][current[p]], PACKAGE_VERSION, p);
+      assert.ok(Object.values(KNOWN[p]).includes('3.0.0'), `${p} keeps its 3.0.0 hash`);
       assert.ok(Object.values(KNOWN[p]).includes('2.2.0'), `${p} keeps its 2.2.0 hash`);
     }
-    assert.deepEqual(KNOWN['.claude/skills/shipline-workflow/rules.md'], { [current['.claude/skills/shipline-workflow/rules.md']]: PACKAGE_VERSION });
+    assert.ok(Object.values(KNOWN['.claude/skills/shipline-workflow/rules.md']).includes('3.0.0'), 'rules.md keeps its 3.0.0 hash');
+    // The templates 3.1 changed (PR follow-up, step log) are recorded as 3.1.0.
+    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/record-answer.mjs', '.claude/skills/shipline-workflow/SKILL.md', '.claude/skills/shipline-workflow/rules.md']) {
+      assert.equal(KNOWN[p][current[p]], '3.1.0', p);
+    }
   });
 
   test('every Shipline file a fresh init writes (and its CLAUDE.md block and settings part) is known', () => {
@@ -388,8 +392,8 @@ describe('LICENSE and CHANGELOG.md', () => {
     const log = readFileSync(path.join(CLI_ROOT, 'CHANGELOG.md'), 'utf8');
     assert.match(log, /Keep a Changelog/);
     assert.ok(log.includes(`## [${PACKAGE_VERSION}] - `), `## [${PACKAGE_VERSION}]`);
-    assert.equal(PACKAGE_VERSION, '3.0.0');
-    assert.ok(log.indexOf('## [3.0.0] - ') < log.indexOf('## [2.2.0] - '), 'newest first');
+    assert.equal(PACKAGE_VERSION, '3.1.0');
+    assert.ok(log.indexOf('## [3.1.0] - ') < log.indexOf('## [3.0.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.2.0] - ') < log.indexOf('## [2.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.1.0] - ') < log.indexOf('## [2.0.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.0.0] - ') < log.indexOf('## [1.0.0] - '), 'newest first, 1.0.0 kept');

@@ -16,6 +16,7 @@ import {
   FileTextIcon,
   LayoutTemplateIcon,
   Maximize2Icon,
+  MessagesSquareIcon,
   Minimize2Icon,
   XIcon,
 } from 'lucide-react';
@@ -34,10 +35,15 @@ import {
   useReviewPanel,
   type PanelItem,
 } from '@/lib/review-panel';
-import { STATUS_LABEL, answerText } from '@/lib/stages';
+import { getCurrentRepo } from '@/lib/api';
+import { useTaskUsage } from '@/lib/queries';
+import { reviewTaskHash, usageTaskHash } from '@/lib/routes';
+import { STATUS_LABEL, answerText, pushRows } from '@/lib/stages';
+import { fmtCost, fmtTokens, totalTokens, unknownNote, usageLine } from '@/lib/usage';
 import type {
   Change,
   DiffStat,
+  PrFollowup,
   PullRequest,
   Task,
   TaskChecks,
@@ -162,7 +168,11 @@ function ChecksRows({ checks }: { checks: TaskChecks | null }) {
 
 /** The two answers the developer gave to the fixed questions, or that they were not asked yet. */
 function Answers({ task }: { task: Task }) {
-  const rows = [answerText('plan', task.answers.plan), answerText('commit', task.answers.commit)];
+  const rows = [
+    answerText('plan', task.answers.plan),
+    answerText('commit', task.answers.commit),
+    ...pushRows(task.answers, (at) => ago(at ?? undefined)),
+  ];
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
       {rows.map((r) => (
@@ -194,6 +204,81 @@ function PrLink({ pr }: { pr: PullRequest }) {
   );
 }
 
+/**
+ * The PR follow-up step's block: the PR, when it was last checked, the open threads and failing checks, the merge state,
+ * and Address them when something is new (Resume and address when the chat has ended). Read-only apart from that button
+ * (it only sends a chat message, resuming an ended chat first).
+ */
+function PrFollowupBlock({
+  task,
+  follow,
+  onAddress,
+  ended = false,
+}: {
+  task: Task;
+  follow: PrFollowup | null | undefined;
+  onAddress?: () => void;
+  ended?: boolean;
+}) {
+  const recorded = task.followup?.pr ?? null;
+  if (!follow && !recorded) return null;
+  if (!follow?.state) {
+    return (
+      <div className="flex flex-col gap-1 text-xs">
+        {recorded && (
+          <a
+            href={recorded.url}
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium text-primary underline underline-offset-2"
+          >
+            PR #{recorded.number}
+            <span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        )}
+        {follow?.paused && <p className="text-muted-foreground">{follow.paused}</p>}
+      </div>
+    );
+  }
+  const checked = follow.lastChecked ?? task.followup?.lastChecked ?? null;
+  const merge = follow.conflicting
+    ? `conflicts with ${follow.base || 'the base branch'}`
+    : 'no conflicts';
+  return (
+    <div className="flex flex-col gap-1 text-xs">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        <dt className="text-muted-foreground">Checked</dt>
+        <dd>{checked ? ago(checked) : 'not yet'}</dd>
+        <dt className="text-muted-foreground">Unresolved threads</dt>
+        <dd>{follow.unresolved ?? 0}</dd>
+        <dt className="text-muted-foreground">Failing checks</dt>
+        <dd>{follow.failing ?? 0}</dd>
+        <dt className="text-muted-foreground">Merge state</dt>
+        <dd className={cn(follow.conflicting && 'font-medium text-enf-warn')}>{merge}</dd>
+      </dl>
+      {follow.paused && <p className="text-muted-foreground">{follow.paused}</p>}
+      {follow.state === 'merged' && (
+        <p>
+          {follow.finished
+            ? 'PR merged, task finished.'
+            : 'PR merged: finish the task in the chat.'}
+        </p>
+      )}
+      {follow.state === 'closed' && <p>PR was closed.</p>}
+      {follow.state === 'open' && (follow.newCount ?? 0) > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium">{follow.summary}</span>
+          {onAddress && (
+            <Button size="xs" onClick={onAddress}>
+              {ended ? 'Resume and address' : 'Address them'}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** What the current step shows in its tinted block: its document, whether Claude is working or needs you, and the checks. */
 function CurrentBlock({
   task,
@@ -201,12 +286,18 @@ function CurrentBlock({
   waiting,
   busy,
   pr,
+  follow,
+  onAddress,
+  ended = false,
 }: {
   task: Task;
   step: TaskStep;
   waiting: boolean;
   busy: boolean;
   pr: PullRequest | null | undefined;
+  follow: PrFollowup | null | undefined;
+  onAddress?: () => void;
+  ended?: boolean;
 }) {
   const file: TaskFile | undefined = step.document
     ? task.files.find((f) => f.name === step.document)
@@ -247,6 +338,9 @@ function CurrentBlock({
         <p className="text-muted-foreground">Claude is working.</p>
       ) : null}
       {pr && (step.id === 'pr' || step.id === 'followup') && <PrLink pr={pr} />}
+      {step.id === 'followup' && (
+        <PrFollowupBlock task={task} follow={follow} onAddress={onAddress} ended={ended} />
+      )}
       {step.id === 'test' && <ChecksRows checks={task.checks} />}
     </div>
   );
@@ -262,11 +356,19 @@ export function StepTimeline({
   waiting = false,
   busy = false,
   pr = null,
+  follow = null,
+  onAddress,
+  ended = false,
 }: {
   task: Task;
   waiting?: boolean;
   busy?: boolean;
   pr?: PullRequest | null;
+  /** The PR watcher's state for this task. */
+  follow?: PrFollowup | null;
+  onAddress?: () => void;
+  /** The chat has ended: Address them is "Resume and address". */
+  ended?: boolean;
 }) {
   const curIdx = task.steps.findIndex((s) => s.status === 'current');
   return (
@@ -329,12 +431,26 @@ export function StepTimeline({
                 )}
               </div>
               {current ? (
-                <CurrentBlock task={task} step={s} waiting={waiting} busy={busy} pr={pr} />
+                <CurrentBlock
+                  task={task}
+                  step={s}
+                  waiting={waiting}
+                  busy={busy}
+                  pr={pr}
+                  follow={follow}
+                  onAddress={onAddress}
+                  ended={ended}
+                />
               ) : (
                 <>
                   {pr && (s.id === 'followup' || (s.id === 'pr' && s.status === 'done')) && (
                     <div className="mt-0.5">
                       <PrLink pr={pr} />
+                    </div>
+                  )}
+                  {s.id === 'followup' && s.status === 'done' && follow?.state && (
+                    <div className="mt-0.5">
+                      <PrFollowupBlock task={task} follow={follow} />
                     </div>
                   )}
                   {s.id === 'test' && s.status !== 'pending' && <ChecksRows checks={task.checks} />}
@@ -400,9 +516,83 @@ function TaskNotes({ task, chatId }: { task: Task; chatId?: string | null }) {
   );
 }
 
+/**
+ * The task's own spend: "1.2M tokens · $3.40 API-eq", expandable to the per-step split, with a link to the task's usage page.
+ * Hidden until the task has any recorded usage.
+ */
+function TaskUsage({ task }: { task: Task }) {
+  const [open, setOpen] = useState(false);
+  const repoId = getCurrentRepo();
+  const usage = useTaskUsage(repoId, task.slug);
+  const d = usage.data;
+  if (!d || d.totals.requests === 0) return null;
+  const steps = [...d.byStep].sort((a, b) => totalTokens(b.totals) - totalTokens(a.totals));
+  const note = unknownNote(d.totals);
+  return (
+    <section aria-label="Usage of this task" className="flex flex-col gap-1.5 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3">
+        <button
+          type="button"
+          aria-expanded={open}
+          className="flex min-h-6 items-center gap-1 text-left max-md:min-h-11"
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? (
+            <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
+          ) : (
+            <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+          )}
+          <span>{usageLine(d.totals)}</span>
+        </button>
+        {repoId && (
+          <a
+            className="inline-flex min-h-6 items-center underline underline-offset-2 max-md:min-h-11"
+            href={usageTaskHash(repoId, task.slug)}
+          >
+            Open usage
+          </a>
+        )}
+      </div>
+      {open && (
+        <div className="flex flex-col gap-2 pl-5">
+          <ul className="flex flex-col gap-0.5">
+            {steps.map((r) => (
+              <li key={r.key} className="flex gap-2">
+                <span className="min-w-0 flex-1 truncate">{r.label}</span>
+                <span className="tabular-nums text-muted-foreground">
+                  {fmtTokens(totalTokens(r.totals))} · {fmtCost(r.totals.costUsd)}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {note && <p className="text-muted-foreground">Cost {note}.</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The way into the task's Live review: ask Claude what happened in this task (it reads the transcripts and the code). */
+function TaskReviewLink({ task }: { task: Task }) {
+  const repoId = getCurrentRepo();
+  if (!repoId || task.legacy) return null;
+  return (
+    <a
+      className="inline-flex min-h-6 w-fit items-center gap-1.5 text-xs underline underline-offset-2 max-md:min-h-11"
+      href={reviewTaskHash(repoId, task.slug)}
+    >
+      <MessagesSquareIcon className="size-3.5 shrink-0" aria-hidden />
+      Live review
+    </a>
+  );
+}
+
 export type CardTab = 'task' | 'changes' | 'documents' | 'preview';
 
-/** One row per document: an icon, its name, the step that owns it and when it was updated; plan and wireframes show their repo path. */
+/**
+ * One row per workflow document (the steps' documents and wireframes.html): an icon, its name, the step that owns it and
+ * when it was updated; plan and wireframes show their repo path. Any other file in the task folder isn't listed.
+ */
 function DocumentRows({ task }: { task: Task }) {
   const names = task.steps.map((s) => s.document).filter((d): d is string => !!d);
   const written = new Map(task.files.map((f) => [f.name, f]));
@@ -410,55 +600,56 @@ function DocumentRows({ task }: { task: Task }) {
     const at = names.indexOf('plan.md');
     names.splice(at >= 0 ? at + 1 : names.length, 0, 'wireframes.html');
   }
-  const others = task.files.filter((f) => !names.includes(f.name)).map((f) => f.name);
-  return (
-    <ul className="flex flex-col">
-      {[...names, ...others].map((name) => {
-        const file = written.get(name);
-        const chip = stepChip(name);
-        const Icon = name.endsWith('.html') ? LayoutTemplateIcon : FileTextIcon;
-        const body = (
-          <>
-            <Icon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-mono text-[13px] font-medium">{name}</span>
-                {chip && (
-                  <span className="rounded-full bg-secondary px-2 text-[11.5px] text-secondary-foreground">
-                    {chip}
-                  </span>
-                )}
+  // A step that was skipped has no document to wait for; one it wrote before being skipped still shows.
+  const skipped = new Set(task.steps.filter((s) => s.status === 'skipped').map((s) => s.document));
+  const shown = names.filter((n) => written.has(n) || !skipped.has(n));
+
+  const row = (name: string) => {
+    const file = written.get(name);
+    const chip = stepChip(name);
+    const Icon = name.endsWith('.html') ? LayoutTemplateIcon : FileTextIcon;
+    const body = (
+      <>
+        <Icon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-mono text-[13px] font-medium">{name}</span>
+            {chip && (
+              <span className="rounded-full bg-secondary px-2 text-[11.5px] text-secondary-foreground">
+                {chip}
               </span>
-              <span className="text-xs text-muted-foreground">
-                {file ? `updated ${ago(file.mtime)}` : 'not written yet'}
-              </span>
-              {file?.repoPath && (
-                <span className="font-mono text-xs [overflow-wrap:anywhere] text-muted-foreground">
-                  {file.repoPath}
-                </span>
-              )}
-            </span>
-          </>
-        );
-        return (
-          <li key={name} className="border-b last:border-b-0">
-            {file ? (
-              <button
-                type="button"
-                onClick={() => openDoc(task, name)}
-                className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-1.5 py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                {body}
-                <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              </button>
-            ) : (
-              <div className="flex min-h-11 items-center gap-2.5 px-1.5 py-2">{body}</div>
             )}
-          </li>
-        );
-      })}
-    </ul>
-  );
+          </span>
+          <span className="text-xs text-muted-foreground">
+            {file ? `updated ${ago(file.mtime)}` : 'not written yet'}
+          </span>
+          {file?.repoPath && (
+            <span className="font-mono text-xs [overflow-wrap:anywhere] text-muted-foreground">
+              {file.repoPath}
+            </span>
+          )}
+        </span>
+      </>
+    );
+    return (
+      <li key={name} className="border-b last:border-b-0">
+        {file ? (
+          <button
+            type="button"
+            onClick={() => openDoc(task, name)}
+            className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-1.5 py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {body}
+            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          </button>
+        ) : (
+          <div className="flex min-h-11 items-center gap-2.5 px-1.5 py-2">{body}</div>
+        )}
+      </li>
+    );
+  };
+
+  return <ul className="flex flex-col">{shown.map(row)}</ul>;
 }
 
 /** The documents of every task the chat has worked on: the current task's first, each under its title when there are several. */
@@ -658,6 +849,9 @@ export function ChatRightCard({
   waiting,
   busy = false,
   pr = null,
+  prFollowup = null,
+  onAddressPr,
+  prEnded = false,
   tab,
   onTab,
   onClose,
@@ -682,6 +876,11 @@ export function ChatRightCard({
   busy?: boolean;
   /** The pull request of the repo's branch, when there is one. */
   pr?: PullRequest | null;
+  /** The PR watcher's state for the chat's task, and the Address them action. */
+  prFollowup?: PrFollowup | null;
+  onAddressPr?: () => void;
+  /** The chat has ended: Address them is "Resume and address". */
+  prEnded?: boolean;
   tab: CardTab;
   onTab: (tab: CardTab) => void;
   onClose: () => void;
@@ -757,12 +956,22 @@ export function ChatRightCard({
   const taskPane = currentTask ? (
     <div className="flex flex-col gap-3">
       <TaskNotes task={currentTask} chatId={chatId} />
+      <TaskUsage task={currentTask} />
+      <TaskReviewLink task={currentTask} />
       {currentTask.legacy ? (
         <LegacyStages task={currentTask} />
       ) : (
         <>
           <Answers task={currentTask} />
-          <StepTimeline task={currentTask} waiting={waiting} busy={busy} pr={pr} />
+          <StepTimeline
+            task={currentTask}
+            waiting={waiting}
+            busy={busy}
+            pr={pr}
+            follow={prFollowup}
+            onAddress={onAddressPr}
+            ended={prEnded}
+          />
         </>
       )}
     </div>

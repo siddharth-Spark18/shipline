@@ -114,3 +114,28 @@ describe('the editor preference', () => {
     assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'ink', editor: 'windsurf' });
   });
 });
+
+describe('the usage key of 3.1.0 builds', () => {
+  test('a stored usage key is ignored on read, and dropped on the next write (other keys stay)', async () => {
+    writeFileSync(file, JSON.stringify({ version: 1, palette: 'sage', editor: 'cursor', density: 'compact', usage: { mode: 'ai-auto', aiModel: 'sonnet' } }));
+    assert.deepEqual((await api(ui, 'GET', '/api/preferences')).json, { palette: 'sage', editor: 'cursor' });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).usage.mode, 'ai-auto', 'reading leaves the file alone');
+    const r = await api(ui, 'POST', '/api/preferences', { body: { palette: 'ink' } });
+    assert.deepEqual(r.json, { palette: 'ink', editor: 'cursor' });
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal('usage' in saved, false);
+    assert.equal(saved.density, 'compact');
+    assert.equal(saved.palette, 'ink');
+  });
+
+  test('a POST with usage is a 400 and changes nothing', async () => {
+    writeFileSync(file, JSON.stringify({ version: 1, palette: 'sage' }));
+    for (const body of [{ usage: { mode: 'off' } }, { palette: 'ink', usage: {} }, { usage: null }]) {
+      const r = await api(ui, 'POST', '/api/preferences', { body });
+      assert.equal(r.status, 400, JSON.stringify(body));
+      assert.equal(r.json.error.code, 'bad-request');
+      assert.match(r.json.error.message, /usage is not a preference anymore/);
+    }
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).palette, 'sage');
+  });
+});

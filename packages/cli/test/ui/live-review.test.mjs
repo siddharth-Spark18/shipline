@@ -21,7 +21,7 @@ import { SESSIONS, entry, installExplorer, useUsageEnv } from './usage-helpers.m
 const CHAT_SOLO = SESSIONS.solo; // a chat with no task, whose session file is installed
 const CHAT_GONE = 'bbbbbbbb-0000-4000-8000-000000000001'; // a chat with no session file
 const CHAT_WORK = 'cccccccc-0000-4000-8000-000000000001'; // a chat that worked on ex-two
-const TIMEOUT_MS = 2500;
+const TIMEOUT_MS = 6000; // the review timeout in these tests: long enough that a slow runner (Windows CI) presses Stop before it fires
 
 let env;
 let fake;

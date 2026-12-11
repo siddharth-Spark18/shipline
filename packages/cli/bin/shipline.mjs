@@ -25,6 +25,7 @@ Commands:
   upgrade     Update an installed repo's Shipline files to this version
   uninstall   Remove everything init installed from a repo
   ui          Local web UI for setup and tasks (one server for every repo on this machine)
+  usage       Token use and API-equivalent cost of your Claude sessions, by task, step, agent or tool
   prune       Remove the task data of repos that no longer exist
   relink      Give a moved repo back the task data of its old path
   help        Show this overview and every command's help (help <command>: just that command's)
@@ -130,12 +131,30 @@ ${DIR}
   -h, --help     Show this help`,
 };
 
+COMMANDS.usage = {
+  flags: { '--json': 'json' },
+  values: { '--range': 'range', '--repo': 'repo', '--group': 'group' },
+  noDir: true,
+  help: `Usage: ${NPX} usage [--range today|7d|30d|all] [--repo <path>] [--group project|task|step|agent|tool] [--json]
+
+Refreshes the usage index and prints the token totals and API-equivalent cost of the Claude sessions (terminal and UI)
+in your registered projects, grouped as the UI's Usage page groups them: the same rows and numbers. This command never
+runs a review.
+
+Options:
+  --range <r>    today, 7d, 30d or all (default 7d)
+  --repo <path>  Only the registered project that contains this path
+  --group <g>    project, task, step, agent or tool (default task)
+  --json         Print the same data as JSON
+  -h, --help     Show this help`,
+};
+
 const usageError = (message) => {
   console.error(`shipline: ${message}`);
   process.exit(2);
 };
 
-// Parses init, upgrade, uninstall, prune and relink arguments: only the command's own flags and `--dir <path>`.
+// Parses init, upgrade, uninstall, prune, relink and usage arguments: only the command's own flags and `--dir <path>`.
 function parseArgs(cmd, args) {
   const spec = COMMANDS[cmd].flags;
   const out = { target: process.cwd() };
@@ -194,6 +213,10 @@ if (cmd === 'help') {
     process.exitCode = await runUpgrade({ target: o.target, yes: Boolean(o.yes), dryRun: Boolean(o.dryRun), force: Boolean(o.force) });
   } else if (cmd === 'prune') {
     process.exitCode = await runPrune({ yes: Boolean(o.yes), dryRun: Boolean(o.dryRun) });
+  } else if (cmd === 'usage') {
+    // Loaded only here: the usage code reads the UI server's modules.
+    const { runUsage } = await import('../src/usage-cli.mjs');
+    process.exitCode = await runUsage({ range: o.range, repo: o.repo, group: o.group, json: Boolean(o.json) });
   } else if (cmd === 'relink') {
     process.exitCode = await runRelink({ target: o.target, from: o.from, dryRun: Boolean(o.dryRun) });
   } else {

@@ -8,6 +8,9 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { BIN, CLI_ROOT, git, makeRepo, removeDir, run, storeOf, tmpDir } from './helpers.mjs';
 import { toolOnPath } from '../src/detect-commands.mjs';
+import { createUsageIndex, listRepos, loadAll } from '../src/ui/usage/index.mjs';
+import { explore, prepare } from '../src/ui/usage/report.mjs';
+import { SESSIONS, installExplorer, useUsageEnv } from './ui/usage-helpers.mjs';
 
 const VERSION = JSON.parse(readFileSync(path.join(CLI_ROOT, 'package.json'), 'utf8')).version;
 const dirs = [];
@@ -72,7 +75,7 @@ describe('help and version', () => {
       assert.equal(r.code, 0, args.join(' '));
       assert.equal(r.stdout, `${VERSION}\n`, args.join(' '));
     }
-    assert.equal(VERSION, '3.0.0');
+    assert.equal(VERSION, '3.1.0');
   });
 });
 
@@ -273,7 +276,7 @@ describe('init: the file count and the warnings', () => {
 });
 
 describe('help for every command (Plan E, E7)', () => {
-  const COMMANDS = ['init', 'upgrade', 'uninstall', 'ui', 'prune', 'relink'];
+  const COMMANDS = ['init', 'upgrade', 'uninstall', 'ui', 'prune', 'relink', 'usage'];
 
   test('`help`, `--help` and `-h` print the overview and then every command\'s help under a heading', () => {
     for (const args of [['help'], ['--help'], ['-h'], []]) {
@@ -321,9 +324,102 @@ describe('help for every command (Plan E, E7)', () => {
     try {
       const r = cli(['init', '--dir', repo, '--yes'], repo);
       assert.equal(r.code, 0);
-      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 3\\.0\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
+      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 3\\.1\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
     } finally {
       removeDir(repo);
     }
   });
 });
+
+describe('shipline usage', () => {
+  let env;
+  const withEnv = (fn) => async () => {
+    env = useUsageEnv();
+    try {
+      await fn();
+    } finally {
+      env.cleanup();
+    }
+  };
+  const json = (args) => {
+    const r = cli(['usage', '--json', ...args], env.dir);
+    assert.equal(r.code, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+
+  test('is in the overview, has its own help, and takes no --dir', () => {
+    assert.match(cli(['--help']).stdout, /^ {2}usage {7}Token use and API-equivalent cost/m);
+    const h = cli(['usage', '--help']);
+    assert.equal(h.code, 0);
+    assert.match(h.stdout, /^Usage: npx @forgeyard\/shipline usage \[--range today\|7d\|30d\|all\] \[--repo <path>\] \[--group project\|task\|step\|agent\|tool\] \[--json\]/);
+    assert.match(h.stdout, /never\s+runs a review/);
+    assert.doesNotMatch(h.stdout, /finding/i);
+    const r = cli(['usage', '--dir', '/x']);
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /unknown option --dir/);
+  });
+
+  test('--json prints the explorer\'s report for the grouping: rows, totals, trend, and no findings', withEnv(() => {
+    installExplorer(env);
+    const j = json(['--range', '30d']);
+    assert.equal(j.range, '30d');
+    assert.equal(j.group, 'task', 'task is the default grouping');
+    assert.deepEqual(Object.keys(j).sort(), ['filters', 'group', 'pricesAsOf', 'range', 'rows', 'totals', 'trend']);
+    assert.equal(j.totals.requests, 12);
+    assert.deepEqual(j.rows.map((r) => r.label).sort(), ['Export one', 'Export two', 'No task']);
+    assert.equal(j.trend.length, 30);
+    assert.ok(!('findings' in j) && !('mode' in j));
+  }));
+
+  test('--group picks the grouping, --range all has no start, and the rows are the ones the explorer shows', withEnv(async () => {
+    installExplorer(env);
+    const tool = json(['--group', 'tool', '--range', 'all']);
+    assert.equal(tool.group, 'tool');
+    assert.equal(tool.range, 'all');
+    assert.deepEqual(tool.rows.map((r) => [r.label, r.toolCalls]).sort(), [['Agent', 2], ['Bash', 1], ['Grep', 1], ['Read', 6]]);
+    assert.equal(json(['--group', 'agent']).rows.find((r) => r.label === 'plan-reviewer').runs, 1);
+    for (const group of ['project', 'step']) assert.equal(json(['--group', group]).group, group);
+    // The same function the route calls, over the same index.
+    await createUsageIndex().refresh();
+    const direct = explore(prepare({ repos: listRepos(), sessions: loadAll() }), { range: 'all', group: 'tool' });
+    assert.deepEqual(tool.rows.map((r) => [r.key, r.totals.input, r.toolCalls, r.estResultTokens]), direct.rows.map((r) => [r.key, r.totals.input, r.toolCalls, r.estResultTokens]));
+  }));
+
+  test('prints the totals and one line per row; the default is the last 7 days by task, with no findings', withEnv(() => {
+    installExplorer(env);
+    const r = cli(['usage'], env.dir);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /^Usage for the last 7 days, by task \(cost is API-equivalent, prices as of \d{4}-\d{2}-\d{2}\)\n/);
+    assert.match(r.stdout, /^Total: [\d.]+[kM]? tokens \(input .*output .*cache read .*cache write .*\) · \$[\d.]+ API-eq · 12 requests$/m);
+    assert.match(r.stdout, /^By task$/m);
+    assert.match(r.stdout, /^ {2}Export one \(.*\): [\d.]+[kM]? tokens \(input .*\), \$[\d.]+, 5 tool calls, 6 requests$/m);
+    assert.match(r.stdout, /^ {2}No task \(.*\): .*, 4 requests$/m);
+    assert.doesNotMatch(r.stdout, /finding|flag/i);
+    const agents = cli(['usage', '--group', 'agent'], env.dir).stdout;
+    assert.match(agents, /^ {2}plan-reviewer \(Review the plan\): .*, 1 run$/m);
+    const tools = cli(['usage', '--group', 'tool', '--range', 'all'], env.dir).stdout;
+    assert.match(tools, /^Usage for all time, by tool/);
+    assert.match(tools, /^ {2}Bash: .*, 1 tool call, 1 request, 1 error, ~1 est\. result tokens$/m);
+  }));
+
+  test('no usage says so; a bad --range or --group is exit 2; --repo outside every registered project is exit 1', withEnv(() => {
+    assert.equal(cli(['usage'], env.dir).stdout.trim(), 'No Claude usage in this range.');
+    const bad = cli(['usage', '--range', 'year'], env.dir);
+    assert.equal(bad.code, 2);
+    assert.match(bad.stderr, /--range must be one of today, 7d, 30d, all/);
+    const group = cli(['usage', '--group', 'target'], env.dir);
+    assert.equal(group.code, 2);
+    assert.match(group.stderr, /--group must be one of task, project, step, agent, tool/);
+    const out = cli(['usage', '--repo', tmpDir('shipline-elsewhere-')], env.dir);
+    assert.equal(out.code, 1);
+    assert.match(out.stderr, /is not in a project registered with Shipline/);
+  }));
+
+  test('--repo limits the report to one registered project', withEnv(() => {
+    env.install('clean', SESSIONS.clean, { shiftToNow: true });
+    const j = json(['--repo', env.dir, '--group', 'project']);
+    assert.equal(j.rows.length, 1);
+    assert.deepEqual(j.filters, { repo: env.repoId });
+  }));
+});
+

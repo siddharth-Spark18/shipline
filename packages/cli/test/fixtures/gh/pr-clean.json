@@ -1,0 +1,13 @@
+{
+  "number": 12,
+  "url": "https://github.com/acme/app/pull/12",
+  "state": "OPEN",
+  "mergeable": "MERGEABLE",
+  "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseRefName": "main",
+  "reviews": [],
+  "comments": [],
+  "statusCheckRollup": [
+    { "__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/acme/app/actions/runs/9001/job/1" }
+  ]
+}

@@ -17,7 +17,7 @@ Every task follows one path. Each step scales to the size of the task, you skip 
 | `verify` | Verify | Check the result against the acceptance criteria and give the developer a step-by-step test plan. Always ask whether to run the QA agent. | `verification.md` |
 | `review` | Self-review | Review the diff (the reviewer agent when installed). | none |
 | `pr` | Commit & PR | Always ask "Ready to commit and raise the PR?", then commit and open the PR. | none |
-| `followup` | PR follow-up | On request: fetch the PR's review comments and CI status and address them. The task stays open until the developer says it is merged or done. | none |
+| `followup` | PR follow-up | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, conflicts); address it, ask before pushing as the developer chose, and reply on the threads. Finish the task when the PR is merged. | none |
 
 The documents live in the task folder (outside the repo, under `~/.shipline`; `stage.mjs` prints its path). Read them instead of relying on memory. To look at the task folder use `stage.mjs status` and the Read or Glob tools (pre-allowed for `~/.shipline`), not `ls` or `cat` through Bash, which would ask the developer for permission.
 
@@ -55,12 +55,14 @@ node .shipline/bin/stage.mjs finish                       # the task is complete
 - **Agents.** Delegate to the named agents when they are installed: `planner` (plan), `builder` (build and the commit), `reviewer` (self-review), `qa-bug-hunter` (the QA agent at verify), `wireframe-proposer` (UI plans). Otherwise do the work yourself.
 - **Test.** Run `node .shipline/bin/stage.mjs check`: Shipline runs the test, lint and build commands configured in `.shipline/config.yml` and records the results (use the Bash tool's maximum timeout, `timeout: 600000`, or the background for a slow suite; rerun it after any code change). It also prints a `Scope:` line (the test, lint and CI files this change edits and the files outside the plan's "Files to touch"): tell the developer plainly what was edited and why, and prefer not to touch tests, lint or CI config just to make a check pass. Never edit the results by hand.
 
-## 4. The two fixed questions
+## 4. The fixed questions
 
-At two points the developer's answer is recorded in the task and shown in its panel. `stage.mjs` prints each question (at the `plan` and `pr` steps); ask it with the AskUserQuestion tool, **word for word**, because only the exact text is recorded:
+At a few points the developer's answer is recorded in the task and shown in its panel. `stage.mjs` prints each question (at the `plan`, `pr` and `followup` steps); ask it with the AskUserQuestion tool, **word for word**, because only the exact text is recorded:
 
 - **Plan approval** (at `plan`, except for a small change): "Approve this plan and start building?" with the options "Approve" and "Not yet".
 - **Commit** (at `pr`, always): "Ready to commit and raise the PR?" with the options "Yes, commit and raise the PR" and "Not yet".
+- **Push mode** (at `followup`, once before the first fix): "Push fixes to the PR as I make them, or ask you before each push?" with the options "Push as you go" and "Ask before each push".
+- **Push** (at `followup`, with "Ask before each push", each fix round): "Push these fixes and reply to the comments?" with the options "Yes, push and reply" and "Not yet".
 
 Nothing is blocked by an answer; they are how the developer stays in charge. Don't commit before the developer has said yes to the commit question; on "Not yet", ask what should change. Asking again records the newest answer. At `verify`, also always ask (a normal question) whether to run the QA agent. Open questions about the task go in chat, in `understand`.
 

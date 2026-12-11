@@ -1,16 +1,21 @@
-# Shipline 3.2.0, release 3 of 4: PR follow-up
+# Shipline PR follow-up (ships in 3.1.0)
 
 **Status:** Approved
 
-**Release:** 3.2.0 on `release/3-2-0`, after 3.1.0 has merged. INTERFACE stays 3. `stage.mjs` gains a command, which
+**Release:** 3.1.0 on `release/3-1-0`, as part 2 of the 3.1.0 release. INTERFACE stays 3. `stage.mjs` gains a command, which
+`upgrade` brings in. A repo whose templates are still 3.0 keeps working: the UI watcher doesn't depend on the new command.
 
-**Note 2026-12-01:** the read-only PR lookup `packages/cli/src/ui/pr.mjs` from 3.0.0 (chat redesign) is reused or replaced by the watcher here.
-`upgrade` brings in. A repo whose templates are still 3.0 or 3.1 keeps working: the UI watcher doesn't depend on the
-new command.
+**Ships in 3.1.0:** this plan was written as the 3.2.0 release and moved into 3.1.0 on 2026-12-07; see
+[shipline-3-1-0-cleanup-pr-followup-usage.md](shipline-3-1-0-cleanup-pr-followup-usage.md), which lists what differs.
+The file keeps its name so existing links work.
+
+**Note 2026-12-01:** the read-only PR lookup `packages/cli/src/ui/pr.mjs` from 3.0.0 (chat redesign) stays for the top bar.
+The watcher is a separate module, `pr-watch.mjs`, that reuses its `ghBin` / `startSpec` pattern and `SHIPLINE_GH_BIN` for
+tests. They don't share a cache.
 
 **Background:**
 - [3.0.0 standard path](shipline-3-0-0-standard-path.md): the `followup` step, on demand.
-- [3.1.0 verify](shipline-3-1-0-verify-run-app.md).
+- [3.1.0 cleanup, PR follow-up and usage](shipline-3-1-0-cleanup-pr-followup-usage.md): the release this ships in.
 - [simplify-standard-path note](../../.claude/research/simplify-standard-path-2026-11-27.md).
 
 ## Problem & Goal
@@ -89,12 +94,12 @@ conflicts come in, and engineers either miss them or handle them by hand. In 3.0
      terminal, Claude asks.
 7. **Recorded answer.**
    - The push question is a third fixed question that `record-answer.mjs` records, as `answers.push`. The push-mode
-     question is recorded too, as `answers.push_mode` ("auto" or "ask"). **To settle when building 3.2.0:** whether
-     the UI's Address them button should also offer the mode (for example a "push automatically" toggle).
+     question is recorded too, as `answers.push_mode` ("auto" or "ask"). **Settled when building (3.1.0):** the
+     Address them button stays a plain button; it has no push-mode toggle. The mode is asked in the chat by Claude.
    - The task panel shows the push mode and, in ask mode, "Push approved" with its time.
 8. **The task panel** (`followup` step): the PR link, the last check time, counts of unresolved threads and failing
    checks, merge state, and an **Address them** button when there's something new.
-9. **Docs:** usage (PR follow-up), the CHANGELOG for 3.2.0, and the README feature list.
+9. **Docs:** usage (PR follow-up), the CHANGELOG for 3.1.0, and the README feature list.
 
 ### Out
 
@@ -148,16 +153,16 @@ conflicts come in, and engineers either miss them or handle them by hand. In 3.0
   - `POST /api/chats/:id/pr/close` with `{ finish: boolean }`.
   - SSE `pr` events with the same shape as the `GET`.
 
-## Depends on 3.0.0
+## Checked against 3.0.0 (2026-12-07)
 
-This plan builds on the artifacts 3.0.0 creates, which aren't in the code yet:
-- `templates/claude/skills/shipline-workflow/rules.md`;
+3.0.0 has merged. The shapes this plan builds on exist:
+- `templates/claude/skills/shipline-workflow/rules.md`, with the "PR follow-up" section and the push-mode question;
 - manifest v2, with `steps` and `answers`;
 - the `followup` step;
 - the fixed-question mechanism in `lib.mjs`, `stage.mjs` and `record-answer.mjs`;
 - `stage.mjs finish` and `lib.mjs` `finishTask`.
 
-Build this only after 3.0.0 has merged, and check those shapes first.
+Review must-fix 4 (the 3.0.0 dependencies) is resolved.
 
 ## Files to Touch
 
@@ -173,7 +178,7 @@ Paths are relative to the repo root.
 - `packages/cli/templates/claude/skills/shipline-workflow/SKILL.md`, `rules.md` (Commit & PR and PR follow-up
   sections): **modify.** The fix loop; the conflict and CI handling; never resolve, approve or merge; finishing on
   merge.
-- `packages/cli/src/known-hashes.json`, `packages/cli/package.json`, `packages/cli/CHANGELOG.md`: **modify.** 3.2.0.
+- `packages/cli/src/known-hashes.json`, `packages/cli/package.json`, `packages/cli/CHANGELOG.md`: **modify.** 3.1.0.
 
 **UI server**
 - `packages/cli/src/ui/pr-watch.mjs`: **create.**
@@ -235,7 +240,7 @@ Paths are relative to the repo root.
   - The UI server only runs `gh` read commands (`pr view`, `api graphql` queries, `run view`).
   - Every write to GitHub (push, replies) is done by Claude in the session after the recorded question, with the
     developer's own `gh` and `git` credentials.
-- **Dependencies:** 3.0.0 (steps, fixed questions) and 3.1.0 have merged; C1 notifications and the chat queue exist.
+- **Dependencies:** 3.0.0 (steps, fixed questions) has merged; C1 notifications and the chat queue exist.
 
 ## Verification
 

@@ -1,7 +1,7 @@
 // Shared helpers for the Shipline hook and stage scripts. Node 18+, no dependencies.
 // Vendored into .shipline/bin/ by `shipline init`; teams may edit it.
 import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -574,7 +574,7 @@ export function readSession(root, sessionId) {
   return sessionId ? readJson(statePath(root, sessionId)) : null;
 }
 
-// ---------- the standard path: steps, task types and the two recorded questions ----------
+// ---------- the standard path: steps, task types and the recorded questions ----------
 
 // The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
 // the Plan step's lives in the repo for a task with task.docs: see stepDocument).
@@ -595,11 +595,20 @@ export const STEP_STATUSES = ['pending', 'current', 'done', 'skipped'];
 export const TASK_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor'];
 export const MANIFEST_VERSION = 2;
 
-// The two fixed AskUserQuestion texts. stage.mjs prints them word for word and record-answer.mjs matches them exactly.
-// `answers` is the manifest key the answer is recorded under.
+// The fixed AskUserQuestion texts. stage.mjs prints them word for word and record-answer.mjs matches them exactly.
+// `answers` is the manifest key the answer is recorded under: the kind itself. `values` (optional) maps an option to the
+// value recorded instead of its label (the push mode is recorded as "auto" or "ask").
 export const FIXED_QUESTIONS = {
   plan: { header: 'Shipline', question: 'Approve this plan and start building?', options: ['Approve', 'Not yet'], step: 'plan' },
   commit: { header: 'Shipline', question: 'Ready to commit and raise the PR?', options: ['Yes, commit and raise the PR', 'Not yet'], step: 'pr' },
+  push_mode: {
+    header: 'Shipline',
+    question: 'Push fixes to the PR as I make them, or ask you before each push?',
+    options: ['Push as you go', 'Ask before each push'],
+    values: { 'Push as you go': 'auto', 'Ask before each push': 'ask' },
+    step: 'followup',
+  },
+  push: { header: 'Shipline', question: 'Push these fixes and reply to the comments?', options: ['Yes, push and reply', 'Not yet'], step: 'followup' },
 };
 
 // The fixed question whose text is `text`: { kind, ...question }, or null.
@@ -698,6 +707,232 @@ export function finishTask(manifest, at) {
   manifest.complete = true;
 }
 
+// The step log and session list the usage analysis reads (new optional manifest fields; an older task has neither).
+//   step_log: [{ step, at, session, cwd, event: start | step | skip | resume | finish | abandon, via? }]
+//   sessions: [session id, ...]
+// `session` is null only for a finish done by the UI server (via: "ui"). Changes `manifest` in place; the caller saves.
+export const STEP_EVENTS = ['start', 'step', 'skip', 'resume', 'finish', 'abandon'];
+export function logStepEvent(manifest, { step, event, at, session = null, cwd = null, via } = {}) {
+  if (!isObj(manifest) || !STEP_EVENTS.includes(event)) return;
+  if (!Array.isArray(manifest.step_log)) manifest.step_log = [];
+  if (!Array.isArray(manifest.sessions)) manifest.sessions = [];
+  const sid = typeof session === 'string' && session ? session : null;
+  const entry = { step: typeof step === 'string' ? step : null, at, session: sid, cwd: typeof cwd === 'string' ? cwd : null, event };
+  if (via) entry.via = via;
+  manifest.step_log.push(entry);
+  if (sid && !manifest.sessions.includes(sid)) manifest.sessions.push(sid);
+}
+
+// ---------- PR follow-up: gh calls, parsing, what is new since the last run ----------
+// `stage.mjs pr-feedback` (sync) and the UI's PR watcher (async, src/ui/pr-watch.mjs, which imports these from the
+// packaged copy of this file) read the same data the same way. Reads only: nothing here writes to GitHub.
+
+export const PR_MAX_ITEMS = 30; // new items printed per run
+export const PR_LOG_LINES = 60; // lines of a failing job's log
+export const PR_VIEW_FIELDS = 'number,url,state,mergeable,headRefOid,baseRefName,reviews,comments,statusCheckRollup';
+// Review threads (with their resolved flag) and the signed-in user, so their own replies are not "new feedback".
+export const PR_THREADS_QUERY =
+  'query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){' +
+  'reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine comments(first:20){totalCount nodes{databaseId body url author{login __typename}}}}}}}}';
+const FAILED_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'];
+
+// SHIPLINE_GH_BIN (tests only), otherwise the `gh` on PATH.
+export const ghBin = () => process.env.SHIPLINE_GH_BIN || 'gh';
+
+// What gh says on stderr when it is not signed in.
+export const GH_SIGNED_OUT = /gh auth login|not logged in|authentication required|GH_TOKEN/i;
+
+// How to start gh with `args`: a Windows .cmd/.bat shim only runs through a shell, so it is quoted by hand.
+export function ghSpec(args, bin = ghBin(), platform = process.platform) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    const q = (x) => `"${String(x).replace(/"/g, '""')}"`;
+    return { command: q(bin), args: args.map(q), options: { shell: true, windowsHide: true } };
+  }
+  return { command: bin, args, options: {} };
+}
+
+// Runs gh in `cwd`. -> { ok, stdout, stderr, missing, signedOut }.
+export function runGhSync(args, { cwd, timeout = 30_000 } = {}) {
+  const spec = ghSpec(args);
+  const r = spawnSync(spec.command, spec.args, { ...spec.options, cwd, encoding: 'utf8', timeout, maxBuffer: 32 * 1024 * 1024 });
+  const stderr = String(r.stderr || '');
+  const missing = Boolean(r.error && r.error.code === 'ENOENT');
+  return { ok: !r.error && r.status === 0, stdout: String(r.stdout || ''), stderr, missing, signedOut: !missing && GH_SIGNED_OUT.test(stderr) };
+}
+
+// A bot is an author whose type is `Bot` or whose login ends in `[bot]`. People and bots are otherwise treated the same.
+export function isBotAuthor(author) {
+  if (!author || typeof author !== 'object') return false;
+  return author.type === 'Bot' || author.__typename === 'Bot' || author.is_bot === true || /\[bot\]$/i.test(String(author.login || ''));
+}
+
+// The last `max` lines of a failing job's log from `gh run view <run> --log-failed` (lines are `job<TAB>step<TAB>text`).
+// With `job`, only that job's lines when the log has any for it. Job and step prefixes and timestamps are dropped.
+export function trimFailedLog(text, job, max = PR_LOG_LINES) {
+  const lines = String(text).replace(/\r\n/g, '\n').replace(/\s+$/, '').split('\n').filter((l) => l !== '');
+  const parsed = lines.map((l) => {
+    const parts = l.split('\t');
+    return parts.length >= 3 ? { job: parts[0], text: parts.slice(2).join('\t').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '') } : { job: null, text: l };
+  });
+  const own = job ? parsed.filter((p) => p.job === job) : [];
+  return (own.length ? own : parsed).slice(-max).map((p) => p.text);
+}
+
+const isObjPr = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const loginOf = (a) => (isObjPr(a) && typeof a.login === 'string' ? a.login : 'unknown');
+
+// The Actions run id in a check's details URL (.../actions/runs/<id>/job/<id>), or null.
+function runIdOf(url) {
+  const m = /\/actions\/runs\/(\d+)/.exec(String(url || ''));
+  return m ? m[1] : null;
+}
+
+// `gh pr view --json PR_VIEW_FIELDS` output and `gh api graphql PR_THREADS_QUERY` output -> what is open on the PR now:
+// { number, url, state, base, sha, conflicting, threads, comments, reviews, failing, pending }.
+//   threads: unresolved review threads { id, path, line, author, bot, body, url, replyTo (the comment id to reply to), replies }
+//   comments: general (issue) comments by someone other than the signed-in user { id, author, bot, body, url }
+//   reviews: reviews that request changes { id, author, bot, body }
+//   failing: failing checks { name, conclusion, sha, url, runId }; pending: names of checks still running
+// Throws on JSON that is not a PR. Unreadable thread data counts as no threads.
+export function normalizePrFeedback(viewJson, threadsJson) {
+  const v = typeof viewJson === 'string' ? JSON.parse(viewJson) : viewJson;
+  if (!isObjPr(v) || !Number.isInteger(v.number)) throw new Error('not a pull request');
+  let g = null;
+  try {
+    g = typeof threadsJson === 'string' ? JSON.parse(threadsJson) : threadsJson;
+  } catch {
+    g = null;
+  }
+  const data = isObjPr(g) && isObjPr(g.data) ? g.data : {};
+  const viewer = isObjPr(data.viewer) && typeof data.viewer.login === 'string' ? data.viewer.login : null;
+  const mine = (a) => viewer !== null && loginOf(a) === viewer;
+  const text = (t, n = 600) => {
+    const x = String(t || '').trim();
+    return x.length > n ? `${x.slice(0, n)}...` : x;
+  };
+  const hasId = (x) => typeof x.id === 'string' || Number.isInteger(x.id);
+  const rawThreads = data.repository && data.repository.pullRequest && data.repository.pullRequest.reviewThreads;
+  const threads = (rawThreads && Array.isArray(rawThreads.nodes) ? rawThreads.nodes : [])
+    .filter((t) => isObjPr(t) && !t.isResolved && typeof t.id === 'string')
+    .map((t) => {
+      const list = t.comments && Array.isArray(t.comments.nodes) ? t.comments.nodes : [];
+      const first = list[0] || {};
+      const total = t.comments && Number.isInteger(t.comments.totalCount) ? t.comments.totalCount : list.length;
+      return {
+        id: t.id,
+        path: typeof t.path === 'string' ? t.path : '',
+        line: Number.isInteger(t.line) ? t.line : Number.isInteger(t.originalLine) ? t.originalLine : null,
+        author: loginOf(first.author),
+        bot: isBotAuthor(first.author),
+        body: text(first.body),
+        url: typeof first.url === 'string' ? first.url : '',
+        replyTo: Number.isInteger(first.databaseId) ? first.databaseId : null,
+        replies: Math.max(0, total - 1),
+      };
+    });
+  const comments = (Array.isArray(v.comments) ? v.comments : [])
+    .filter((c) => isObjPr(c) && hasId(c) && !mine(c.author))
+    .map((c) => ({ id: String(c.id), author: loginOf(c.author), bot: isBotAuthor(c.author), body: text(c.body), url: typeof c.url === 'string' ? c.url : '' }));
+  const reviews = (Array.isArray(v.reviews) ? v.reviews : [])
+    .filter((r) => isObjPr(r) && r.state === 'CHANGES_REQUESTED' && hasId(r) && !mine(r.author))
+    .map((r) => ({ id: String(r.id), author: loginOf(r.author), bot: isBotAuthor(r.author), body: text(r.body) }));
+  const sha = typeof v.headRefOid === 'string' ? v.headRefOid : '';
+  const failing = [];
+  const pending = [];
+  for (const c of Array.isArray(v.statusCheckRollup) ? v.statusCheckRollup : []) {
+    if (!isObjPr(c)) continue;
+    const name = String(c.name || c.context || '');
+    if (!name) continue;
+    if (c.__typename === 'StatusContext') {
+      if (c.state === 'FAILURE' || c.state === 'ERROR') failing.push({ name, conclusion: c.state, sha, url: String(c.targetUrl || ''), runId: runIdOf(c.targetUrl) });
+      else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name);
+    } else if (c.status && c.status !== 'COMPLETED') pending.push(name);
+    else if (FAILED_CONCLUSIONS.includes(c.conclusion)) failing.push({ name, conclusion: c.conclusion, sha, url: String(c.detailsUrl || ''), runId: runIdOf(c.detailsUrl) });
+  }
+  return {
+    number: v.number,
+    url: typeof v.url === 'string' ? v.url : '',
+    state: v.state === 'MERGED' || v.state === 'CLOSED' ? v.state : 'OPEN',
+    base: typeof v.baseRefName === 'string' ? v.baseRefName : '',
+    sha,
+    conflicting: v.mergeable === 'CONFLICTING',
+    threads,
+    comments,
+    reviews,
+    failing,
+    pending,
+  };
+}
+
+// followup.seen as { comments, threads, reviews, checks, conflict } with every field well-formed.
+export function normalizeSeen(seen) {
+  const s = isObjPr(seen) ? seen : {};
+  const ids = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []);
+  const checks = {};
+  if (isObjPr(s.checks)) for (const [k, r] of Object.entries(s.checks)) if (isObjPr(r)) checks[k] = { sha: String(r.sha || ''), conclusion: String(r.conclusion || '') };
+  return { comments: ids(s.comments), threads: ids(s.threads), reviews: ids(s.reviews), checks, conflict: isObjPr(s.conflict) && typeof s.conflict.sha === 'string' ? { sha: s.conflict.sha } : null };
+}
+
+// What is new: the part of `fb` (normalizePrFeedback) that `seen` doesn't cover. A failing check is new when its name has no
+// entry in seen.checks or its sha or conclusion differs; a conflict when the PR conflicts at a head sha that isn't
+// seen.conflict.sha; comments, threads and reviews when their id isn't in the seen lists. `all`: everything open, seen or not.
+export function newPrFeedback(fb, seen, { all = false } = {}) {
+  const s = normalizeSeen(seen);
+  const fresh = (list, ids) => (all ? list : list.filter((x) => !ids.includes(x.id)));
+  return {
+    reviews: fresh(fb.reviews, s.reviews),
+    threads: fresh(fb.threads, s.threads),
+    comments: fresh(fb.comments, s.comments),
+    failing: all ? fb.failing : fb.failing.filter((c) => !s.checks[c.name] || s.checks[c.name].sha !== c.sha || s.checks[c.name].conclusion !== c.conclusion),
+    conflict: fb.conflicting && (all || !s.conflict || s.conflict.sha !== fb.sha),
+  };
+}
+
+// The counts the UI shows: { comments (threads, comments and reviews together), checks, conflict (bool), total }.
+export function countNewFeedback(fresh) {
+  const comments = fresh.threads.length + fresh.comments.length + fresh.reviews.length;
+  return { comments, checks: fresh.failing.length, conflict: fresh.conflict, total: comments + fresh.failing.length + (fresh.conflict ? 1 : 0) };
+}
+
+// "3 new comments, 1 failing check, conflicts with main" (the empty string when nothing is new).
+export function describeNewFeedback(counts, base) {
+  const parts = [];
+  if (counts.comments) parts.push(`${counts.comments} new ${counts.comments === 1 ? 'comment' : 'comments'}`);
+  if (counts.checks) parts.push(`${counts.checks} failing ${counts.checks === 1 ? 'check' : 'checks'}`);
+  if (counts.conflict) parts.push(`conflicts with ${base || 'the base branch'}`);
+  return parts.join(', ');
+}
+
+// At most `max` items of `fresh`: reviews first, then threads, comments and failing checks. -> { shown, more }.
+export function limitFeedback(fresh, max = PR_MAX_ITEMS) {
+  let room = max;
+  const take = (list) => {
+    const got = list.slice(0, Math.max(0, room));
+    room -= got.length;
+    return got;
+  };
+  const shown = { reviews: take(fresh.reviews), threads: take(fresh.threads), comments: take(fresh.comments), failing: take(fresh.failing), conflict: fresh.conflict };
+  const total = fresh.reviews.length + fresh.threads.length + fresh.comments.length + fresh.failing.length;
+  return { shown, more: total - (max - room) };
+}
+
+// `seen` after `shown` was printed: its ids are added; a check that no longer fails is forgotten (so it shows again if it
+// fails again), and so is a conflict that is gone. Returns the new followup.seen.
+export function recordSeen(seen, fb, shown) {
+  const s = normalizeSeen(seen);
+  const add = (list, items) => [...new Set([...list, ...items.map((x) => x.id)])];
+  const checks = {};
+  for (const c of fb.failing) if (s.checks[c.name]) checks[c.name] = s.checks[c.name];
+  for (const c of shown.failing) checks[c.name] = { sha: c.sha, conclusion: c.conclusion };
+  return {
+    comments: add(s.comments, shown.comments),
+    threads: add(s.threads, shown.threads),
+    reviews: add(s.reviews, shown.reviews),
+    checks,
+    conflict: fb.conflicting ? (shown.conflict ? { sha: fb.sha } : s.conflict) : null,
+  };
+}
+
 // A step's section of the repo's rules file: the text under its `## <Step name>` heading in
 // .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty.
 export function stepRules(root, stepId) {
@@ -721,7 +956,7 @@ export const DEFAULT_STEP_GUIDANCE = {
   verify: 'Check the result against the acceptance criteria, write verification.md with a step-by-step test plan, then ask the developer whether to run the QA agent.',
   review: 'Review the diff (the reviewer agent when installed) and fix what it finds.',
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
-  followup: 'On request: fetch the PR\'s review comments and CI status with `gh` and address them. The task stays open until the developer says it is merged or done.',
+  followup: 'On request: run `node .shipline/bin/stage.mjs pr-feedback` (what is new on the PR: review comments, failing checks, conflicts), address it, and push and reply as the developer decides. The task stays open until the PR is merged; then run `stage.mjs finish`.',
 };
 
 // Where a task's plan and wireframes are: { plan, wireframes } absolute paths, and `repo` ({ plan, wireframes },

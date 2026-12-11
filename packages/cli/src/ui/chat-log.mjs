@@ -285,6 +285,12 @@ export function createFolder(log) {
       notice(out, 'info', INTERRUPTED_NOTICE);
       return;
     }
+    // A background agent or shell finished: one line, as a reload shows it (transcript.mjs).
+    const task = taskNotificationText(text);
+    if (task) {
+      notice(out, 'info', task);
+      return;
+    }
     if (!Array.isArray(content)) return;
     content.forEach((block, bi) => {
       if (!isRec(block) || block.type !== 'tool_result') return;
@@ -386,6 +392,16 @@ export function createFolder(log) {
     },
   };
   return folder;
+}
+
+// Claude Code tells the session that a background task (an agent, a shell) stopped with a user message holding a
+// `<task-notification>` block. It is not something the user typed: shown as one line, its <summary> (or a fallback).
+const TASK_NOTIFICATION = /^\s*<task-notification>([^]*?)(?:<\/task-notification>|$)/;
+export function taskNotificationText(text) {
+  const m = typeof text === 'string' ? TASK_NOTIFICATION.exec(text) : null;
+  if (!m) return null;
+  const summary = /<summary>([^]*?)<\/summary>/.exec(m[1]);
+  return summary && summary[1].trim() ? summary[1].trim() : 'A background task finished.';
 }
 
 function userBlocksText(content) {

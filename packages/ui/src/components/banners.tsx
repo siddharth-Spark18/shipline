@@ -72,12 +72,10 @@ function BannerItem({
   banner,
   destructive,
   onDismiss,
-  onOpenHealth,
 }: {
   banner: BannerEvent;
   destructive?: boolean;
   onDismiss: () => void;
-  onOpenHealth?: () => void;
 }) {
   const Icon = banner.kind === 'version' && !destructive ? InfoIcon : TriangleAlertIcon;
   const [confirming, setConfirming] = useState(false);
@@ -114,14 +112,6 @@ function BannerItem({
             <Button size="xs" variant="outline" onClick={() => setConfirming(true)}>
               Trust this repo
             </Button>
-          </>
-        )}
-        {onOpenHealth && (
-          <>
-            {' '}
-            <button type="button" className="underline underline-offset-2" onClick={onOpenHealth}>
-              Open Health
-            </button>
           </>
         )}
       </AlertDescription>
@@ -164,7 +154,7 @@ function BannerItem({
 
 /**
  * SSE `banner` events (version, fail-open, lost-task, usage-limit) plus the version banner built
- * from /api/status. They stay until dismissed. `all` ignores dismissal and drives the Health dot.
+ * from /api/status. They stay until dismissed. `all` ignores dismissal.
  */
 export function useBanners(status: Status | undefined) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -194,12 +184,10 @@ export function Banners({
   banners,
   isDestructive,
   onDismiss,
-  onOpenHealth,
 }: {
   banners: BannerEvent[];
   isDestructive: (b: BannerEvent) => boolean;
   onDismiss: (id: string) => void;
-  onOpenHealth?: () => void;
 }) {
   if (banners.length === 0) return null;
   return (
@@ -210,14 +198,13 @@ export function Banners({
           banner={b}
           destructive={isDestructive(b)}
           onDismiss={() => onDismiss(b.id)}
-          onOpenHealth={onOpenHealth}
         />
       ))}
     </div>
   );
 }
 
-/** What a project's health card shows (Health and Setup build it from the project and its health row). */
+/** What a project's health card shows (built from the project and its health row). */
 export interface HealthCardData {
   repoId: string;
   name: string;

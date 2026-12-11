@@ -460,6 +460,33 @@ describe('task binding', () => {
   });
 });
 
+describe('lost-task banner', () => {
+  test('the banner is per chat, and goes once that chat is bound to a task', async () => {
+    fake.script('lost-task');
+    const since = ev.mark();
+    const id = await startChat(ui, ev);
+    await ev.waitFor(isEventType(id, 'result'), 10_000, since);
+    const banner = await ev.waitFor((e) => e.type === 'banner' && e.data.kind === 'lost-task', 5000, since);
+    assert.equal(banner.data.id, `lost-task:${id}`);
+
+    const m = ev.mark();
+    const r = stage(dir, ['start', '--title', 'Banner goes'], id); // what Claude runs once it tracks the task
+    assert.equal(r.code, 0, r.stderr);
+    const gone = await ev.waitFor((e) => e.type === 'banner' && e.data.id === `lost-task:${id}` && e.data.removed === true, 5000, m);
+    assert.equal(gone.data.id, `lost-task:${id}`);
+
+    // A page that connects now is not sent it again.
+    const late = await openEvents(ui);
+    try {
+      await sleep(300);
+      assert.ok(!late.events.some((e) => e.type === 'banner' && e.data.id === `lost-task:${id}`));
+    } finally {
+      late.close();
+    }
+    await stopChat(ui, ev, id);
+  });
+});
+
 // Teams Phase 1, G: chat-first tasks. A chat remembers every task it bound to (task_dirs, oldest first, no
 // duplicates; task_dir is the current one), and GET /api/chats/<id> returns them as `tasks`, finished ones included.
 describe('chat-first tasks', () => {
@@ -508,7 +535,7 @@ describe('chat-first tasks', () => {
     assert.equal(a.branch, 'feat/first-task');
     assert.deepEqual(a.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
     assert.deepEqual(a.answers, {});
-    assert.deepEqual(a.files.map((f) => f.name), ['manifest.json']);
+    assert.deepEqual(a.files.map((f) => f.name), [], 'the manifest is Shipline state, not a document');
     assert.ok(b.steps.every((st) => st.status === 'done'), 'the finished task is listed');
     // The same Task shape as GET /api/tasks, which lists only unfinished tasks.
     const open = (await api(ui, 'GET', '/api/tasks')).json.tasks;
@@ -1546,6 +1573,45 @@ describe('interrupt and the queue (C1.5, C1.9)', () => {
     });
   });
 
+  test('PR follow-up: Address them queues "Address the new PR feedback" while busy and never replaces a queued message; /pr is null without a watched task', async () => {
+    await withBusyChat(async (id) => {
+      assert.equal((await api(ui, 'GET', `/api/chats/${id}/pr`)).json, null, 'no task, nothing watched');
+      const m = ev.mark();
+      const a = await api(ui, 'POST', `/api/chats/${id}/pr/address`);
+      assert.equal(a.status, 200, a.text);
+      assert.deepEqual([a.json.queued, a.json.sent, a.json.queue.text], [true, false, 'Address the new PR feedback']);
+      await ev.waitFor(isQueue(id, (q) => q && q.text === 'Address the new PR feedback'), 5000, m);
+      // Something is queued already: not replaced.
+      const again = await api(ui, 'POST', `/api/chats/${id}/pr/address`);
+      assert.equal(again.status, 409);
+      assert.equal(again.json.error.code, 'queue-full');
+      assert.equal((await page(id)).json.queue.text, 'Address the new PR feedback');
+      // It goes out once the turn ends, like any queued message.
+      fake.release();
+      await ev.waitFor(isUserEcho(id, 'Address the new PR feedback'), 10_000, m);
+      // Read stdin only after the turn's result: the fake records its input asynchronously, so the echo can come first.
+      await ev.waitFor((e) => isEventType(id, 'result')(e) && e.data.event.result === 'echo: Address the new PR feedback', 10_000, m);
+      assert.deepEqual(stdinTexts(), ['first', 'Address the new PR feedback']);
+    });
+  });
+
+  test('PR follow-up: the close route wants a boolean and refuses a task with no closed PR', async () => {
+    fake.script('normal-turn');
+    const since = ev.mark();
+    const id = await startChat(ui, ev);
+    try {
+      await ev.waitFor(isEventType(id, 'result'), 10_000, since);
+      const bad = await api(ui, 'POST', `/api/chats/${id}/pr/close`, { body: { finish: 'yes' } });
+      assert.equal(bad.status, 400);
+      const none = await api(ui, 'POST', `/api/chats/${id}/pr/close`, { body: { finish: true } });
+      assert.equal(none.status, 409);
+      assert.equal(none.json.error.code, 'pr-not-closed');
+      assert.equal((await api(ui, 'POST', `/api/chats/${id}/pr/address`, { origin: null })).status, 403, 'needs the same Origin as every POST');
+    } finally {
+      await stopChat(ui, ev, id);
+    }
+  });
+
   test('PUT when the chat is idle sends it at once (no queue)', async () => {
     fake.script('normal-turn', { FAKE_CLAUDE_STDIN_OUT: stdinFile() });
     rmSync(stdinFile(), { force: true });
@@ -1606,6 +1672,43 @@ describe('interrupt and the queue (C1.5, C1.9)', () => {
       await ev.waitFor(isEventType(id, 'result'), 10_000, m);
       const sent = readFileSync(stdinFile(), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
       assert.deepEqual(sent[0].message.content.map((b) => b.type), ['image', 'text']);
+      assert.equal((await page(id)).json.queue, null);
+    } finally {
+      await stopChat(ui, ev, id);
+    }
+  });
+
+  test('PR follow-up: Address them on an ended chat queues the message and resumes the chat, which sends it; a failed resume takes it out again', async () => {
+    fake.unrelease();
+    fake.script('normal-turn', { FAKE_CLAUDE_STDIN_OUT: stdinFile() });
+    rmSync(stdinFile(), { force: true });
+    const id = await startChat(ui, ev, 'first');
+    await stopChat(ui, ev, id);
+    // The resume fails (claude is not available): the queued message does not stay behind.
+    const savedBin = process.env.SHIPLINE_CLAUDE_BIN;
+    const savedPath = process.env.PATH;
+    delete process.env.SHIPLINE_CLAUDE_BIN;
+    process.env.PATH = fake.scratch; // no `claude` in here
+    let failed;
+    try {
+      failed = await api(ui, 'POST', `/api/chats/${id}/pr/address`);
+    } finally {
+      process.env.SHIPLINE_CLAUDE_BIN = savedBin;
+      process.env.PATH = savedPath;
+    }
+    assert.equal(failed.status, 412, failed.text);
+    assert.equal(failed.json.error.code, 'claude-missing');
+    assert.equal((await page(id)).json.queue, null, 'the queued message was cleared again');
+    // Claude is available again: queued, resumed and sent.
+    fake.script('normal-turn', { FAKE_CLAUDE_STDIN_OUT: stdinFile() });
+    rmSync(stdinFile(), { force: true });
+    const m = ev.mark();
+    const r = await api(ui, 'POST', `/api/chats/${id}/pr/address`);
+    assert.equal(r.status, 200, r.text);
+    try {
+      await ev.waitFor(isUserEcho(id, 'Address the new PR feedback'), 10_000, m);
+      await ev.waitFor(isEventType(id, 'result'), 10_000, m);
+      assert.deepEqual(stdinTexts(), ['Address the new PR feedback']);
       assert.equal((await page(id)).json.queue, null);
     } finally {
       await stopChat(ui, ev, id);
@@ -1725,7 +1828,7 @@ describe('parallel chats in worktrees', () => {
     const wtList = (await api(wui, 'GET', `/api/repos/${second.json.repoId}/chats`)).json.chats.map((c) => c.id);
     assert.deepEqual(wtList, [second.json.id]);
 
-    // The list for Health, and removal refused while the chat is active.
+    // The list for Setup > Maintenance, and removal refused while the chat is active.
     const list = (await api(wui, 'GET', '/api/worktrees')).json;
     assert.equal(list.length, 1);
     assert.equal(list[0].chatId, second.json.id);

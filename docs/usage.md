@@ -19,7 +19,7 @@ every task, nothing to pick up front, and quick questions don't start a task. Th
 | **Verify** | Checks the result against the acceptance criteria and gives you a step-by-step test plan, then always asks whether to run the QA agent. | `verification.md` |
 | **Self-review** | Reviews the diff (the reviewer agent when installed). | none |
 | **Commit & PR** | Always asks "Ready to commit and raise the PR?", then commits with a clear message and opens the PR. | none |
-| **PR follow-up** | On request: fetches the PR's review comments and CI status with `gh` and addresses them. The task stays open until you say it is merged or done. | none |
+| **PR follow-up** | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, merge conflicts); Claude fixes it, asks before pushing as you chose, and replies on the threads. A merged PR finishes the task. | none |
 
 Each step scales to the size of the task. **A small change** (a typo, a rename, a config or copy tweak, a one-file fix with
 an obvious cause) still goes through the path: Claude states a one-line plan instead of asking for approval and may skip
@@ -28,11 +28,36 @@ steps that don't apply (explore, verify), each with a reason. Claude picks the *
 
 **What Claude asks you.** Two questions have fixed wording and their answers are recorded in the task and shown in its
 panel ("Plan approved by you", "Commit approved"): *Approve this plan and start building?* (Approve / Not yet) and *Ready
-to commit and raise the PR?* (Yes, commit and raise the PR / Not yet). Nothing is blocked by an answer; they are how you
+to commit and raise the PR?* (Yes, commit and raise the PR / Not yet). The PR follow-up has two more (below). Nothing is blocked by an answer; they are how you
 stay in charge. Open questions about the task are asked in chat, in Understand. To change any of this behaviour (no
 wireframes, no plan approval beyond small changes, another PR template), edit `.claude/skills/shipline-workflow/rules.md`,
 which has one `## <Step>` section per step; `stage.mjs` prints a step's section when a task reaches it, so edits take
 effect at once, and `/shipline-setup` can tailor the file with you.
+
+**PR follow-up.** After the PR is raised, Shipline helps with what comes back: review comments (from people and bots),
+failing CI checks and merge conflicts.
+- **`node .shipline/bin/stage.mjs pr-feedback`** (Claude runs it; you can too) finds the PR of the task's branch with
+  `gh` and prints only what is new since its last run: unresolved review threads and comments (id, file and line,
+  author, a human or bot marker, text), reviews that request changes, each failing check with the last 60 lines of its
+  log, and the merge state. What it printed counts as seen. `--all` prints everything still open. At most 30 items per
+  run, then "+N more (run with --all)". Checks that are still running are "pending", not failing. Your own comments and
+  replies are not new feedback. With `gh` missing or signed out it says so and suggests `gh auth login`.
+- **The UI watches** every 2 minutes while it runs, for each open task at the follow-up step whose branch has a PR. New
+  feedback shows as a notice in the task's chat ("PR #12: 3 new comments, 1 failing check, conflicts with main") with
+  **Address them**, the chat's waiting dot in the sidebar, a desktop notification (a toggle, "PR feedback", in the
+  notification settings) and a block in the task panel's follow-up step (the PR, when it was last checked, unresolved
+  threads, failing checks, merge state). **Address them** sends "Address the new PR feedback" to the chat (queued while
+  Claude is working; on a chat that has ended the button reads **Resume and address** and resumes the chat first). Nothing starts on its own, and the watcher only reads: it never marks anything seen.
+- **The fix loop.** Claude runs `pr-feedback`, plans the fixes (and asks first about a change of direction), fixes them
+  and runs `stage.mjs check`. Before the first fix it asks once *Push fixes to the PR as I make them, or ask you before
+  each push?* (Push as you go / Ask before each push), recorded as the task's push mode. With "Ask before each push" it
+  asks *Push these fixes and reply to the comments?* (Yes, push and reply / Not yet) after each round, recorded as "Push
+  approved". It then commits, pushes and replies on each addressed thread. A merge conflict is resolved by merging the
+  base branch into the task branch (after asking), never by rebasing or force-pushing. Claude never resolves threads,
+  approves or merges the PR.
+- **Ending.** When the PR merges, the UI finishes the task ("PR #12 merged, task finished"); in the terminal
+  `pr-feedback` reports the merge and Claude runs `stage.mjs finish`. A PR closed without merging shows "PR #12 was closed"
+  with **Finish task** and **Keep open**. Only GitHub, through `gh`.
 
 **Enforcement.** None for the order of the steps: no hook blocks an edit or a commit because a step isn't done. The
 guardrails still apply in every step, with or without a task (see [Guardrails](guardrails.md)). A config.yml that can't be
@@ -116,8 +141,7 @@ terminal, port or browser tab per repo.
   the first run fills the list from the repos that already have task data. A repo whose folder is gone is greyed out
   as "Folder not found" and can be removed from the list.
 - **Chat-first navigation.** The sidebar (the tab bar on a phone) has the same items in every view: **New chat**,
-  **All projects** (with the number of chats waiting for you across projects), **Setup** and **Health** (a dot for the
-  worst health state), then one flat list of every chat in every project, newest first. Each row shows the title, the
+  **All projects** (with the number of chats waiting for you across projects), **Setup** and **Usage**, then one flat list of every chat in every project, newest first. Each row shows the title, the
   project (plus the worktree folder when it isn't the main worktree), the task type, step dots and a dot when the chat
   waits for you. There is no project switcher: projects are reached through All projects, the project dropdown on New
   chat and the one on Setup, and the chat header names the chat's project (click it to open that project's Setup).
@@ -126,12 +150,87 @@ terminal, port or browser tab per repo.
   stopped with an error you haven't opened), one card per project (worktrees grouped under their repo, with branch,
   state, waiting count, unfinished tasks and a health dot, and **New chat here**, **Setup** and **Remove from list**),
   the unfinished tasks per project, and a one-line health summary. It never opens a repo, so it stays fast with many.
-- **Health** (`#/health`) replaces the old Status row and Diagnostics sheet. *This machine*: the server and CLI
-  versions, Claude (path, signed in, version), Node, port, phone access and the last 50 lines of the server log. *Projects*:
-  one row each with its state, a `config.yml` error, who holds the chat lock and the warning
-  count; expand a row for that project's diagnostics (redacted, safe to paste into a bug report). The dot is red when
-  Claude is missing or signed out, the project needs a reinstall or a newer Shipline, or `config.yml` can't be read;
-  amber when the folder is missing or there are warnings; green otherwise.
+- **Setup > Maintenance** (machine-wide) holds what the old Health page had. *Worktrees*: each chat worktree with its
+  branch, path, disk use, the chat's state and whether it is safe to remove, with **Remove** (refused while its chat
+  runs). *Projects*: every registered repo with **Remove from list**. *This machine*: the server and CLI versions,
+  Claude (path, signed in, version), Node, the GitHub CLI (`gh`) version, port, phone access and the last 50 lines of the server log. The old
+  `#/health` address opens Usage.
+- **Usage** (`#/usage`, also the phone's Usage tab) shows where your Claude tokens go. It covers every Claude session in a
+  registered project on this machine, started from the UI or the terminal. It is an explorer: you slice the numbers and
+  open what's behind them. It shows numbers and the raw transcript, not verdicts.
+  - **Range:** Today, 7 days (the default), 30 days or All time. Days are your local days.
+  - **Project and Group by:** all projects or one, grouped by task, project, step, agent or tool. Clicking a row drills
+    down (a task into its steps, a step into its agents, an agent into its tools, a tool into its targets such as the files
+    it touched or the commands it ran); each drill adds a **chip** you can remove, or **Clear all**. The view is in the
+    address (`#/usage?range=30d&group=tool&repo=...`), so it can be bookmarked and Back steps through the drill-downs.
+  - **Totals:** input, output, cache read and cache write tokens, and the cost. Thinking tokens are part of output (shown
+    as "of it thinking" when Claude Code recorded them) and are never added on top. Cost is **API-equivalent**: what the
+    same tokens would cost at Anthropic's API prices, from a bundled table dated on the page, not a bill. A model with no
+    price shows tokens only, and the page says how many requests the cost leaves out.
+  - **Daily trend:** one bar per day (cost, with the day's tokens in its tooltip). It is drawn as SVG; screen readers get
+    the same numbers as a table. All time starts at the first day with usage.
+  - **The table** has input, output, cache read, cache write, cost, tool calls and requests per row; agents add their
+    runs, tools and targets add errors and the estimated size of their results (characters divided by 4). A tool's
+    tokens and cost are the share of the requests that made its calls (a request with 3 calls gives each a third). On a
+    phone each row is a card; tap it for the rest. **Export CSV** downloads exactly the rows and columns on screen.
+  - **Task page** (`#/usage/task/<project>/<task>`, **Open** on a task row, or **Open usage** in the task panel): the
+    task's title, type and status, a link to its chat, totals, tables by step, agent and tool, and the **transcript by
+    step**: each step's user prompts, Claude's text, thinking, tool calls and results (collapsed, with their estimated
+    tokens and a clear mark on errors) with the token badge of every request. A subagent's run is a collapsed block at the
+    Agent call that started it; open it to read the run (nested runs work the same way). Transcripts are read from the
+    session files only when you open a section, and cut at 2000 entries per section. A session file Claude Code has since
+    deleted shows a note instead. A **No task** row opens the **session page** (`#/usage/session/<project>/<session>`),
+    the same page for one session.
+  - **First open.** A long history is indexed in the background ("Indexing 12 of 40 sessions..."); the totals fill in as it
+    goes and the page refreshes by itself. With nothing in the range it says "No Claude usage in this range."
+  - **How a request finds its task.** From the task's `step_log` and `sessions` in its manifest (written by `stage.mjs`
+    on start, step, skip, resume, finish and abandon): the request belongs to the task whose sessions hold its session,
+    and its step is the last step-log entry before it. A subagent run belongs to the task and step of the Agent call that
+    started it. Tasks started before 3.1.0 have no log, so they are matched through their session binding and git branch,
+    best effort and without a step; the rest lands in "No task". Run `npx @forgeyard/shipline upgrade` to get the new
+    `stage.mjs`.
+  - **What is kept.** `~/.shipline/usage/` holds one small index file per session (token counts, tool names, file paths
+    and Bash commands, never message text or tool output) and a state file; transcripts are read from Claude Code's own
+    files on demand and never copied. Removing a project from the list hides its sessions from the page and keeps their
+    index files.
+- **Task panel usage line.** Every task shows "1.2M tokens · $3.40 API-eq", expandable to the per-step split, with **Open
+  usage** to the task's page.
+- **`npx @forgeyard/shipline usage`** prints the same numbers in the terminal: totals and the rows of the chosen grouping.
+  `--range today|7d|30d|all` (default `7d`), `--group task|project|step|agent|tool` (default `task`), `--repo <path>` for
+  one project, `--json` for machine output. It refreshes the index on every run.
+- **Live review list.** **Live review** in the sidebar (the **Review** tab on a phone, after Usage) lists every task (open,
+  finished and abandoned) and every chat that has no task, across all your projects, newest activity first. Each row shows
+  its title, project, status, last activity, token use and cost, and whether it has a review ("No review yet", or "Reviewed
+  <time> · $X"). Filter by project, search by title, task or chat id, and open any row to its Live review; **All reviews** on
+  the review page brings you back. A chat that ran a task is covered by that task's row.
+- **Live review.** Every task, and every chat that has no task, has a **Live review** page: a **Live review** link in the
+  task panel and in the chat's top bar (a chat that runs a task links to the task's review). On it you talk with Claude about
+  what happened: start from "What happened so far?", "What went wrong?" or "Where did the tokens go?", or ask anything, and
+  follow up. On a wide screen the page has two panes: **What happened** on the left (totals and failed calls, the top agents
+  and tools, and every step with its transcript, refreshed every 30 s while the task runs; **Ask about this** on a step puts
+  a question about it in the composer without sending it) and **Ask Claude** on the right. Below 1024 px (a phone) they are
+  two tabs, and the page opens on **Ask Claude** when there is already a conversation. Each question runs your own `claude -p` (Haiku by default, or Sonnet or Opus) that can only **read**: the
+  Read, Grep and Glob tools, no edits, no shell, no MCP servers, no web. It reads the task's and chat's session transcripts and
+  their subagent transcripts (the session's project folder under `~/.claude/projects/`, which also holds other sessions of the
+  same repo), the task folder (manifest and step log) and the code, so an answer can point at the step, the time and the
+  tool call. **What it can read**, in the page's menu, lists exactly those files. It works while the task is still running: it reads
+  the files as they are when you ask. Nothing runs unless you send a question, and an answer is stopped after 10 minutes.
+  The composer row shows the review's own cost so far (API-equivalent, shown but not limited). The conversation is kept in
+  `~/.shipline/live-review/` (one per task or chat), so you can come back to it; **Stop** ends an answer, and **Start over** in
+  the page's menu removes the conversation. The review runs in its own folder, so it never counts in Usage and never shows
+  as a chat. It is always on and needs Claude Code like the chats do.
+- **Live review: Auto mode.** On the Live review list, **Live review mode** is **On demand** (the default: nothing runs until
+  you ask) or **Auto**. With Auto on, Shipline asks the task's review for a short verdict by itself at three checkpoints: when
+  a task's step ends, when a task finishes or is abandoned, and when a chat turn ends with an error (a usage limit does not
+  count). A chat's checkpoint goes to the review of its latest task, or to its own review when it has no task. Every Auto run
+  uses Haiku, is read-only like any question, and appears in the conversation as an "[Auto review]" question. Checkpoints that
+  arrive while that review is busy are merged into one run. The **Daily cap** (default $2, API-equivalent, from $0.10 to
+  $100) stops Auto runs for the rest of the day once reached; they start again after local midnight, and your own questions
+  are never blocked. The list marks each row **Problem found** (its summary as a tooltip, the title in bold until you open it)
+  or **Auto: OK**, and the sidebar's Live review item (the Review tab on a phone) shows a dot while a problem is unseen;
+  opening the review clears it. Not covered: continuous watching of running tasks, checkpoints that happened while `sl ui`
+  wasn't running or Auto was off (switching Auto on does not review the past), projects `sl ui` hasn't loaded, and queued
+  checkpoints across a server restart.
 - A repo set up with a newer Shipline (or before 1.0) shows a card instead of its pages, and only that repo is
   affected: the others keep working. For a newer one, stop the server and run
   `npx @forgeyard/shipline@<version> ui`.
@@ -210,9 +309,9 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     Otherwise it is unticked with the reason ("3 uncommitted files", "2 commits not pushed"), and ticking it warns again.
     Removal runs `git worktree remove`, deletes `chat/<id>` with `git branch -d` only (an unmerged one is kept and said
     so; the task branch is never deleted), forgets the project and removes the empty `.worktrees` folder.
-  - **Health** has a **Worktrees** section: each chat worktree with its branch, path, disk use, the chat's state and
-    whether it is safe to remove, with **Remove** (refused while its chat runs). A worktree folder you deleted by hand is
-    pruned the next time Health or the project list loads.
+  - **Setup > Maintenance** has a **Worktrees** section: each chat worktree with its branch, path, disk use, the
+    chat's state and whether it is safe to remove, with **Remove** (refused while its chat runs). A worktree folder you
+    deleted by hand is pruned the next time Maintenance or the project list loads.
 - **Review panel.** The task card grows into a wide, full-height panel on the right when you open something in it:
   - **What opens.** A task document (`brief.md`, the plan, `verification.md` as Markdown; `wireframes.html` in a
     sandboxed frame that can run scripts but has no access to Shipline), a changed file's diff (with **Unified** and
@@ -245,7 +344,9 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     continuous rail (done, pending, or skipped with the reason). The current step carries a tinted block with its
     document ("written 2 min ago"), the check results at Test, and "Needs you" while Claude waits for an answer. Its dot
     beats while Claude works and pulses amber while it waits (both off with reduced motion). Once the pull request exists,
-    Commit & PR and PR follow-up show **PR #12 · Open** with its state. In the expanded panel at 720 px or wider the steps
+    Commit & PR and PR follow-up show **PR #12 · Open** with its state; PR follow-up also shows the push mode, when the
+    PR was last checked, the unresolved threads, failing checks and merge state, and **Address them** when there is
+    something new. In the expanded panel at 720 px or wider the steps
     sit on the left and the current step's document (the brief, the plan or the verification; else the plan, else the
     brief) on the right, read-only, with Ask Claude about this.
   - **Changes** shows `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to

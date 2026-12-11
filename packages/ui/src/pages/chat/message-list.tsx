@@ -42,6 +42,7 @@ export function MessageList({
   loadingEarlier,
   onLoadEarlier,
   onSendToClaude,
+  startLabel = 'Start of chat',
 }: {
   items: Item[];
   prompts: PromptEvent[];
@@ -55,6 +56,8 @@ export function MessageList({
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
   onSendToClaude: (text: string) => Promise<boolean>;
+  /** The note above the first entry (the Live review says "Start of review"). */
+  startLabel?: string;
 }) {
   const mobile = useIsMobile();
   const working = busy && prompts.length === 0 && !ended;
@@ -167,7 +170,7 @@ export function MessageList({
             </div>
           )}
           {loaded && !hasEarlier && items.length > 0 && (
-            <p className="text-center text-xs text-muted-foreground">Start of chat</p>
+            <p className="text-center text-xs text-muted-foreground">{startLabel}</p>
           )}
           {loaded && items.length === 0 && !working && (
             <p className="text-sm text-muted-foreground">No messages yet.</p>

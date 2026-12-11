@@ -280,6 +280,10 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   });
   server.requestTimeout = 0;
   server.timeout = 0;
+  // Node closes an idle keep-alive connection after 5 s by default; a browser that sends a POST on it just then gets a
+  // reset it does not retry ("Could not reach the Shipline UI server"). Keep idle connections longer than browsers do.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   // listen first (port 0 picks a free port): the token and cookie name depend on the real port.
   await new Promise((resolve) => {

@@ -13,6 +13,8 @@ const STORE_DENY = 'Shipline: progress and approvals can only change through `st
 const PLAN_Q = 'Approve this plan and start building?';
 const COMMIT_Q = 'Ready to commit and raise the PR?';
 const YES_COMMIT = 'Yes, commit and raise the PR';
+const PUSH_MODE_Q = 'Push fixes to the PR as I make them, or ask you before each push?';
+const PUSH_Q = 'Push these fixes and reply to the comments?';
 
 let dir;
 let store;
@@ -82,6 +84,28 @@ describe('record-answer.mjs (the PostToolUse recorder)', () => {
     assert.equal(manifest(slug).answers.plan.answer, 'Not yet');
     answer(session, PLAN_Q, 'Approve');
     assert.equal(manifest(slug).answers.plan.answer, 'Approve');
+  });
+
+  test('the PR follow-up questions: the push mode is recorded as auto or ask, the push answer by its label', () => {
+    const { session, slug } = startTask();
+    answer(session, PUSH_MODE_Q, 'Ask before each push');
+    let m = manifest(slug);
+    assert.equal(m.answers.push_mode.answer, 'ask');
+    assert.ok(Date.parse(m.answers.push_mode.at) > 0);
+    assert.equal(m.answers.push, undefined);
+    answer(session, PUSH_Q, 'Yes, push and reply');
+    assert.equal(manifest(slug).answers.push.answer, 'Yes, push and reply');
+    answer(session, PUSH_Q, 'Not yet');
+    assert.equal(manifest(slug).answers.push.answer, 'Not yet', 'asked again each fix round: the newest answer replaces the last');
+    answer(session, PUSH_MODE_Q, 'Push as you go');
+    m = manifest(slug);
+    assert.equal(m.answers.push_mode.answer, 'auto');
+    assert.equal(m.answers.plan, undefined, 'the other answers are untouched');
+    // Only the fixed options count.
+    answer(session, PUSH_MODE_Q, 'auto');
+    answer(session, PUSH_Q, 'Yes');
+    assert.equal(manifest(slug).answers.push_mode.answer, 'auto');
+    assert.equal(manifest(slug).answers.push.answer, 'Not yet');
   });
 
   test('only the exact question texts count: other questions, near-misses, other options and free text are ignored', () => {

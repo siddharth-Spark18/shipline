@@ -102,7 +102,7 @@ after(async () => {
 });
 
 describe('reviewArgs', () => {
-  const base = { sessionId: '5a11ed00-0000-4000-8000-000000000001', model: 'haiku', addDirs: ['/a', '/b'], systemPrompt: 'You review.' };
+  const base = { sessionId: '5a11ed00-0000-4000-8000-000000000001', model: 'haiku', addDirs: ['/a', '/b'], systemPromptFile: '/p/prompt.md' };
 
   test('a first question passes --session-id, a later one --resume (never --fork-session)', () => {
     const first = reviewArgs(base);
@@ -121,7 +121,8 @@ describe('reviewArgs', () => {
     assert.equal(a[a.indexOf('--permission-mode') + 1], 'default');
     assert.ok(a.includes('--strict-mcp-config'), 'no MCP servers load');
     assert.deepEqual(a.flatMap((x, i) => (x === '--add-dir' ? [a[i + 1]] : [])), ['/a', '/b']);
-    assert.equal(a[a.indexOf('--append-system-prompt') + 1], 'You review.');
+    assert.equal(a[a.indexOf('--append-system-prompt-file') + 1], '/p/prompt.md');
+    assert.ok(!a.includes('--append-system-prompt'), 'the prompt goes in a file (cmd.exe cuts arguments at a newline)');
     for (const flag of ['--mcp-config', '--permission-prompt-tool', '--allowedTools', '--settings', '--bare']) assert.ok(!a.includes(flag), flag);
   });
 
@@ -231,7 +232,7 @@ describe('POST /api/live-review/message', () => {
     assert.equal(one('--tools'), 'Read,Grep,Glob');
     assert.deepEqual(all('--add-dir').sort(), [projectDirOf(env.root), transcriptFolder(key), env.root].sort());
     for (const flag of ['--mcp-config', '--permission-prompt-tool', '--fork-session', '--allowedTools']) assert.ok(!a.includes(flag), flag);
-    assert.match(one('--append-system-prompt'), new RegExp(`${path.join(projectDirOf(env.root), `${CHAT_SOLO}.jsonl`).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`), 'the system prompt names the exact files');
+    assert.match(readFileSync(one('--append-system-prompt-file'), 'utf8'), new RegExp(`${path.join(projectDirOf(env.root), `${CHAT_SOLO}.jsonl`).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`), 'the system prompt names the exact files');
     assert.equal(realpathSync(runs[0].cwd), realpathSync(reviewCwd()), 'runs in its own folder, not in a repo');
     assert.equal(runs[0].mcpConfig, null);
     const sent = readFileSync(stdinOut, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
@@ -310,7 +311,7 @@ describe('POST /api/live-review/message', () => {
     await ended(key, since);
     const run = fake.runs(argvOut)[0];
     const { one, all } = argvOf(run);
-    assert.match(one('--append-system-prompt'), /No transcript exists yet/);
+    assert.match(readFileSync(one('--append-system-prompt-file'), 'utf8'), /No transcript exists yet/);
     assert.deepEqual(all('--add-dir').sort(), [path.join(tasksDir(env.root), 'fresh'), transcriptFolder(key), env.root].sort());
   });
 
@@ -421,7 +422,7 @@ describe('the readable transcript', () => {
     const { one, all } = argvOf(fake.runs(argvOut)[0]);
     assert.ok(all('--add-dir').includes(transcriptFolder(key)));
     assert.ok(!all('--add-dir').includes(transcriptsDir()), 'not the whole folder');
-    const prompt = one('--append-system-prompt');
+    const prompt = readFileSync(one('--append-system-prompt-file'), 'utf8');
     assert.ok(prompt.includes(`Readable transcript: ${transcriptPath(key)}`), 'listed with its exact path');
     assert.match(prompt, /Read the Readable transcript first/);
     assert.match(prompt, /raw session files only for detail/);

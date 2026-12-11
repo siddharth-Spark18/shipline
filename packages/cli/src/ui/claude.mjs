@@ -202,7 +202,7 @@ export const REVIEW_MODELS = ['haiku', 'sonnet', 'opus'];
 // The argv of one Live review answer (live-review.mjs): a read-only stream-json run. The first question passes
 // --session-id, later ones --resume (never --fork-session). Only Read, Grep and Glob, and only inside the added
 // directories (a read outside them is refused by Claude Code); no MCP servers (--strict-mcp-config without --mcp-config) and no permission prompt tool.
-export function reviewArgs({ sessionId, resume = false, model, addDirs = [], systemPrompt }) {
+export function reviewArgs({ sessionId, resume = false, model, addDirs = [], systemPromptFile }) {
   if (!REVIEW_MODELS.includes(model)) throw new Error(`Unknown review model ${model}`);
   const argv = [
     '-p',
@@ -223,7 +223,8 @@ export function reviewArgs({ sessionId, resume = false, model, addDirs = [], sys
     '--strict-mcp-config', // with no --mcp-config: no MCP server loads
   ];
   for (const dir of addDirs) argv.push('--add-dir', dir);
-  argv.push('--append-system-prompt', systemPrompt);
+  // A file, not the text: on Windows claude is a .cmd run through cmd.exe, which cuts an argument at its first newline.
+  argv.push('--append-system-prompt-file', systemPromptFile);
   return argv;
 }
 

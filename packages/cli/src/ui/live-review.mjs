@@ -64,6 +64,8 @@ export const liveReviewDir = () => path.join(shiplineHome(), 'live-review');
 export const transcriptsDir = () => path.join(liveReviewDir(), 'transcripts');
 export const transcriptFolder = (key) => path.join(transcriptsDir(), key);
 export const transcriptFile = (key) => path.join(transcriptFolder(key), 'transcript.md');
+// The reviewer's system prompt, passed as --append-system-prompt-file (written before every run).
+export const promptFile = (key) => path.join(liveReviewDir(), 'prompts', `${key}.md`);
 export const reviewCwd = () => path.join(liveReviewDir(), 'cwd');
 export const recordFile = (key) => path.join(liveReviewDir(), `${key}.json`);
 
@@ -829,7 +831,14 @@ export function createLiveReview(app, opts = {}) {
 
     mkdirSync(reviewCwd(), { recursive: true });
     const costBefore = reviewCost(sessionId); // before the process exists, so the run's own cost is the difference
-    const argv = reviewArgs({ sessionId, resume, model, addDirs, systemPrompt });
+    writeAtomic(promptFile(key), systemPrompt);
+    const argv = reviewArgs({
+      sessionId,
+      resume,
+      model,
+      addDirs,
+      systemPromptFile: promptFile(key),
+    });
     const spec = startSpec(bin, argv);
     let child;
     try {
@@ -1014,6 +1023,7 @@ export function createLiveReview(app, opts = {}) {
     if (!kept) resolve(target); // nothing of it left: unknown targets are 404 like everywhere else
     rmSync(recordFile(key), { force: true });
     rmSync(transcriptFolder(key), { recursive: true, force: true });
+    rmSync(promptFile(key), { force: true });
     logs.delete(key);
     costs.delete(key);
     if (hooks.onReset) hooks.onReset(key);

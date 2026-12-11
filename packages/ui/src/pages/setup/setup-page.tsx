@@ -12,6 +12,7 @@ import { AgentsSkills } from '@/pages/setup/agents-skills';
 import { PhoneAccess } from '@/pages/setup/phone-access';
 import { ConfigForm } from '@/pages/setup/config-form';
 import { buildEntries } from '@/pages/setup/config-edits';
+import { MaintenancePage } from '@/pages/setup/maintenance-page';
 import { GuardrailsSection } from '@/pages/setup/guardrails-section';
 import { SaveDialog, fileLabel } from '@/pages/setup/save-dialog';
 import { SetupHub, SetupHubSkeleton } from '@/pages/setup/setup-hub';
@@ -37,6 +38,7 @@ const PAGE_TITLE = {
   agents: 'Agents & skills',
   phone: 'Phone access',
   config: 'Commands',
+  maintenance: 'Maintenance',
 } as const;
 
 export default function SetupPage({
@@ -203,6 +205,8 @@ export default function SetupPage({
         return <PhoneAccess />;
       case 'config':
         return <ConfigForm file={data.config} model={config} onChange={setConfig} />;
+      case 'maintenance':
+        return <MaintenancePage />;
     }
   };
 

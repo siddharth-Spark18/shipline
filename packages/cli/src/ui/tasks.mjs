@@ -11,8 +11,9 @@ import {
   fingerprint,
   isStepManifest,
   taskDocPaths,
+  writeJson as packagedWriteJson,
 } from '../../templates/shipline/bin/lib.mjs';
-import { tasksDir } from '../store.mjs';
+import { stateDir, tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
 import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
 import { log } from './log.mjs';
@@ -351,7 +352,7 @@ export async function collectChanges(root) {
 function storeFiles(dir) {
   try {
     return readdirSync(dir, { withFileTypes: true })
-      .filter((d) => d.isFile() && d.name !== 'owner.json') // owner.json is Shipline's own heartbeat, not a task file
+      .filter((d) => d.isFile() && !d.name.endsWith('.json')) // every .json here (manifest.json, owner.json) is Shipline's own state, not a task document
       .map((d) => {
         const st = statSync(path.join(dir, d.name));
         return { name: d.name, size: st.size, mtime: Math.floor(st.mtimeMs) };
@@ -431,6 +432,7 @@ export function makeTaskView(app) {
             return step;
           }),
       answers: answersView(m.answers),
+      followup: followupView(m.followup),
       files: taskFiles(t.dir, root, m),
       checks: t.legacy ? null : checksView(root, m),
       abandoned,
@@ -451,16 +453,84 @@ export function makeTaskView(app) {
   };
 }
 
-// manifest.answers -> { plan?: { answer, at }, commit?: { answer, at } } with only well-formed records.
+// manifest.answers -> { plan?, commit?, push_mode?, push? }, each { answer, at }, with only well-formed records. The push
+// mode's answer is "auto" or "ask".
 function answersView(a) {
   const out = {};
   if (!a || typeof a !== 'object') return out;
-  for (const k of ['plan', 'commit']) {
+  for (const k of ['plan', 'commit', 'push_mode', 'push']) {
     const r = a[k];
     if (r && typeof r === 'object' && typeof r.answer === 'string')
       out[k] = { answer: r.answer, at: r.at ?? null };
   }
   return out;
+}
+
+// manifest.followup -> { pr: { number, url } | null, lastChecked } for the task panel (the watcher's counts come from GET
+// /api/chats/:id/pr), or null before `stage.mjs pr-feedback` found the PR.
+function followupView(f) {
+  if (!f || typeof f !== 'object') return null;
+  const pr =
+    f.pr &&
+    typeof f.pr === 'object' &&
+    Number.isInteger(f.pr.number) &&
+    typeof f.pr.url === 'string'
+      ? { number: f.pr.number, url: f.pr.url }
+      : null;
+  return { pr, lastChecked: typeof f.lastChecked === 'string' ? f.lastChecked : null };
+}
+
+// Finishes an open task the way `stage.mjs finish` does, with the repo's own vendored `finishTask` (one implementation),
+// records the PR in `followup`, and releases the sessions bound to it (they keep it as `last_task`, like `finish`).
+// Used when the PR merged or the developer chose Finish task. false when the repo's templates are too old to export
+// finishTask, or the task isn't an open task of this repo's store.
+export function finishTaskFromUi(app, dir, { pr } = {}) {
+  const lib = app.repo.lib;
+  if (!lib || typeof lib.finishTask !== 'function') return false;
+  const root = app.repo.root;
+  const inStore = resolveInsideStore(root, path.resolve(dir));
+  if (!inStore || inStore.missing) return false;
+  const m = readManifest(inStore.real);
+  if (!isStepManifest(m) || m.complete || m.abandoned) return false;
+  const at = new Date().toISOString();
+  lib.finishTask(m, at);
+  // The step log (3.1 templates; older ones have no helper): a finish with no session, done by the UI server.
+  if (typeof lib.logStepEvent === 'function')
+    lib.logStepEvent(m, {
+      step: 'followup',
+      event: 'finish',
+      at,
+      session: null,
+      cwd: root,
+      via: 'ui',
+    });
+  if (pr)
+    m.followup = {
+      ...(m.followup && typeof m.followup === 'object' ? m.followup : {}),
+      pr,
+      lastChecked: at,
+    };
+  m.task.updated = at;
+  (typeof lib.writeJson === 'function' ? lib.writeJson : packagedWriteJson)(
+    path.join(inStore.real, 'manifest.json'),
+    m,
+  );
+  try {
+    for (const f of readdirSync(stateDir(root))) {
+      if (!f.endsWith('.json')) continue;
+      const file = path.join(stateDir(root), f);
+      const st = JSON.parse(readFileSync(file, 'utf8'));
+      if (st && typeof st.task_dir === 'string' && path.resolve(st.task_dir) === path.resolve(dir))
+        (typeof lib.writeJson === 'function' ? lib.writeJson : packagedWriteJson)(file, {
+          session_id: st.session_id,
+          last_task: st.task_dir,
+        });
+    }
+  } catch {
+    // No session state to release.
+  }
+  log('task-finished', { dir, via: 'ui' });
+  return true;
 }
 
 // The tasks a chat has worked on, in order: its task_dirs resolved to the GET /api/tasks Task shape, finished tasks

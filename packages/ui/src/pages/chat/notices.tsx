@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import {
   BanIcon,
   BellIcon,
   BellRingIcon,
   CopyIcon,
   GaugeIcon,
+  GitPullRequestIcon,
   HandIcon,
   InfoIcon,
   OctagonAlertIcon,
@@ -21,7 +22,10 @@ import {
   notificationsSupported,
   useNotifyState,
 } from '@/lib/notifications';
-import type { QueuedMessage } from '@/lib/types';
+import type { PrFollowup, QueuedMessage } from '@/lib/types';
+import { useChatUsage } from '@/lib/queries';
+import { usageSessionHash } from '@/lib/routes';
+import { cacheWrite, fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
 import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import type { ChatResult, NoticeLevel } from '@/pages/chat/timeline';
@@ -179,17 +183,66 @@ export function LockHeldNotice({ heldBy, message }: { heldBy: unknown; message: 
   );
 }
 
-/** The cost and usage line under the chat, from the latest `result` event. */
-export function ResultLine({ result }: { result: ChatResult }) {
-  const parts: string[] = [];
-  if (result.costUsd !== undefined) parts.push(`$${result.costUsd.toFixed(4)}`);
-  if (result.inputTokens !== undefined || result.outputTokens !== undefined) {
-    parts.push(`${result.inputTokens ?? 0} in / ${result.outputTokens ?? 0} out tokens`);
+/**
+ * The usage line under the chat: the whole chat's tokens and API-equivalent cost from the usage index, refreshed when a
+ * turn ends, then the last turn's duration and turns. Until the index has the session, the cost is the last `result`'s
+ * (Claude's running total for the session) and the token counts are left out: a result's own counts are one turn's,
+ * without the cache.
+ */
+export function ChatUsageLine({
+  chatId,
+  repoId,
+  result,
+  busy = false,
+}: {
+  chatId: string;
+  repoId: string | null;
+  result: ChatResult | null;
+  busy?: boolean;
+}) {
+  const usage = useChatUsage(repoId, chatId, busy);
+  const { refetch } = usage;
+  useEffect(() => {
+    if (result) void refetch();
+  }, [result, refetch]);
+
+  const t = usage.data?.totals;
+  const chat: string[] = [];
+  if (t && t.requests > 0) {
+    chat.push(fmtCost(t.costUsd));
+    chat.push(
+      `${fmtTokens(totalTokens(t))} tokens (${fmtTokens(t.output)} out · ${fmtTokens(t.cacheRead)} cache read · ${fmtTokens(cacheWrite(t))} cache write · ${fmtTokens(t.input)} in)`,
+    );
+  } else if (result?.costUsd !== undefined) {
+    chat.push(`$${result.costUsd.toFixed(2)}`);
   }
-  if (result.durationMs !== undefined) parts.push(`${(result.durationMs / 1000).toFixed(1)} s`);
-  if (result.turns !== undefined) parts.push(`${result.turns} turns`);
-  if (parts.length === 0) return null;
-  return <p className="text-xs text-muted-foreground">Last turn: {parts.join(' · ')}</p>;
+  const turn: string[] = [];
+  if (result?.durationMs !== undefined) turn.push(`${(result.durationMs / 1000).toFixed(1)} s`);
+  if (result?.turns !== undefined)
+    turn.push(`${result.turns} ${result.turns === 1 ? 'turn' : 'turns'}`);
+  if (chat.length === 0 && turn.length === 0) return null;
+  const href = t && t.requests > 0 && repoId ? usageSessionHash(repoId, chatId) : null;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {chat.length > 0 && (
+        <>
+          <span title="API-equivalent cost of every request in this chat, subagents included">
+            This chat: {chat.join(' · ')}
+          </span>
+          {href && (
+            <>
+              {' · '}
+              <a href={href} className="underline underline-offset-2 hover:text-foreground">
+                Open usage
+              </a>
+            </>
+          )}
+        </>
+      )}
+      {chat.length > 0 && turn.length > 0 && ' · '}
+      {turn.length > 0 && `Last turn: ${turn.join(', ')}`}
+    </p>
+  );
 }
 
 /** A compact summary from history: collapsed, so a long summary does not push the conversation away. */
@@ -272,6 +325,83 @@ export function NotSentNotice({
             Discard
           </Button>
         </div>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+/**
+ * The PR follow-up notice above the composer: new feedback with Address them, a closed PR with Finish task and Keep open,
+ * a merged one (the task was finished). Nothing here starts by itself: every action is a click.
+ */
+export function PrNotice({
+  pr,
+  ended,
+  busy,
+  onAddress,
+  onClose,
+}: {
+  pr: PrFollowup;
+  /** The chat has ended: Address them resumes it first ("Resume and address"). */
+  ended: boolean;
+  busy: boolean;
+  onAddress: () => void;
+  onClose: (finish: boolean) => void;
+}) {
+  if (pr.number === undefined || !pr.state) return null;
+  const link = (
+    <a
+      href={pr.url}
+      target="_blank"
+      rel="noreferrer"
+      className="font-medium text-primary underline underline-offset-2"
+    >
+      PR #{pr.number}
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  );
+  let body: ReactNode = null;
+  let actions: ReactNode = null;
+  if (pr.state === 'merged') {
+    body = pr.finished ? (
+      <>{link} merged, task finished.</>
+    ) : (
+      <>{link} merged: finish the task in the chat.</>
+    );
+  } else if (pr.state === 'closed') {
+    if (pr.kept || pr.finished) return null;
+    body = <>{link} was closed.</>;
+    if (pr.canFinish !== false)
+      actions = (
+        <>
+          <Button size="xs" disabled={busy} onClick={() => onClose(true)}>
+            Finish task
+          </Button>
+          <Button size="xs" variant="outline" disabled={busy} onClick={() => onClose(false)}>
+            Keep open
+          </Button>
+        </>
+      );
+  } else {
+    if (!pr.newCount) return null;
+    body = (
+      <>
+        {link}: {pr.summary}.
+      </>
+    );
+    actions = (
+      <Button size="xs" disabled={busy} onClick={onAddress}>
+        {ended ? 'Resume and address' : 'Address them'}
+      </Button>
+    );
+  }
+  return (
+    <Alert className="border-l-4 border-l-notice-reminder py-2" role="status">
+      <GitPullRequestIcon />
+      <AlertTitle>PR follow-up</AlertTitle>
+      <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <p className="min-w-0 break-words">{body}</p>
+        {actions && <div className="flex gap-2">{actions}</div>}
       </AlertDescription>
     </Alert>
   );

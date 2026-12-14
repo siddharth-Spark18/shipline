@@ -1,13 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ChevronDownIcon } from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from 'cn';
-import { DOT_CLASS, DOT_LABEL } from '@/components/app-sidebar';
-import { HealthCard, STATE_LABEL } from '@/components/banners';
 import { projectLabel } from '@/components/chat-row';
 import { Button } from '@/components/ui/button';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -19,8 +14,7 @@ import {
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import { useHealth, useProjects, useWorktrees } from '@/lib/queries';
-import type { HealthData, Project, ProjectHealthRow, WorktreeRow } from '@/lib/types';
-import { DiagnosticsBody } from '@/pages/diagnostics';
+import type { HealthData, Project, WorktreeRow } from '@/lib/types';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -66,6 +60,7 @@ function MachineSection({ machine }: { machine: HealthData['machine'] }) {
           ['Claude', claudeText],
           ['Claude path', c.path ?? 'not found'],
           ['Node', machine.node],
+          ['GitHub CLI (gh)', machine.gh ?? 'not found'],
           ['Port', String(machine.port)],
           ['Phone access', phoneText(machine.phone)],
         ]}
@@ -182,96 +177,15 @@ function WorktreesSection() {
   );
 }
 
-function ProjectRow({
-  project,
-  row,
-  uiVersion,
-  onRemove,
-}: {
-  project: Project;
-  row: ProjectHealthRow;
-  uiVersion: string;
-  onRemove: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const state = STATE_LABEL[row.state] ?? 'Ready';
-  const facts = [
-    state,
-    row.configError ? 'config error' : null,
-    row.lock ? `chat lock held (pid ${row.lock.pid ?? '?'}, port ${row.lock.port ?? '?'})` : null,
-    row.warnings > 0 ? `${row.warnings} warning${row.warnings === 1 ? '' : 's'}` : null,
-  ].filter(Boolean);
-  const needsCard = row.state !== 'ok' || row.upgradeAvailable;
-  return (
-    <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border bg-card">
-      <CollapsibleTrigger asChild>
-        <button
-          type="button"
-          className="flex min-h-12 w-full min-w-0 items-center gap-2 px-3 py-2 text-left text-sm"
-        >
-          <span
-            role="img"
-            aria-label={DOT_LABEL[row.dot]}
-            title={DOT_LABEL[row.dot]}
-            className={cn('size-2.5 shrink-0 rounded-full', DOT_CLASS[row.dot])}
-          />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate font-medium">
-              {projectLabel(project)}
-              {project.branch ? ` · ${project.branch}` : ''}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">{facts.join(' · ')}</span>
-          </div>
-          <ChevronDownIcon
-            className={cn(
-              'size-4 shrink-0 text-muted-foreground transition-transform',
-              open && 'rotate-180',
-            )}
-            aria-hidden
-          />
-        </button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-3 border-t p-3">
-        {row.configError && (
-          <p className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive break-words">
-            config.yml: {row.configError}
-          </p>
-        )}
-        {needsCard && (
-          <HealthCard
-            health={{
-              repoId: project.id,
-              name: project.name,
-              root: project.root,
-              state: row.state,
-              version: row.version,
-              uiVersion,
-              upgradeAvailable: row.upgradeAvailable,
-              message: row.message,
-            }}
-            onRemove={onRemove}
-          />
-        )}
-        {row.state === 'ok' ? (
-          open && <DiagnosticsBody repoId={project.id} />
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            Diagnostics are available once the project is served.
-          </p>
-        )}
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-/** `#/health`: the machine (server, Claude, Node, phone access, server log) and one row per project. */
-export function HealthPage() {
+/** Projects: the registered repos, each with Remove from list (the folder and its task data stay). */
+function ProjectsSection() {
   const queryClient = useQueryClient();
-  const health = useHealth();
   const projects = useProjects();
+  const [target, setTarget] = useState<Project | null>(null);
   const remove = useMutation({
     mutationFn: (id: string) => api.removeProject(id),
     onSuccess: () => {
+      setTarget(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
       void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
       void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
@@ -279,57 +193,81 @@ export function HealthPage() {
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't remove this project"),
   });
-
-  if (health.isPending) return <p className="p-4 text-sm text-muted-foreground">Loading...</p>;
-  if (health.error || !health.data) {
-    return (
-      <p className="p-4 text-sm text-destructive">
-        {health.error?.message ?? 'Could not load Health.'}
-      </p>
-    );
-  }
-  const { machine, projects: rows } = health.data;
-  const byId = new Map((projects.data ?? []).map((p) => [p.id, p]));
-
+  const rows = (projects.data ?? []).filter((p) => !p.worktreeOf);
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-6 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-muted-foreground">
-          Redacted by the server. Safe to paste into a bug report.
+    <Section title="Projects">
+      {rows.length === 0 ? (
+        <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          No projects yet. Run `shipline init` or `shipline ui` in a repo.
         </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={health.isFetching}
-          onClick={() => void health.refetch()}
-        >
-          Refresh
-        </Button>
-      </div>
-      <MachineSection machine={machine} />
-      <Section title="Projects">
-        {rows.length === 0 ? (
-          <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-            No projects yet. Run `shipline init` or `shipline ui` in a repo.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {rows.map((row) => {
-              const project = byId.get(row.id);
-              return project ? (
-                <ProjectRow
-                  key={row.id}
-                  project={project}
-                  row={row}
-                  uiVersion={machine.uiVersion}
-                  onRemove={(id) => remove.mutate(id)}
-                />
-              ) : null;
-            })}
-          </div>
-        )}
-      </Section>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {rows.map((p) => (
+            <li
+              key={p.id}
+              className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate font-medium">{projectLabel(p)}</span>
+                <span className="font-mono text-xs break-all text-muted-foreground">{p.root}</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={remove.isPending}
+                onClick={() => setTarget(p)}
+              >
+                Remove from list
+                <span className="sr-only"> {projectLabel(p)}</span>
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Dialog open={target !== null} onOpenChange={(open) => !open && setTarget(null)}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>
+              Remove {target ? projectLabel(target) : 'this project'} from the list?
+            </DialogTitle>
+            <DialogDescription>
+              The folder and its task data stay. Run `shipline ui` in it again to add it back.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTarget(null)}>
+              Keep it
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => target && remove.mutate(target.id)}
+            >
+              Remove from list
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Section>
+  );
+}
+
+/** Setup > Maintenance: machine-wide housekeeping (the removed Health page's worktrees, projects and machine facts). */
+export function MaintenancePage() {
+  const health = useHealth();
+  return (
+    <div className="flex max-w-4xl flex-col gap-6">
       <WorktreesSection />
+      <ProjectsSection />
+      {health.isPending ? (
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      ) : health.error || !health.data ? (
+        <p className="text-sm text-destructive" role="alert">
+          {health.error?.message ?? 'Could not load this machine.'}
+        </p>
+      ) : (
+        <MachineSection machine={health.data.machine} />
+      )}
     </div>
   );
 }

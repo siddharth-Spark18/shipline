@@ -3,5 +3,7 @@
   "wireframesDir": ".claude/wireframes",
   "researchDir": ".claude/research",
   "researchReportsDir": ".claude/research",
-  "qaReportsDir": ".claude/qa-reports"
+  "qaReportsDir": ".claude/qa-reports",
+  "testReportsDir": ".claude/test-reports",
+  "reviewsDir": ".claude/reviews"
 }

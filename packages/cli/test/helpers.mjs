@@ -1,6 +1,6 @@
 // Shared helpers for the CLI tests. Not a test file (no test glob matches it). Node 18+, no dependencies.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,6 +162,19 @@ export function fakeClaudeBin() {
   if (!IS_WIN) return FAKE_CLAUDE_MJS;
   const shim = path.join(FIXTURES, 'fake-claude.cmd');
   writeFileSync(shim, '@node "%~dp0fake-claude.mjs" %*\r\n');
+  return shim;
+}
+
+export const FAKE_GH_MJS = path.join(FIXTURES, 'fake-gh.mjs');
+
+// What SHIPLINE_GH_BIN points at: test/fixtures/fake-gh.mjs, or on Windows the fake-gh.cmd shim written next to it.
+export function fakeGhBin() {
+  if (!IS_WIN) {
+    chmodSync(FAKE_GH_MJS, 0o755);
+    return FAKE_GH_MJS;
+  }
+  const shim = path.join(FIXTURES, 'fake-gh.cmd');
+  writeFileSync(shim, '@node "%~dp0fake-gh.mjs" %*\r\n');
   return shim;
 }
 

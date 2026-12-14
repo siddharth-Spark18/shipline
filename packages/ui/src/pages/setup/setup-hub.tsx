@@ -8,7 +8,7 @@ import { AppearanceCard } from '@/pages/setup/appearance-card';
 import { railCounts } from '@/pages/setup/guardrails-section';
 import { isConfigDirty } from '@/pages/setup/config-edits';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { useRemote } from '@/lib/queries';
+import { useRemote, useWorktrees } from '@/lib/queries';
 import { setupSubHash, type SetupSub } from '@/lib/routes';
 import type { ConfigModel, SetupData } from '@/lib/types';
 
@@ -103,7 +103,7 @@ export function SetupHubSkeleton() {
 
 /**
  * Setup's front page: a call to tailor the rules with Claude, then one summary card per area (Commands, Guardrails,
- * Agents & skills, Phone access) and the Appearance card. Every summary comes from data the Setup page already holds.
+ * Agents & skills, Phone access, Maintenance) and the Appearance card. Every summary comes from data the Setup page already holds.
  */
 export function SetupHub({
   repoId,
@@ -126,6 +126,7 @@ export function SetupHub({
 }) {
   const mobile = useIsMobile();
   const remote = useRemote();
+  const worktrees = useWorktrees();
 
   const rails = railCounts(config);
   const protectedPaths = config?.protected_paths?.length ?? 0;
@@ -189,6 +190,14 @@ export function SetupHub({
                 : 'Off, Tailscale needs attention'
             : 'Checking'
         }
+      />
+      <HubCard
+        repoId={repoId}
+        to={{ page: 'maintenance' }}
+        title="Maintenance"
+        mobile={mobile}
+        value={worktrees.data ? plural(worktrees.data.length, 'worktree') : '...'}
+        detail="Worktrees, projects and this machine"
       />
     </>
   );

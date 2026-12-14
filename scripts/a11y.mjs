@@ -255,6 +255,95 @@ async function startServer(env, dir, home, claudeConfig) {
   };
 }
 
+/**
+ * A small Claude session for the Usage pages: a few requests today and yesterday, a repeated read, an error result, an
+ * Agent call with its subagent file (and meta).
+ */
+function writeUsageSession(s, sessionId = 'a11y-usage-session') {
+  const claudeConfig = path.join(path.dirname(s.home), 'claude-config');
+  const dir = path.join(claudeConfig, 'projects', 'a11y-usage');
+  mkdirSync(dir, { recursive: true });
+  const day = 24 * 60 * 60 * 1000;
+  const line = (o) => JSON.stringify({ cwd: s.fixture, sessionId, ...o });
+  const usage = (i, o, cr, c5) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: cr, cache_creation: { ephemeral_5m_input_tokens: c5, ephemeral_1h_input_tokens: 0 } });
+  const lines = [];
+  [2, 1, 0].forEach((ago, n) => {
+    const at = new Date(Date.now() - ago * day - 60_000).toISOString();
+    lines.push(line({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-${n}`, message: { id: `${sessionId}-msg-${n}`, model: n === 1 ? 'claude-sonnet-5-5' : 'claude-opus-5-5', usage: usage(1200 * (n + 1), 800, 40_000 * (n + 1), 3000), content: [{ type: 'tool_use', id: `tool-${n}`, name: 'Read', input: { file_path: 'README.md' } }] } }));
+    lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tool-${n}`, content: 'x'.repeat(n === 2 ? 120_000 : 400) }] } }));
+  });
+  const at = new Date(Date.now() - 30_000).toISOString();
+  lines.push(line({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-agent`, message: { id: `${sessionId}-msg-agent`, model: 'claude-opus-5-5', usage: usage(900, 300, 20_000, 0), content: [{ type: 'tool_use', id: 'tool-agent', name: 'Agent', input: { description: 'Look around', subagent_type: 'Explore' } }] } }));
+  lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-agent', content: 'Found it.', is_error: false }] } }));
+  lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-0', content: 'No such file', is_error: true }] } }));
+  writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
+  const sub = path.join(dir, sessionId, 'subagents');
+  mkdirSync(sub, { recursive: true });
+  const subLine = (o) => JSON.stringify({ cwd: s.fixture, sessionId, isSidechain: true, agentId: 'a1', ...o });
+  writeFileSync(
+    path.join(sub, 'agent-a1.jsonl'),
+    [
+      subLine({ type: 'user', timestamp: at, message: { role: 'user', content: 'Look around' } }),
+      subLine({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-sub`, message: { id: `${sessionId}-msg-sub`, model: 'claude-haiku-4-5', usage: usage(300, 100, 5000, 0), content: [{ type: 'tool_use', id: 'tool-sub', name: 'Grep', input: { pattern: 'usage' } }] } }),
+      subLine({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-sub', content: 'src/a.js:1:usage' }] } }),
+    ].join('\n') + '\n',
+  );
+  writeFileSync(path.join(sub, 'agent-a1.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Look around', toolUseId: 'tool-agent' }));
+}
+
+/**
+ * A stored Live review of the chat s.chatId: the record and the review session's own JSONL (a question, an answer with a Read
+ * call and its result, and the final text), where Claude Code would have written them. `auto` is the record's Auto verdict.
+ */
+function writeLiveReview(s, auto = null) {
+  const claudeConfig = path.join(path.dirname(s.home), 'claude-config');
+  const dir = path.join(claudeConfig, 'projects', 'a11y-live-review');
+  mkdirSync(dir, { recursive: true });
+  const sessionId = '5a11ed00-0000-4000-8000-000000000001';
+  const key = `chat~${s.repoId}~${s.chatId}`;
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const line = (o) => JSON.stringify({ sessionId, cwd: path.join(s.home, 'live-review', 'cwd'), timestamp: at, ...o });
+  writeFileSync(
+    path.join(dir, `${sessionId}.jsonl`),
+    [
+      line({ type: 'user', uuid: 'r-u1', message: { role: 'user', content: 'What went wrong?' } }),
+      line({
+        type: 'assistant',
+        uuid: 'r-a1',
+        requestId: 'req-r1',
+        message: {
+          id: 'msg-r1',
+          model: 'claude-haiku-4-5',
+          usage: { input_tokens: 2400, output_tokens: 160, cache_read_input_tokens: 9000, cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 0 } },
+          content: [
+            { type: 'text', text: 'I will look at the chat transcript first.' },
+            { type: 'tool_use', id: 'r-tool-1', name: 'Read', input: { file_path: 'README.md' } },
+          ],
+        },
+      }),
+      line({ type: 'user', uuid: 'r-u2', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r-tool-1', content: '# Todo app' }] } }),
+      line({
+        type: 'assistant',
+        uuid: 'r-a2',
+        requestId: 'req-r2',
+        message: {
+          id: 'msg-r2',
+          model: 'claude-haiku-4-5',
+          usage: { input_tokens: 2600, output_tokens: 220, cache_read_input_tokens: 9600, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } },
+          content: [{ type: 'text', text: 'Nothing went wrong in this chat: the turn ended with a result and no tool errors.' }],
+        },
+      }),
+    ].join('\n') + '\n',
+  );
+  const reviews = path.join(s.home, 'live-review');
+  mkdirSync(reviews, { recursive: true });
+  const now = new Date().toISOString();
+  writeFileSync(
+    path.join(reviews, `${key}.json`),
+    JSON.stringify({ version: 1, key, target: { kind: 'chat', repoId: s.repoId, chatId: s.chatId }, sessionId, model: 'haiku', created: now, updated: now, ...(auto ? { auto } : {}) }),
+  );
+}
+
 // ---------- axe ----------
 
 const violations = []; // { page, viewport, combo, rule, impact, help, target, summary }
@@ -485,11 +574,120 @@ function scenarios(ctx) {
         },
       },
       {
-        name: 'health',
+        name: 'setup maintenance',
         phone: true,
         async run(page, s) {
-          await go(page, s, '#/health');
+          await go(page, s, `#/setup/${s.repoId}/maintenance`);
           await page.waitForSelector('text=This machine');
+        },
+      },
+      {
+        name: 'usage explorer, by task',
+        phone: true,
+        async run(page, s) {
+          writeUsageSession(s);
+          await go(page, s, '#/usage?range=7d&group=task');
+          await page.waitForSelector('text=API-equivalent cost');
+          await page.waitForSelector('text=Daily trend');
+        },
+      },
+      {
+        name: 'usage explorer, by tool with filter chips',
+        phone: true,
+        async run(page, s) {
+          writeUsageSession(s);
+          await go(page, s, `#/usage?range=all&group=tool&repo=${s.repoId}`);
+          // A phone shows each row as a collapsed card: open the first to check its tool columns too.
+          if (page.viewportSize().width < 768) {
+            await page.locator('li button[aria-expanded="false"]').first().click();
+          }
+          await page.waitForSelector('text=Est. result tokens', { state: 'attached' });
+          await page.waitForSelector('[aria-label="Filters"]');
+        },
+      },
+      {
+        name: 'usage session page, subagent block open',
+        phone: true,
+        async run(page, s) {
+          writeUsageSession(s);
+          await go(page, s, `#/usage/session/${s.repoId}/a11y-usage-session`);
+          await page.waitForSelector('text=By agent');
+          await page.getByRole('button', { name: /The whole session/ }).click();
+          await page.getByRole('button', { name: /Explore/ }).click();
+          await page.waitForSelector('text=Grep');
+        },
+      },
+      {
+        name: 'live review, empty',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
+          // Below `lg` the page opens on "What happened" when there is no conversation yet.
+          if (page.viewportSize().width < 1024) await page.getByRole('tab', { name: 'Ask Claude' }).click();
+          await page.waitForSelector('text=What happened so far?');
+          await page.waitForSelector('[aria-label="Ask a question about this review"]');
+        },
+      },
+      {
+        name: 'live review, with a stored conversation',
+        phone: true,
+        async run(page, s) {
+          writeLiveReview(s);
+          await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
+          await page.waitForSelector('text=Nothing went wrong in this chat');
+          await page.waitForSelector('text=Review cost so far');
+          await page.getByRole('button', { name: 'More' }).click();
+          await page.getByRole('menuitem', { name: 'What it can read' }).click();
+          await page.waitForSelector('text=Code:');
+        },
+      },
+      {
+        name: 'live review, Ask Claude tab on the phone',
+        phoneOnly: true,
+        async run(page, s) {
+          await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
+          await page.getByRole('tab', { name: 'Ask Claude' }).click();
+          await page.waitForSelector('[aria-label="Ask a question about this review"]');
+        },
+      },
+      {
+        name: 'live review, a transcript section open in What happened',
+        phone: true,
+        async run(page, s) {
+          writeUsageSession(s, s.chatId);
+          await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
+          if (page.viewportSize().width < 1024) await page.getByRole('tab', { name: 'What happened' }).click();
+          await page.getByRole('button', { name: /The whole session/ }).click();
+          await page.waitForSelector('[aria-label="Loading the transcript"]', { state: 'detached' });
+          await page.waitForSelector('[aria-label="Ask about this chat"]');
+        },
+      },
+      {
+        name: 'live review list, with items',
+        phone: true,
+        // After the two review scenarios: the empty one needs the chat without a stored review.
+        async run(page, s) {
+          writeUsageSession(s);
+          writeLiveReview(s);
+          await go(page, s, '#/review');
+          await page.waitForSelector('[aria-label="Tasks and chats"]');
+          await page.waitForSelector('text=Reviewed', { state: 'attached' });
+        },
+      },
+      {
+        name: 'live review list, Auto on with a problem found',
+        phone: true,
+        // After the list scenario above; the settings file stays for the scenarios after it.
+        async run(page, s) {
+          writeUsageSession(s);
+          writeLiveReview(s, { at: new Date().toISOString(), verdict: 'problem', summary: 'Two tool calls failed in a row', unseen: true });
+          writeFileSync(path.join(s.home, 'live-review', 'settings.json'), JSON.stringify({ mode: 'auto', dailyCapUsd: 2 }));
+          await go(page, s, '#/review');
+          await page.waitForSelector('[aria-label="Tasks and chats"]');
+          await page.waitForSelector('text=Problem found');
+          await page.waitForSelector('text=Daily cap $');
+          await page.waitForSelector('text=Spent today');
+          await page.waitForSelector('text=problem found)', { state: 'attached' });
         },
       },
       {
@@ -1048,10 +1246,10 @@ function scenarios(ctx) {
         },
       },
       {
-        name: 'health with a worktree listed',
+        name: 'setup maintenance with a worktree listed',
         phone: true,
         async run(page, s) {
-          await go(page, s, '#/health');
+          await go(page, s, `#/setup/${s.repoId}/maintenance`);
           await page.waitForSelector('text=/chat\\/[0-9a-f]{6}/');
         },
       },

@@ -6,6 +6,7 @@ export const WAITING_LABEL: Record<WaitingReason, string> = {
   permission: 'Permission needed',
   question: 'Question waiting',
   error: 'Stopped with an error',
+  pr: 'PR feedback waiting',
 };
 
 /** Newest activity first (the server sends it that way; this keeps a list that was patched in place in order). */

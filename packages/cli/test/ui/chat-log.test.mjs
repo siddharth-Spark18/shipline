@@ -207,6 +207,13 @@ describe('live events folded into entries', () => {
     assert.deepEqual(out.map((e) => e.type), ['result']);
   });
 
+  test('a background task notification becomes one info notice with its summary', () => {
+    const f = createFolder(createChatLog());
+    const content = '<task-notification>\n<task-id>a1</task-id>\n<summary>Agent "Wireframes" finished</summary>\n</task-notification>';
+    const out = f.ingest({ type: 'user', message: { role: 'user', content } });
+    assert.deepEqual(out.map((e) => [e.type, e.level, e.text]), [['notice', 'info', 'Agent "Wireframes" finished']]);
+  });
+
   test('a replayed local command output is not a message', () => {
     const f = createFolder(createChatLog());
     assert.deepEqual(f.ingest({ type: 'user', isReplay: true, message: { role: 'user', content: '<local-command-stdout>Set model</local-command-stdout>' } }), []);

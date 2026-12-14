@@ -1,33 +1,33 @@
 import {
-  HeartPulseIcon,
+  ChartColumnIcon,
   LayoutDashboardIcon,
   MessageSquareIcon,
+  MessageSquareTextIcon,
   PlusIcon,
   SettingsIcon,
 } from 'lucide-react';
 import { cn } from 'cn';
-import { DOT_CLASS, DOT_LABEL } from '@/components/app-sidebar';
-import type { HealthDot } from '@/lib/types';
+import { useLiveReviewSettings } from '@/lib/queries';
 
-export type MobileTab = 'all' | 'chats' | 'new' | 'setup' | 'health';
+export type MobileTab = 'all' | 'chats' | 'new' | 'setup' | 'usage' | 'review';
 
 const TABS: { tab: MobileTab; label: string; icon: typeof MessageSquareIcon }[] = [
   { tab: 'all', label: 'All', icon: LayoutDashboardIcon },
   { tab: 'chats', label: 'Chats', icon: MessageSquareIcon },
   { tab: 'new', label: 'New', icon: PlusIcon },
   { tab: 'setup', label: 'Setup', icon: SettingsIcon },
-  { tab: 'health', label: 'Health', icon: HeartPulseIcon },
+  { tab: 'usage', label: 'Usage', icon: ChartColumnIcon },
+  { tab: 'review', label: 'Review', icon: MessageSquareTextIcon },
 ];
 
 /**
- * The phone's navigation: All / Chats / New / Setup / Health, the same items as the laptop's sidebar. All shows how many
- * chats wait for you across projects, Health the worst health state. Hidden while the on-screen keyboard is open; the
+ * The phone's navigation: All / Chats / New / Setup / Usage / Review, the same items as the laptop's sidebar. All shows how many
+ * chats wait for you across projects. Hidden while the on-screen keyboard is open; the
  * bottom padding keeps it clear of the home indicator.
  */
 export function MobileTabBar({
   active,
   waitingTotal,
-  healthDot,
   hidden,
   onSelect,
 }: {
@@ -35,10 +35,10 @@ export function MobileTabBar({
   active: MobileTab | null;
   /** Chats waiting for you, across all projects. */
   waitingTotal: number;
-  healthDot: HealthDot | null;
   hidden: boolean;
   onSelect: (tab: MobileTab) => void;
 }) {
+  const unseenProblems = useLiveReviewSettings().data?.unseenProblems ?? 0;
   if (hidden) return null;
   return (
     <nav
@@ -66,15 +66,16 @@ export function MobileTabBar({
                 {waitingTotal}
               </span>
             )}
-            {tab === 'health' && healthDot && (
-              <span
-                role="img"
-                aria-label={DOT_LABEL[healthDot]}
-                className={cn(
-                  'absolute -top-1 -right-2 size-2.5 rounded-full ring-2 ring-background',
-                  DOT_CLASS[healthDot],
-                )}
-              />
+            {tab === 'review' && unseenProblems > 0 && (
+              <>
+                <span
+                  aria-hidden
+                  className="absolute -top-0.5 -right-1.5 size-2.5 rounded-full bg-destructive"
+                />
+                <span className="sr-only">
+                  {`(${unseenProblems} ${unseenProblems === 1 ? 'problem' : 'problems'} found)`}
+                </span>
+              </>
             )}
           </span>
           {label}

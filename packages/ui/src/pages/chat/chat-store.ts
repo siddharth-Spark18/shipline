@@ -85,7 +85,7 @@ const EMPTY: ChatLive = {
   shells: [],
 };
 
-type SyncReason = 'gap' | 'epoch';
+export type SyncReason = 'gap' | 'epoch';
 type SyncListener = (chatId: string, reason: SyncReason) => void;
 const syncListeners = new Set<SyncListener>();
 
@@ -104,8 +104,8 @@ function update(id: string, fn: (s: ChatLive) => Partial<ChatLive>) {
   listeners.forEach((l) => l());
 }
 
-/** Puts `e` at its pos: replaces the entry there, or goes in order. `entries` is a copy the caller owns. */
-function put(entries: ChatEntry[], e: ChatEntry) {
+/** Puts `e` at its pos: replaces the entry there, or goes in order. `entries` is a copy the caller owns. (Also used by the Live review store.) */
+export function put(entries: ChatEntry[], e: ChatEntry) {
   for (let i = entries.length - 1; i >= 0; i--) {
     if (entries[i].pos === e.pos) {
       entries[i] = e;
@@ -122,10 +122,11 @@ function put(entries: ChatEntry[], e: ChatEntry) {
 /**
  * Folds the entries of one SSE message in. Each one must be the next version: an older one was already applied (a
  * duplicate), a later one means something was missed (`gap`). A text delta needs the entry it grows. Entries of another
- * epoch mean the log was rebuilt (`epoch`).
+ * epoch mean the log was rebuilt (`epoch`). Only reads `loaded`, `epoch`, `version` and `entries` of the state, so the Live review
+ * store (pages/review/live-review-store.ts) folds its entries with it too.
  */
-function foldLive(
-  s: ChatLive,
+export function foldLive(
+  s: Pick<ChatLive, 'loaded' | 'epoch' | 'version' | 'entries'>,
   epoch: string | undefined,
   incoming: ChatEntry[],
 ): { patch: Partial<ChatLive>; sync?: SyncReason } {

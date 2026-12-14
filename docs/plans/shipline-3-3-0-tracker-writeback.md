@@ -1,5 +1,7 @@
 # Shipline 3.3.0, release 4 of 4: posting to the tracker, and waiting for answers
 
+**Unnumbered, later (2026-12-07).** Not part of a numbered release yet; it is scheduled after the releases already planned.
+
 **Status:** Approved
 
 **Release:** 3.3.0 on `release/3-3-0`, after 3.2.0 has merged. INTERFACE stays 3. `stage.mjs` gains a `wait`

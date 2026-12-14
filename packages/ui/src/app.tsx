@@ -15,12 +15,14 @@ import { startChatSync } from '@/lib/chat-sync';
 import { connectEvents, queryKeys } from '@/lib/events';
 import { useChatNotifications, useTitleBadge } from '@/lib/notifications';
 import { usePalette } from '@/lib/palette';
-import { useAccessIssue, useAllChats, useHealth, useProjects } from '@/lib/queries';
+import { useAccessIssue, useAllChats, useProjects } from '@/lib/queries';
 import {
   ALL_HASH,
   CHATS_HASH,
-  HEALTH_HASH,
   NEW_HASH,
+  OLD_HEALTH_HASH,
+  REVIEW_HASH,
+  USAGE_HASH,
   chatHash,
   lastRepo,
   newHash,
@@ -30,15 +32,18 @@ import {
   type Route,
   type SetupSub,
 } from '@/lib/routes';
-import type { ChatListItem, HealthDot, Project } from '@/lib/types';
+import type { ChatListItem, Project } from '@/lib/types';
 import { useChatRepo } from '@/lib/use-chat-selection';
 import SetupPage from '@/pages/setup/setup-page';
 import ChatPage from '@/pages/chat/chat-page';
-import { HealthPage } from '@/pages/health/health-page';
 import { InstallWizard } from '@/pages/install/install-wizard';
 import { OverviewPage } from '@/pages/overview/overview-page';
 import NotPaired from '@/pages/pair/not-paired';
 import PairPage from '@/pages/pair/pair-page';
+import { LiveReviewListPage } from '@/pages/review/live-review-list-page';
+import { LiveReviewPage } from '@/pages/review/live-review-page';
+import { UsageDetailPage } from '@/pages/usage/usage-detail-page';
+import { UsagePage } from '@/pages/usage/usage-page';
 
 /** /pair is the phone's pairing screen (it has no cookie yet); everything else is the app. */
 export default function App() {
@@ -74,6 +79,7 @@ const SETUP_TITLES: Record<SetupSub['page'], string> = {
   agents: 'Setup: Agents & skills',
   phone: 'Setup: Phone access',
   config: 'Setup: Commands',
+  maintenance: 'Setup: Maintenance',
 };
 
 const TITLES: Record<Route['kind'], string> = {
@@ -82,7 +88,11 @@ const TITLES: Record<Route['kind'], string> = {
   new: 'New chat',
   all: 'All projects',
   setup: 'Setup',
-  health: 'Health',
+  usage: 'Usage',
+  'usage-task': 'Usage: task',
+  'usage-session': 'Usage: session',
+  'review-list': 'Live review',
+  review: 'Live review',
   legacy: 'Shipline',
 };
 
@@ -107,6 +117,9 @@ function redirectFor(
   const stateOf = (id: string) => projects.find((p) => p.id === id)?.state;
   switch (route.kind) {
     case 'legacy': {
+      // The old Health page and the removed Setup > Usage page are the Usage explorer now.
+      if (rawHash === OLD_HEALTH_HASH || /^#\/setup\/[0-9a-f]+\/usage\/?(?:[?].*)?$/.test(rawHash))
+        return { to: USAGE_HASH };
       if (route.view === 'chat' && route.chatId) return { to: chatHash(route.chatId) };
       if (route.view === 'setup') {
         const id = known(route.repoId) ?? known(lastRepo());
@@ -131,13 +144,6 @@ function redirectFor(
   }
 }
 
-/** The worst dot across projects. */
-function worstDot(dots: HealthDot[]): HealthDot {
-  if (dots.includes('red')) return 'red';
-  if (dots.includes('amber')) return 'amber';
-  return 'green';
-}
-
 /** Everything the views share. */
 interface Nav {
   projects: Project[];
@@ -152,7 +158,6 @@ function MainApp() {
   const isMobile = useIsMobile();
   const projectsQuery = useProjects();
   const allChats = useAllChats();
-  const health = useHealth();
   usePalette(!issue);
   const [hash, setHash] = useState(() => window.location.hash);
   // Projects seen "Not set up" in this session keep showing the wizard after Install (its last step), until a reload.
@@ -249,9 +254,6 @@ function MainApp() {
 
   const chats: ChatListItem[] = allChats.data ?? [];
   const waitingTotal = chats.filter((c) => c.waiting).length;
-  const healthDot: HealthDot | null = health.data
-    ? worstDot(health.data.projects.map((r) => r.dot))
-    : null;
   // Setup's target: the last project used, else any project.
   const setupTarget = () => {
     const last = lastRepo();
@@ -262,13 +264,13 @@ function MainApp() {
   const newTarget = () => newHash(preset(null));
 
   const sidebarActive: NavItem =
-    route.kind === 'chat' ||
-    route.kind === 'new' ||
-    route.kind === 'all' ||
-    route.kind === 'setup' ||
-    route.kind === 'health'
+    route.kind === 'chat' || route.kind === 'new' || route.kind === 'all' || route.kind === 'setup'
       ? route.kind
-      : 'all';
+      : route.kind === 'usage' || route.kind === 'usage-task' || route.kind === 'usage-session'
+        ? 'usage'
+        : route.kind === 'review' || route.kind === 'review-list'
+          ? 'review'
+          : 'all';
   const selectedChatId = route.kind === 'chat' ? route.chatId : null;
 
   let content: ReactNode;
@@ -280,17 +282,40 @@ function MainApp() {
             onOpenChat={(id) => navigate(chatHash(id))}
             onNewChat={(id) => navigate(newHash(id))}
             onSetup={(id) => navigate(setupHash(id))}
-            onOpenHealth={() => navigate(HEALTH_HASH)}
           />
         </Scroll>
       );
       break;
-    case 'health':
+    case 'usage':
       content = (
         <Scroll>
-          <HealthPage />
+          <UsagePage search={route.search} />
         </Scroll>
       );
+      break;
+    case 'usage-task':
+    case 'usage-session':
+      content = (
+        <Scroll>
+          <UsageDetailPage
+            target={
+              route.kind === 'usage-task'
+                ? { kind: 'task', repoId: route.repoId, slug: route.slug }
+                : { kind: 'session', repoId: route.repoId, sessionId: route.sessionId }
+            }
+          />
+        </Scroll>
+      );
+      break;
+    case 'review-list':
+      content = (
+        <Scroll>
+          <LiveReviewListPage search={route.search} />
+        </Scroll>
+      );
+      break;
+    case 'review':
+      content = <LiveReviewPage key={hash} target={route.target} />;
       break;
     case 'chats':
       content = (
@@ -413,14 +438,17 @@ function MainApp() {
             ? 'new'
             : route.kind === 'setup'
               ? 'setup'
-              : route.kind === 'health'
-                ? 'health'
-                : null;
+              : route.kind === 'usage' ||
+                  route.kind === 'usage-task' ||
+                  route.kind === 'usage-session'
+                ? 'usage'
+                : route.kind === 'review' || route.kind === 'review-list'
+                  ? 'review'
+                  : null;
     return (
       <MobileShell
         tab={tab}
         waitingTotal={waitingTotal}
-        healthDot={healthDot}
         onSelect={(t) =>
           navigate(
             t === 'all'
@@ -431,7 +459,9 @@ function MainApp() {
                   ? newTarget()
                   : t === 'setup'
                     ? setupTarget()
-                    : HEALTH_HASH,
+                    : t === 'review'
+                      ? REVIEW_HASH
+                      : USAGE_HASH,
           )
         }
       >
@@ -448,7 +478,6 @@ function MainApp() {
         projects={projects}
         selectedChatId={selectedChatId}
         waitingTotal={waitingTotal}
-        healthDot={healthDot}
         onNavigate={(t) =>
           navigate(
             typeof t === 'object'
@@ -459,7 +488,9 @@ function MainApp() {
                   ? ALL_HASH
                   : t === 'setup'
                     ? setupTarget()
-                    : HEALTH_HASH,
+                    : t === 'review'
+                      ? REVIEW_HASH
+                      : USAGE_HASH,
           )
         }
       />
@@ -493,13 +524,11 @@ function Scroll({ children }: { children: ReactNode }) {
 function MobileShell({
   tab,
   waitingTotal,
-  healthDot,
   onSelect,
   children,
 }: {
   tab: MobileTab | null;
   waitingTotal: number;
-  healthDot: HealthDot | null;
   onSelect: (tab: MobileTab) => void;
   children: ReactNode;
 }) {
@@ -519,7 +548,6 @@ function MobileShell({
       <MobileTabBar
         active={tab}
         waitingTotal={waitingTotal}
-        healthDot={healthDot}
         hidden={viewport.keyboardOpen}
         onSelect={onSelect}
       />
@@ -553,7 +581,6 @@ function RepoScope({
           banners={banners.visible}
           isDestructive={banners.isDestructive}
           onDismiss={banners.dismiss}
-          onOpenHealth={() => nav.navigate(HEALTH_HASH)}
         />
       )}
       {children(status.data, chats)}

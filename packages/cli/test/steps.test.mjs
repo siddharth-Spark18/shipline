@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { hook, makeRepo, removeDir, stage, storeOf } from './helpers.mjs';
-import { FIXED_QUESTIONS, STEPS, STEP_IDS, TASK_TYPES, moveToStep, newSteps, skipStep, finishTask, stepRules } from '../templates/shipline/bin/lib.mjs';
+import { FIXED_QUESTIONS, STEPS, STEP_IDS, TASK_TYPES, logStepEvent, moveToStep, newSteps, skipStep, finishTask, stepRules } from '../templates/shipline/bin/lib.mjs';
 
 let dir;
 let n = 0;
@@ -356,3 +356,63 @@ describe('the dev app line at Verify (3.0.0 Preview tab)', () => {
     }
   });
 });
+
+describe('the step log and session list (usage attribution)', () => {
+  test('start, step, step --skip and finish append { step, at, session, cwd, event } and list the session once', () => {
+    const { s, slug } = task();
+    assert.equal(step(s, 'explore').code, 0);
+    assert.equal(step(s, 'plan').code, 0);
+    assert.equal(step(s, 'build').code, 0);
+    assert.equal(step(s, 'test', '--skip', 'nothing to test').code, 0, 'skipping a pending step');
+    assert.equal(stage(dir, ['finish'], s).code, 0);
+    const m = manifestOf(slug);
+    assert.deepEqual(m.step_log.map((e) => [e.event, e.step]), [['start', 'understand'], ['step', 'explore'], ['step', 'plan'], ['step', 'build'], ['skip', 'build'], ['finish', 'build']]);
+    for (const e of m.step_log) {
+      assert.equal(e.session, s);
+      assert.equal(e.cwd, realpathSync(dir));
+      assert.ok(Number.isFinite(Date.parse(e.at)));
+      assert.deepEqual(Object.keys(e).sort(), ['at', 'cwd', 'event', 'session', 'step']);
+    }
+    assert.deepEqual(m.sessions, [s]);
+  });
+
+  test('skipping the current step logs the step the task is at afterwards', () => {
+    const { s, slug } = task();
+    step(s, 'explore');
+    assert.equal(step(s, 'explore', '--skip', 'not needed').code, 0);
+    const last = manifestOf(slug).step_log.at(-1);
+    assert.deepEqual([last.event, last.step], ['skip', 'plan']);
+  });
+
+  test('moving back is a `step` entry for the step it returns to', () => {
+    const { s, slug } = task();
+    step(s, 'explore');
+    step(s, 'understand');
+    assert.deepEqual(manifestOf(slug).step_log.map((e) => e.step), ['understand', 'explore', 'understand']);
+  });
+
+  test('a task made before 3.1 (no step_log) gains one from its next command, without a rewrite of the rest', () => {
+    const { s, slug } = task();
+    const file = path.join(storeOf(dir), 'tasks', slug, 'manifest.json');
+    const m = manifestOf(slug);
+    delete m.step_log;
+    delete m.sessions;
+    writeFileSync(file, JSON.stringify(m, null, 2));
+    step(s, 'explore');
+    const after = manifestOf(slug);
+    assert.deepEqual(after.step_log.map((e) => e.event), ['step']);
+    assert.deepEqual(after.sessions, [s]);
+  });
+
+  test('logStepEvent (lib.mjs): the session is listed once, a null session (a UI finish) is logged without one, an unknown event is ignored', () => {
+    const m = { task: {}, steps: [] };
+    logStepEvent(m, { step: 'build', event: 'step', at: 'a', session: 's1', cwd: '/x' });
+    logStepEvent(m, { step: 'build', event: 'step', at: 'b', session: 's1', cwd: '/x' });
+    logStepEvent(m, { step: 'followup', event: 'finish', at: 'c', session: null, cwd: '/x', via: 'ui' });
+    logStepEvent(m, { step: 'build', event: 'nonsense', at: 'd', session: 's2' });
+    assert.deepEqual(m.sessions, ['s1']);
+    assert.equal(m.step_log.length, 3);
+    assert.deepEqual(m.step_log[2], { step: 'followup', at: 'c', session: null, cwd: '/x', event: 'finish', via: 'ui' });
+  });
+});
+

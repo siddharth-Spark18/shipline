@@ -185,10 +185,13 @@ function railDecisions(input, root, cfg) {
   return { deny: denies[0] || null, ask: asks[0] || null };  // each { text, kind, id }
 }
 
-// A session with no task: warn once if the branch belongs to an unfinished task. Never denies, and
-// any error here ends the hook quietly (exit 0).
-function warnIfLostTask(root, sessionId) {
+// A session with no task: warn once if the branch belongs to an unfinished task. Only for an edit: a read, the
+// workflow Skill or `stage.mjs start` itself comes before the session has had a chance to track the task. Never
+// denies, and any error here ends the hook quietly (exit 0).
+const LOST_TASK_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
+function warnIfLostTask(root, sessionId, tool) {
   try {
+    if (!LOST_TASK_TOOLS.has(tool)) return;
     const marker = path.join(stateDir(root), `${safeId(sessionId)}.lost-warned`);
     if (existsSync(marker)) return;
     const branch = currentBranch(root);
@@ -273,7 +276,7 @@ try {
   const session = root && readSession(root, input.session_id);
   if (!session || !session.task_dir) {
     if (pendingAsk) finishAsk();
-    if (root && input.session_id) warnIfLostTask(root, input.session_id);
+    if (root && input.session_id) warnIfLostTask(root, input.session_id, String(input.tool_name || ''));
     quit();
   }
   touchOwner(session.task_dir, input.session_id);

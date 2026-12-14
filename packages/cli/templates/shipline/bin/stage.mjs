@@ -9,10 +9,12 @@
 //   node .shipline/bin/stage.mjs status --all                   (every task in the store, with age and done/abandoned marker)
 //   node .shipline/bin/stage.mjs abandon [--reason "..."] [--task <folder>]   (resume undoes it)
 //   node .shipline/bin/stage.mjs check
+//   node .shipline/bin/stage.mjs pr-feedback [--all]            (at followup: what is new on the task's PR since the last run; --all: everything still open)
 //   node .shipline/bin/stage.mjs explain                        (the last denial or question for this session, and the way past it)
 // The steps are understand, explore, plan, build, test, verify, review, pr and followup. `start` and `step` print the
 // step's `## <Step>` section of .claude/skills/shipline-workflow/rules.md; the plan and pr steps also print the fixed
-// question to ask the developer, whose answer is recorded in the task. Nothing here blocks a step order for the hooks:
+// question to ask the developer, whose answer is recorded in the task (the followup step has two more: the push mode
+// and the push). Nothing here blocks a step order for the hooks:
 // progress is an indicator for the developer. Only the guardrails (guard.mjs) deny or ask.
 // `check` runs the test, lint and build commands from config.yml, records the results in the manifest and prints the
 // scope of the change (test, lint and CI files it edits, files outside the plan's "Files to touch").
@@ -22,9 +24,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import {
   FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, STEPS, TASK_TYPES, MANIFEST_VERSION,
+  PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
+  normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
   findRoot, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
   fingerprint, scopeOf, scopeText, listOpenTasks, listAllTasks, currentBranch, bindSession, writeOwner,
-  activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, newSteps, moveToStep, skipStep, finishTask,
+  activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, newSteps, moveToStep, skipStep, finishTask, logStepEvent,
   stepById, stepRules, taskDocPaths, stepDocument, devServerFor,
 } from './lib.mjs';
 
@@ -69,6 +73,10 @@ try {
 }
 const sessionId = typeof flags.session === 'string' ? flags.session : process.env.SHIPLINE_SESSION;
 const now = () => new Date().toISOString();
+
+// Appends to the manifest's step log (and session list) for the usage analysis; `step` is the step the task is at.
+const logEvent = (manifest, event, step) =>
+  logStepEvent(manifest, { step: step ?? (currentStep(manifest) || {}).id ?? null, event, at: now(), session: sessionId, cwd: root });
 
 const NO_TASK = 'No task in this session. Start one with `stage.mjs start --title …` or resume one (`stage.mjs status --all`).';
 const LEGACY_TASK = 'This task was started on a workflow from Shipline 2.x; start a new task.';
@@ -166,8 +174,16 @@ function questionText(q) {
   ].join('\n');
 }
 
-// The fixed question a step asks, or null.
-const questionFor = (stepId) => Object.values(FIXED_QUESTIONS).find((q) => q.step === stepId) || null;
+// The fixed questions a step asks: [[kind, question]], in order (none for most steps).
+const questionsFor = (stepId) => Object.entries(FIXED_QUESTIONS).filter(([, q]) => q.step === stepId);
+
+// What each question is for, in the step's output.
+const QUESTION_LABEL = {
+  plan: 'Plan approval (skip it for a small change)',
+  commit: 'Commit',
+  push_mode: 'Push mode (ask once, before the first fix of a follow-up)',
+  push: 'Push (ask after the fixes pass `check`; ask again each fix round)',
+};
 
 // A step's guidance: its section of rules.md read now (so /shipline-setup tailoring takes effect), else a built-in line.
 function guidanceFor(stepId) {
@@ -205,8 +221,8 @@ function describeCurrent(taskDir, manifest) {
   if (dev) lines.push(dev);
   lines.push('', guidanceFor(step.id));
   if (Array.isArray(cfg.skills) && cfg.skills.length) lines.push('', `Repo skills you can use: ${cfg.skills.join(', ')}`);
-  const q = questionFor(step.id);
-  if (q) lines.push('', `${step.id === 'plan' ? 'Plan approval (skip it for a small change)' : 'Commit'}: ${questionText(q)}`);
+  for (const [kind, q] of questionsFor(step.id)) lines.push('', `${QUESTION_LABEL[kind]}: ${questionText(q)}`);
+  if (step.id === 'followup') lines.push('', 'What is new on the PR: `node .shipline/bin/stage.mjs pr-feedback` (`--all` for everything still open).');
   lines.push('', 'Move on with `node .shipline/bin/stage.mjs step <id>`; skip a step that does not apply with `step <id> --skip "<reason>"`; `finish` ends the task.');
   return lines.join('\n');
 }
@@ -220,14 +236,18 @@ function stepRows(manifest) {
 function answerLines(manifest) {
   const a = manifest.answers || {};
   const text = (rec, yes, label) => (rec ? `${rec.answer === yes ? label : 'Not yet'} (${rec.at})` : 'not asked yet');
-  return [`Plan approved by you: ${text(a.plan, FIXED_QUESTIONS.plan.options[0], 'yes')}`, `Commit approved: ${text(a.commit, FIXED_QUESTIONS.commit.options[0], 'yes')}`];
+  const lines = [`Plan approved by you: ${text(a.plan, FIXED_QUESTIONS.plan.options[0], 'yes')}`, `Commit approved: ${text(a.commit, FIXED_QUESTIONS.commit.options[0], 'yes')}`];
+  // The follow-up's two answers, once there is one.
+  if (a.push_mode) lines.push(`Push mode: ${a.push_mode.answer === 'auto' ? 'push as I go' : 'ask before each push'} (${a.push_mode.at})`);
+  if (a.push) lines.push(`Push approved: ${text(a.push, FIXED_QUESTIONS.push.options[0], 'yes')}`);
+  return lines;
 }
 
 function statusText(taskDir, manifest) {
   return `Task ${taskDir} (${manifest.task.type})\n${stepRows(manifest).join('\n')}\n${answerLines(manifest).join('\n')}\n\n${describeCurrent(taskDir, manifest)}`;
 }
 
-// The short status: the step list, the two answers, the check results, then the current step and its document.
+// The short status: the step list, the answers, the check results, then the current step and its document.
 // --verbose adds the step's guidance and the full store paths (statusText).
 function shortStatus(taskDir, manifest) {
   const lines = [`Task ${manifest.task.slug} (${manifest.task.type}) branch: ${manifest.task.branch || 'none'}`, ...stepRows(manifest), '', ...answerLines(manifest)];
@@ -248,8 +268,7 @@ function shortStatus(taskDir, manifest) {
   }
   const dev = devLine(step.id);
   if (dev) lines.push(dev);
-  const q = questionFor(cur.id);
-  if (q) lines.push(`Fixed question to ask: "${q.question}" (options: ${q.options.map((o) => `"${o}"`).join(', ')})`);
+  for (const [, q] of questionsFor(cur.id)) lines.push(`Fixed question to ask: "${q.question}" (options: ${q.options.map((o) => `"${o}"`).join(', ')})`);
   lines.push('(--verbose adds the step guidance and full paths)');
   return lines.join('\n');
 }
@@ -338,6 +357,114 @@ function printScope(taskDir, manifest, sc) {
   if (sc.changed === null) return;
   if (sc.sensitive.length) console.log(`  Test, lint and CI files edited:\n${sc.sensitive.map((f) => `    ${f}`).join('\n')}`);
   if (sc.outside_plan && sc.outside_plan.length) console.log(`  Files outside the plan's "Files to touch":\n${sc.outside_plan.map((f) => `    ${f}`).join('\n')}`);
+}
+
+// ---------- PR follow-up ----------
+
+const isObjS = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const firstLine = (t) => String(t || '').trim().split('\n')[0] || 'no details';
+const who = (x) => `${x.author}${x.bot ? ' (bot)' : ' (human)'}`;
+const oneLine = (t) => String(t).replace(/\s+/g, ' ').trim();
+
+// The text `pr-feedback` prints for what is new: reviews, threads, comments, failing checks (with their trimmed logs), the
+// merge state and the checks still running.
+function prFeedbackText(fb, shown, more, logs, all) {
+  const lines = [`PR #${fb.number} ${fb.url} (open, into ${fb.base || '?'}, head ${fb.sha.slice(0, 7) || '?'})`, all ? 'Everything still open (--all):' : 'New since the last run:'];
+  if (shown.conflict) lines.push('', `Merge state: CONFLICTING with ${fb.base || 'the base branch'}. Ask the developer: "PR conflicts with ${fb.base || 'the base branch'}. Merge ${fb.base || 'it'} into this branch and resolve?"`);
+  if (shown.reviews.length) lines.push('', 'Reviews requesting changes:', ...shown.reviews.map((r) => `  [review ${r.id}] ${who(r)}: ${oneLine(r.body) || '(no text)'}`));
+  if (shown.threads.length) {
+    lines.push('', 'Unresolved review threads:');
+    for (const t of shown.threads)
+      lines.push(`  [thread ${t.id}] ${t.path}${t.line ? `:${t.line}` : ''} ${who(t)}${t.replyTo !== null ? `, reply to comment ${t.replyTo}` : ''}${t.replies ? `, ${t.replies} ${t.replies === 1 ? 'reply' : 'replies'}` : ''}: ${oneLine(t.body)}`);
+  }
+  if (shown.comments.length) lines.push('', 'Comments:', ...shown.comments.map((c) => `  [comment ${c.id}] ${who(c)}: ${oneLine(c.body)}`));
+  if (shown.failing.length) {
+    lines.push('', 'Failing checks:');
+    for (const c of shown.failing) {
+      lines.push(`  - ${c.name} (${c.conclusion})${c.url ? ` ${c.url}` : ''}`);
+      const log = logs.get(c.name);
+      if (log && log.length) lines.push(`    last ${log.length} lines of the failing log:`, ...log.map((l) => `    | ${l}`));
+      else lines.push(`    (no log available${c.runId ? '' : ': not a GitHub Actions run'})`);
+    }
+  }
+  if (fb.pending.length) lines.push('', `Checks still running (not failing yet): ${fb.pending.join(', ')}`);
+  if (more > 0) lines.push('', `+${more} more (run with --all)`);
+  if (shown.threads.length || shown.comments.length)
+    lines.push(
+      '',
+      'To reply: a thread with `gh api repos/{owner}/{repo}/pulls/' + fb.number + '/comments/<comment id>/replies -f body="..."`, a general comment with `gh api repos/{owner}/{repo}/issues/' + fb.number + '/comments -f body="..."`.',
+      'Never resolve threads, approve or merge the PR.',
+    );
+  return lines.join('\n');
+}
+
+// `pr-feedback [--all]`: the PR of the task's branch, and what is new on it since the last run. Prints it, then records it as
+// seen in manifest.followup (with the PR number and url the first time). Reads GitHub only, through `gh`.
+function prFeedback(taskDir, manifest) {
+  const fu = isObjS(manifest.followup) ? manifest.followup : {};
+  const branch = manifest.task.branch || '';
+  const target = fu.pr && Number.isInteger(fu.pr.number) ? String(fu.pr.number) : branch;
+  if (!target) die('this task has no branch, so there is no PR to look for.');
+  const view = runGhSync(['pr', 'view', target, '--json', PR_VIEW_FIELDS], { cwd: root });
+  if (view.missing) die('gh is not installed, so the PR cannot be read. Install the GitHub CLI (https://cli.github.com) and run `gh auth login`.');
+  if (view.signedOut) die('gh is not signed in. Run `gh auth login`, then try again.');
+  if (!view.ok) {
+    if (/no pull requests? found/i.test(view.stderr)) {
+      console.log(`No PR for ${branch || target} yet.`);
+      return;
+    }
+    die(`gh could not read the PR: ${firstLine(view.stderr)}`);
+  }
+  let number;
+  try {
+    number = JSON.parse(view.stdout).number;
+  } catch {
+    die('gh printed something that is not a pull request.');
+  }
+  const graphql = runGhSync(['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${number}`, '-f', `query=${PR_THREADS_QUERY}`], { cwd: root });
+  if (graphql.signedOut) die('gh is not signed in. Run `gh auth login`, then try again.');
+  let fb;
+  try {
+    fb = normalizePrFeedback(view.stdout, graphql.ok ? graphql.stdout : null);
+  } catch {
+    die('gh printed something that is not a pull request.');
+  }
+  const at = now();
+  const next = { ...fu, pr: { number: fb.number, url: fb.url }, lastChecked: at };
+  if (fb.state !== 'OPEN') {
+    manifest.followup = next;
+    save(taskDir, manifest);
+    console.log(
+      fb.state === 'MERGED'
+        ? `PR #${fb.number} ${fb.url} was merged. The task is done: run \`node .shipline/bin/stage.mjs finish\`.`
+        : `PR #${fb.number} ${fb.url} was closed without merging. Ask the developer whether to finish the task (\`stage.mjs finish\`) or keep it open.`,
+    );
+    return;
+  }
+  const all = flags.all === true;
+  const fresh = newPrFeedback(fb, fu.seen, { all });
+  const { shown, more } = limitFeedback(fresh);
+  const counts = countNewFeedback(fresh);
+  // The trimmed log of each failing check that is printed, once per run.
+  const logs = new Map();
+  const runs = new Map();
+  for (const c of shown.failing) {
+    if (!c.runId) continue;
+    if (!runs.has(c.runId)) {
+      const r = runGhSync(['run', 'view', c.runId, '--log-failed'], { cwd: root, timeout: 60_000 });
+      runs.set(c.runId, r.ok ? r.stdout : null);
+    }
+    if (runs.get(c.runId)) logs.set(c.name, trimFailedLog(runs.get(c.runId), c.name, PR_LOG_LINES));
+  }
+  if (!graphql.ok) console.log('Note: the review threads could not be read (gh api graphql failed), so only comments, reviews and checks are shown.');
+  if (counts.total === 0) {
+    const open = [fb.threads.length ? `${fb.threads.length} unresolved ${fb.threads.length === 1 ? 'thread' : 'threads'}` : '', fb.failing.length ? `${fb.failing.length} failing ${fb.failing.length === 1 ? 'check' : 'checks'}` : '', fb.conflicting ? 'a merge conflict' : ''].filter(Boolean);
+    console.log(`Nothing new on PR #${fb.number} ${fb.url}${open.length ? `\nStill open, already shown: ${open.join(', ')}. Run with --all to see them.` : ''}${fb.pending.length ? `\nChecks still running: ${fb.pending.join(', ')}` : ''}`);
+  } else console.log(`${prFeedbackText(fb, shown, more, logs, all)}\n\nNew items: ${describeNewFeedback(counts, fb.base)}.`);
+  // Printed items are seen from now on (with --all too: it prints what it prints).
+  next.seen = recordSeen(fu.seen, fb, shown);
+  manifest.followup = next;
+  save(taskDir, manifest);
 }
 
 // ---------- listings ----------
@@ -478,6 +605,7 @@ switch (cmd) {
     };
     mkdirSync(taskDir, { recursive: true });
     bind(taskDir);
+    logEvent(manifest, 'start');
     save(taskDir, manifest);
     if (docs && docs.plan !== `${cfg.plans_dir}/${path.basename(taskDir)}.md`) console.log(`${cfg.plans_dir}/${path.basename(taskDir)}.md or its wireframes already exist; using ${docs.plan}.`);
     if (slug !== baseSlug) console.log(`A task folder for "${baseSlug}" already exists; using ${path.basename(taskDir)}.`);
@@ -494,6 +622,7 @@ switch (cmd) {
     if (flags.skip !== undefined) {
       const r = skipStep(manifest, id, typeof flags.skip === 'string' ? flags.skip : '', now());
       if (!r.ok) die(r.message);
+      logEvent(manifest, 'skip');
       save(taskDir, manifest);
       console.log(`Skipped ${id}: ${manifest.steps.find((s) => s.id === id).reason}\n\n${describeCurrent(taskDir, manifest)}`);
       if (manifest.complete && unbind(taskDir, true)) console.log(`\nTask ${path.basename(taskDir)} is complete; this session is no longer tracking a task.`);
@@ -501,6 +630,7 @@ switch (cmd) {
     }
     const r = moveToStep(manifest, id, now());
     if (!r.ok) die(r.message);
+    logEvent(manifest, 'step', id);
     save(taskDir, manifest);
     console.log(`${r.reopened ? 'Reopened the task at' : 'Now at'} ${stepById(id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
     break;
@@ -511,7 +641,9 @@ switch (cmd) {
     const manifest = load(taskDir);
     if (manifest.abandoned) die(`${path.basename(taskDir)} is abandoned. Resume it first: stage.mjs resume ${path.basename(taskDir)}`);
     if (manifest.complete) die(`${path.basename(taskDir)} is already complete.`);
+    const before = currentStep(manifest);
     finishTask(manifest, now());
+    logEvent(manifest, 'finish', before ? before.id : 'followup');
     save(taskDir, manifest);
     console.log(`Finished ${path.basename(taskDir)}: the current step is done${manifest.steps.some((s) => s.reason === 'Task finished') ? ' and the steps left over are skipped ("Task finished")' : ''}.`);
     if (unbind(taskDir, true)) console.log('This session is no longer tracking a task; the next request is a new task.');
@@ -523,10 +655,9 @@ switch (cmd) {
     const taskDir = resolveTask(pos[1]);
     const manifest = load(taskDir);
     const other = sessionId ? activeOtherOwner(taskDir, sessionId) : null;
-    if (manifest.abandoned) {
-      delete manifest.abandoned;
-      save(taskDir, manifest);
-    }
+    if (manifest.abandoned) delete manifest.abandoned;
+    logEvent(manifest, 'resume');
+    save(taskDir, manifest);
     bind(taskDir);
     if (other) console.log(ownerWarning(other));
     console.log(`Resumed ${taskDir} (${manifest.task.type}).\nSuggested branch: ${manifest.task.branch}\n\n${statusText(taskDir, manifest)}`);
@@ -557,9 +688,18 @@ switch (cmd) {
     if (manifest.complete) die(`${path.basename(taskDir)} is complete; there is nothing to abandon.`);
     const reason = typeof flags.reason === 'string' ? flags.reason.trim() : '';
     manifest.abandoned = { at: now(), reason };
+    logEvent(manifest, 'abandon');
     save(taskDir, manifest);
     unbind(taskDir);
     console.log(`Abandoned ${path.basename(taskDir)}. Resume it any time with stage.mjs resume ${path.basename(taskDir)}.`);
+    break;
+  }
+
+  case 'pr-feedback': {
+    const taskDir = activeTaskDir();
+    const manifest = load(taskDir);
+    if (manifest.abandoned) die(`${path.basename(taskDir)} is abandoned. Resume it first: stage.mjs resume ${path.basename(taskDir)}`);
+    prFeedback(taskDir, manifest);
     break;
   }
 
@@ -603,6 +743,6 @@ switch (cmd) {
   }
 
   default:
-    console.log('usage: stage.mjs start --title "..." [--ticket KEY] [--type feat|fix|chore|docs|refactor] | step <id> [--skip "<reason>"] | finish | resume <task> | status [--all] | abandon [--reason ...] | check | explain');
+    console.log('usage: stage.mjs start --title "..." [--ticket KEY] [--type feat|fix|chore|docs|refactor] | step <id> [--skip "<reason>"] | finish | resume <task> | status [--all] | abandon [--reason ...] | check | pr-feedback [--all] | explain');
     process.exit(cmd ? 1 : 0);
 }

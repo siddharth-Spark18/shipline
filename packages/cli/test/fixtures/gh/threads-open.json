@@ -1,0 +1,51 @@
+{
+  "data": {
+    "viewer": { "login": "dev" },
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id": "PRRT_1",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "src/export.js",
+              "line": 42,
+              "originalLine": 40,
+              "comments": {
+                "totalCount": 2,
+                "nodes": [
+                  { "databaseId": 5001, "body": "This loops forever on an empty list.", "url": "https://github.com/acme/app/pull/12#discussion_r5001", "author": { "login": "alice", "__typename": "User" } },
+                  { "databaseId": 5002, "body": "Agreed.", "url": "https://github.com/acme/app/pull/12#discussion_r5002", "author": { "login": "bob", "__typename": "User" } }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_2",
+              "isResolved": false,
+              "isOutdated": true,
+              "path": "src/util.js",
+              "line": null,
+              "originalLine": 7,
+              "comments": {
+                "totalCount": 1,
+                "nodes": [
+                  { "databaseId": 5003, "body": "Unused import.", "url": "https://github.com/acme/app/pull/12#discussion_r5003", "author": { "login": "copilot-pull-request-reviewer", "__typename": "Bot" } }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_3",
+              "isResolved": true,
+              "isOutdated": false,
+              "path": "src/old.js",
+              "line": 3,
+              "originalLine": 3,
+              "comments": { "totalCount": 1, "nodes": [ { "databaseId": 5004, "body": "Nit, already fixed.", "url": "", "author": { "login": "alice", "__typename": "User" } } ] }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

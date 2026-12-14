@@ -4,6 +4,118 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - 2026-12-11
+
+The INTERFACE stays 3. Run `npx @forgeyard/shipline upgrade` to bring the new templates into a repo; a repo still on 3.0
+templates keeps working: per-step usage and `pr-feedback` need the new templates, everything else doesn't.
+
+### Removed: Health and Diagnostics
+
+- **The Health page and the Diagnostics view are gone,** with the sidebar's Health item and dot, the phone tab bar's Health
+  tab and dot, the per-project diagnostics expand and the "copy diagnostics" action. The diagnostics bundle is dropped, not
+  moved, and `GET /api/diagnostics` is removed. `GET /api/health` stays: the project cards on All projects still show their
+  health dot and attention count. `GET /api/status` stays too (the banners use it).
+- **Setup > Maintenance** (machine-wide) holds what was useful: the chat **Worktrees** list with Remove, the registered
+  **Projects** with Remove from list, and **This machine** (Claude Code, Node, `gh` and Shipline versions).
+- **Usage** takes Health's place in the sidebar and the phone tab bar. An old `#/health` bookmark opens it.
+
+### Documents tab
+
+- **The Documents tab lists documents, not Shipline's state.** `.json` files in a task's folder (manifest.json, owner.json) are no
+  longer in the task's `files`. A "not written yet" row is not shown for a skipped step. Only the workflow documents are listed
+  (brief.md, plan.md, wireframes.html, verification.md); other files in the task folder (qa-report.md, implementation.md) are not.
+
+### Usage explorer
+
+- **The Usage page** (`#/usage`) is an explorer of token use and API-equivalent cost for every Claude session on this machine
+  in a registered project. Pick a range (Today, 7 days, 30 days or All time) and a project, group by task, project, step,
+  agent or tool, and click a row to drill down (task to steps to agents to tools to targets, the files and commands behind a
+  number); each drill is a chip you can remove, and the view lives in the address. Totals (input, output with thinking, cache
+  read and write, cost), a daily trend (plain SVG with a text table for screen readers), a table with tool calls, requests,
+  agent runs and per-tool errors and estimated result sizes (a phone shows cards), and **Export CSV** of exactly what is on
+  screen. Cost is labelled **API-equivalent** (a bundled price table with its date): what the same tokens would cost at API
+  prices, not a bill. It shows numbers and the raw transcript, not verdicts.
+- **Task and session pages** (`#/usage/task/<project>/<task>`, `#/usage/session/<project>/<session>`): totals and tables by
+  step, agent and tool, and the transcript by step (prompts, Claude's text, thinking, tool calls and results with estimated
+  tokens and a mark on errors, and each request's token badge). A subagent's run is a collapsed block where the Agent call
+  started it. Transcripts are read from Claude Code's files only when a section is opened.
+- **The usage index** reads Claude Code's own session files (and their subagent files, with their agent type and
+  description) in `~/.claude/projects` (or `CLAUDE_CONFIG_DIR`) incrementally, in the background, and keeps one small file per
+  session in `~/.shipline/usage/`: token counts, tool names, file paths and Bash commands, never message text or tool output.
+  A session counts once it is matched to a registered project and stays in the history when the worktree is removed. A request
+  repeated across lines or resumed sessions counts once. Older index files are rebuilt once.
+- **Per task and step.** `stage.mjs` keeps a `step_log` and `sessions` list in each task's manifest (written on start, step,
+  skip, resume, finish and abandon). A session that worked on two tasks is split at the step-log boundaries, and a subagent
+  run belongs to the task and step of the call that started it. Tasks started before 3.1.0 are attributed best effort
+  without a step.
+- **The task panel** shows each task's own line, "1.2M tokens · $3.40 API-eq", expandable to the per-step split, with **Open
+  usage**.
+- **`shipline usage [--range today|7d|30d|all] [--group task|project|step|agent|tool] [--repo <path>] [--json]`** refreshes
+  the index and prints the totals and the rows of the grouping.
+### Live review
+
+- **A Live review list across every project.** **Live review** in the sidebar (a **Review** tab on a phone, after Usage) lists
+  every task and every chat without a task, newest first, with status, last activity, usage and review state; filter by
+  project, search, open any row. The review page has an **All reviews** link back (`GET /api/live-review/list`).
+- **Every task, and every chat without a task, has a Live review page** (`#/review/task/<project>/<task>`,
+  `#/review/chat/<project>/<chat>`), opened from the **Live review** link in the task panel and in the chat's top bar. On it
+  you talk with Claude about what happened: starters ("What happened so far?", "What went wrong?", "Where did the tokens
+  go?"), follow-ups, a model picker (Haiku by default), **Stop** and **Start over**. The conversation is kept in
+  `~/.shipline/live-review/`.
+- **Read-only, and only when you ask.** Each question runs your own `claude -p` with the Read, Grep and Glob tools only (no
+  edits, no shell, no MCP, no web) and reads the session transcripts, the subagent transcripts, the task folder and the code,
+  as they are at that moment, so it works while the task is still running. **What it can read** on the page lists the files.
+  In On demand mode nothing runs in the background (Auto mode, below, runs short checks at checkpoints); an answer is stopped after 10 minutes. The review's own cost so far is shown (API-equivalent,
+  not limited). Review sessions run in their own folder, so they never count in Usage and never show as chats.
+- **Live review shows what happened beside the conversation.** The page is two panes on a wide screen (two tabs below 1024
+  px): **What happened** (totals with failed calls, the top agents and tools, and each step with its transcript, refreshed
+  every 30 s while the task runs, plus **Ask about this** to put a question about a step in the composer) next to **Ask
+  Claude**. The header is one compact bar; **What it can read** moved to its menu. `GET /api/usage/task` steps and step rows
+  carry `errors`.
+- **A readable transcript for the reviewer.** Before every question the review writes one readable transcript of the task or
+  chat (all its sessions and subagent runs in time order, with step markers, and each entry's `[file:line]` in the raw
+  file) to `~/.shipline/live-review/transcripts/<review>/transcript.md` (the reviewer is given only that folder), and the reviewer reads it first, so answers are faster, cheaper and better
+  on Haiku. It is listed under **What it can read**.
+- **No false "Task not tracked" on a new chat.** The guard warns about a lost task only on an edit (not on the first read or
+  the workflow Skill), and a chat's banner goes as soon as that chat is bound to a task.
+- **Replaces the development-only "Review with Claude".** Its environment variable, its buttons, the
+  `/api/usage/review*` routes and the `usage-review` event are gone; the old reports under `~/.shipline/usage/reviews/` are
+  deleted when the server starts.
+- **Auto mode.** A switch on the Live review list, **On demand** (default) or **Auto**. With Auto on, a review runs by itself
+  (Haiku, read-only) when a task's step ends, when a task finishes or is abandoned, and when a chat turn ends with an error,
+  and keeps a verdict. Checkpoints that arrive while a review is busy are merged into one run. A daily cap (default $2,
+  API-equivalent) stops Auto runs for the rest of the day. The list shows **Problem found** or **Auto: OK** per row, and the
+  sidebar's Live review item (the phone's Review tab) has a dot while a problem is unseen. New `GET` and `PUT
+  /api/live-review/settings` and the SSE event `live-review-auto`. No catch-up for checkpoints missed while `sl ui` was
+  stopped or Auto was off.
+
+### PR follow-up
+
+- **`stage.mjs pr-feedback [--all]`.** Finds the PR of the task's branch with `gh`, records it in the task, and prints only
+  what is new since its last run: unresolved review threads and comments from people and bots (a bot is an author of type
+  `Bot` or a login ending in `[bot]`), reviews that request changes, failing checks with the last 60 lines of their logs,
+  and the merge state. What it printed is recorded as seen; `--all` prints everything still open, at most 30 items per run.
+  Running checks are "pending", not failing, and your own comments aren't new feedback. With `gh` missing or signed out it
+  exits 1 and suggests `gh auth login`.
+- **The UI watches the PR.** Every 2 minutes, for each open task at the follow-up step whose branch has a PR, `shipline ui`
+  reads it with `gh` (read-only; it never marks anything seen). New feedback shows as a notice in the task's chat ("PR #12:
+  3 new comments, 1 failing check, conflicts with main") with **Address them**, the sidebar's waiting dot, a desktop
+  notification (a new "PR feedback" toggle) and a block in the task panel. **Address them** sends "Address the new PR
+  feedback" to the chat, queued while Claude works. It backs off to 10 minutes after 3 failures in a row and shows "PR checks
+  paused: gh not signed in" when `gh` can't be read.
+- **Ending.** A merged PR finishes the task from the UI ("PR #12 merged, task finished"); a PR closed without merging shows
+  **Finish task** and **Keep open**. In the terminal `pr-feedback` reports the merge and Claude runs `stage.mjs finish`.
+- **Two more recorded answers at the follow-up step:** the push mode ("Push fixes to the PR as I make them, or ask you before
+  each push?", recorded as `auto` or `ask`) and, in ask mode, "Push these fixes and reply to the comments?" (recorded as
+  "Push approved"). The task panel shows both. Nothing is blocked by an answer.
+- **The fix loop** in the workflow skill and `rules.md`: fix, `check`, push, reply on each thread; failing CI is fixed from
+  the log; a merge conflict is resolved by merging the base branch in (after asking), never by rebasing or force-pushing;
+  Claude never resolves threads, approves or merges.
+
+### Setup > Maintenance
+
+- **This machine** shows the installed `gh` version (or "not found"). `GET /api/health` carries it as `machine.gh`.
+
 ## [3.0.0] - 2026-11-30
 
 One standard, guided path replaces the nine workflow files. **The hook contract (INTERFACE) is now 3** and the task

@@ -44,7 +44,7 @@ export function createLogger(file) {
         // Logging must never break the server.
       }
     },
-    // The last n lines, for the diagnostics view.
+    // The last n lines, for GET /api/health's server log.
     tail(n) {
       try {
         return readFileSync(file, 'utf8').split('\n').filter(Boolean).slice(-n);
@@ -82,10 +82,4 @@ export function initLog(root) {
 export function log(event, data = {}) {
   const logger = scope.getStore() || fallback;
   if (logger) logger.log(event, data);
-}
-
-// The last n lines of the current logger.
-export function tail(n) {
-  const logger = scope.getStore() || fallback;
-  return logger ? logger.tail(n) : [];
 }

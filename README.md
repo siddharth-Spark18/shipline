@@ -48,6 +48,15 @@ It reads the ticket if you name one, asks its open questions in chat, asks you t
 lint and build commands, gives you a step-by-step test plan, and always asks "Ready to commit and raise the PR?"
 before it commits. A small change still goes through the path, with a one-line plan instead of an approval.
 
+After the PR is raised, **PR follow-up** keeps going: `stage.mjs pr-feedback` (and the UI, which checks every 2
+minutes) shows new review comments, failing checks and merge conflicts, one click on **Address them** has Claude fix
+them, and after asking it pushes and replies on the threads. A merged PR finishes the task.
+
+**Usage.** The **Usage** page (and `shipline usage` in the terminal) shows where your Claude tokens and their
+API-equivalent cost go. Slice them by task, project, step, agent or tool, drill down to the files and commands behind a
+number, and open a task to read its transcript step by step, subagents included. See
+[Daily use](docs/usage.md#the-browser-ui).
+
 **3. Tailor it.** Run `/shipline-setup` in Claude Code to fit the per-step rules (`.claude/skills/shipline-workflow/rules.md`)
 and the commands to your repo, or edit that file by hand.
 
@@ -70,14 +79,15 @@ npx @forgeyard/shipline ui
 A local page (only on `127.0.0.1`) to chat with Claude in the repo (a calm, document-like chat with tool activity folded
 into quiet lines, and your open Jira tickets to pick from when Jira is connected), answer its questions and permission
 prompts, watch each task's steps, answers, documents and changed files in a floating task card that grows into a wide
-review panel (plans and diffs open there by themselves when they wait for you), run several chats in one repo at once
+review panel (plans and diffs open there by themselves when they wait for you), ask Claude what happened in a task or chat on
+its **Live review** page (it reads the transcripts and the code, read-only, only when you ask), run several chats in one repo at once
 (each extra chat gets its own git worktree), and edit the setup (commands, guardrails, agents and skills). The UI is
 built to WCAG 2.1 AA ([accessibility](docs/accessibility.md)). In a
 repo without Shipline it opens an install screen with one Install button instead. It runs your own `claude` and never sees your credentials.
 
 There is one UI server for every repo on the machine: run `ui` in a second repo and it opens there instead of starting
 another. The sidebar lists every chat across your repos, shows when one is waiting for you, **All projects**
-gives a combined view and **Health** shows what needs attention. See [Daily use](docs/usage.md#the-browser-ui).
+gives a combined view and each project card shows what needs attention. See [Daily use](docs/usage.md#the-browser-ui).
 
 ![Setup](docs/images/setup.png)
 
@@ -112,6 +122,7 @@ reached" are in [Phone access](docs/phone-access.md).
 | `ui` | Opens the local web UI, one server for every repo (a second run hands over to it). `--remote` (phone access), `--port <n>`, `--no-open`, `--dir <path>` |
 | `upgrade` | Updates the installed files to this version (from 2.x it also migrates to the standard path). `--yes`, `--dry-run`, `--force`; `--all` for every registered repo |
 | `uninstall` | Removes what `init` installed. `--yes`, `--dry-run`, `--purge` |
+| `usage` | Token use and API-equivalent cost of your Claude sessions, grouped by task, project, step, agent or tool. `--range today\|7d\|30d\|all`, `--group <by>`, `--repo <path>`, `--json` |
 | `prune` | Removes the task data of repos that no longer exist. `--dry-run`, `--yes` |
 | `relink` | Gives a moved repo the task data of its old path. `--from <old path>`, `--dry-run`, `--dir <path>` |
 

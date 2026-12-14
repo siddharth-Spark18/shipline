@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 import {
-  HeartPulseIcon,
+  ChartColumnIcon,
   LayoutDashboardIcon,
   MonitorIcon,
   MoonIcon,
+  MessageSquareTextIcon,
   PlusIcon,
   SettingsIcon,
   SunIcon,
@@ -30,10 +31,11 @@ import {
 } from '@/components/ui/sidebar';
 import { ChatRow, sortChats } from '@/components/chat-row';
 import { Badge } from '@/components/ui/badge';
+import { useLiveReviewSettings } from '@/lib/queries';
 import type { ChatListItem, HealthDot, Project } from '@/lib/types';
 
-/** The highlighted item: a chat (the list row is highlighted instead), or one of the four fixed items. */
-export type NavItem = 'new' | 'all' | 'setup' | 'health' | 'chat';
+/** The highlighted item: a chat (the list row is highlighted instead), or one of the fixed items. */
+export type NavItem = 'new' | 'all' | 'setup' | 'usage' | 'review' | 'chat';
 
 /** The dot colour classes (the same ones the stage dots and banners use). */
 export const DOT_CLASS: Record<HealthDot, string> = {
@@ -89,7 +91,6 @@ export function AppSidebar({
   projects,
   selectedChatId,
   waitingTotal,
-  healthDot,
   onNavigate,
 }: {
   active: NavItem;
@@ -99,11 +100,10 @@ export function AppSidebar({
   selectedChatId: string | null;
   /** Chats waiting for you, across all projects. */
   waitingTotal: number;
-  /** The worst health state across projects, or null while it loads. */
-  healthDot: HealthDot | null;
-  onNavigate: (target: 'new' | 'all' | 'setup' | 'health' | { chat: string }) => void;
+  onNavigate: (target: 'new' | 'all' | 'setup' | 'usage' | 'review' | { chat: string }) => void;
 }) {
   const { isMobile, setOpenMobile } = useSidebar();
+  const unseenProblems = useLiveReviewSettings().data?.unseenProblems ?? 0;
   const sorted = useMemo(() => sortChats(chats), [chats]);
   const byId = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   // Chats of a project that is gone from the list (or not served) are not listed.
@@ -165,22 +165,34 @@ export function AppSidebar({
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
-                tooltip={healthDot ? `Health: ${DOT_LABEL[healthDot]}` : 'Health'}
+                tooltip="Usage"
                 className={ACTIVE}
-                isActive={active === 'health'}
-                onClick={() => go('health')}
+                isActive={active === 'usage'}
+                onClick={() => go('usage')}
               >
-                <HeartPulseIcon />
-                <span>Health</span>
-                {healthDot && (
-                  <span
-                    role="img"
-                    aria-label={DOT_LABEL[healthDot]}
-                    className={cn(
-                      'ml-auto size-2.5 shrink-0 rounded-full group-data-[collapsible=icon]:hidden',
-                      DOT_CLASS[healthDot],
-                    )}
-                  />
+                <ChartColumnIcon />
+                <span>Usage</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                tooltip="Live review"
+                className={cn('relative', ACTIVE)}
+                isActive={active === 'review'}
+                onClick={() => go('review')}
+              >
+                <MessageSquareTextIcon />
+                <span>Live review</span>
+                {unseenProblems > 0 && (
+                  <>
+                    <span
+                      aria-hidden
+                      className="absolute top-1.5 right-1.5 size-2 rounded-full bg-destructive"
+                    />
+                    <span className="sr-only">
+                      {`(${unseenProblems} ${unseenProblems === 1 ? 'problem' : 'problems'} found)`}
+                    </span>
+                  </>
                 )}
               </SidebarMenuButton>
             </SidebarMenuItem>

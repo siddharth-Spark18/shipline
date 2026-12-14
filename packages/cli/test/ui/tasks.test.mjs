@@ -71,9 +71,7 @@ describe('GET /api/tasks', () => {
     assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Explore', 'Plan', 'Build', 'Test', 'Verify', 'Self-review', 'Commit & PR', 'PR follow-up']);
     assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', null, 'plan.md', null, null, 'verification.md', null, null, null]);
     assert.deepEqual(t.answers, {});
-    assert.deepEqual(t.files.map((f) => f.name), ['manifest.json']);
-    assert.equal(typeof t.files[0].size, 'number');
-    assert.equal(typeof t.files[0].mtime, 'number');
+    assert.deepEqual(t.files, []); // manifest.json is Shipline's own state, not listed
     assert.equal(t.legacy, undefined);
     // The task lives in the store, so starting it changes nothing in the repo (success criterion 2).
     assert.deepEqual(r.json.changes, []);
@@ -101,6 +99,36 @@ describe('GET /api/tasks', () => {
     r = await api(ui, 'GET', '/api/tasks');
     assert.deepEqual(r.json.tasks.map((t) => t.slug), ['add-export'], 'a finished task is not listed');
     rmSync(path.join(storeOf(dir), 'tasks', 'quick'), { recursive: true });
+  });
+
+  test('PR follow-up: the push answers and the recorded PR are on the task (followup is null before pr-feedback ran)', async () => {
+    assert.equal(stage(dir, ['start', '--title', 'Follow up'], 's-fu').code, 0);
+    const slug = 'follow-up';
+    let t = (await api(ui, 'GET', '/api/tasks')).json.tasks.find((x) => x.slug === slug);
+    assert.equal(t.followup, null);
+    const answered = (question, label) =>
+      hook(dir, 'record-answer.mjs', {
+        session_id: 's-fu',
+        cwd: dir,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'AskUserQuestion',
+        tool_input: { questions: [{ question, header: 'Shipline', options: [{ label }], multiSelect: false }] },
+        tool_response: { answers: { [question]: label } },
+      });
+    answered('Push fixes to the PR as I make them, or ask you before each push?', 'Ask before each push');
+    answered('Push these fixes and reply to the comments?', 'Yes, push and reply');
+    // What `stage.mjs pr-feedback` writes: the PR and the time; seen is internal and not sent to the browser.
+    const f = path.join(storeOf(dir), 'tasks', slug, 'manifest.json');
+    const m = JSON.parse(readFileSync(f, 'utf8'));
+    m.followup = { pr: { number: 12, url: 'https://github.com/acme/app/pull/12' }, seen: { threads: ['PRRT_1'] }, lastChecked: '2026-12-08T10:00:00.000Z' };
+    writeFileSync(f, JSON.stringify(m));
+    t = (await api(ui, 'GET', '/api/tasks')).json.tasks.find((x) => x.slug === slug);
+    assert.equal(t.answers.push_mode.answer, 'ask');
+    assert.ok(Date.parse(t.answers.push_mode.at) > 0);
+    assert.equal(t.answers.push.answer, 'Yes, push and reply');
+    assert.deepEqual(t.followup, { pr: { number: 12, url: 'https://github.com/acme/app/pull/12' }, lastChecked: '2026-12-08T10:00:00.000Z' });
+    assert.equal(stage(dir, ['finish'], 's-fu').code, 0);
+    rmSync(path.join(storeOf(dir), 'tasks', slug), { recursive: true });
   });
 
   test('a task from Shipline 2.x is not unfinished work; its view is abandoned, with its old stages as plain data', async () => {

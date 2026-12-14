@@ -16,6 +16,9 @@ import { findProject } from '../registry.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTranscriptImage } from './transcript.mjs';
 
+// What the Address them button sends to the chat.
+export const ADDRESS_MESSAGE = 'Address the new PR feedback';
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -136,6 +139,20 @@ export function routes(app) {
       });
     return requireClaude();
   };
+
+  // Resumes an ended chat (POST /continue, and "Address them" on an ended chat). `sendQueued`: the message queued before the
+  // chat ended goes out as soon as claude is running again. The 409s: the chat's worktree was removed, or it belongs to
+  // another project; then preflight's (a chat is already active, claude is unavailable).
+  async function resumeChat(id, sendQueued) {
+    const chat = requireChat(app, id);
+    if (chat.worktree_id && chat.worktree_id !== app.id) {
+      if (!findProject(chat.worktree_id))
+        throw new HttpError(409, 'worktree-removed', "This chat's worktree was removed.");
+      throw new HttpError(409, 'wrong-project', 'This chat belongs to a worktree project.');
+    }
+    const health = await preflight();
+    await app.chats.resume({ id, claudeVersion: health.version, sendQueued });
+  }
 
   // A chat is already running in this checkout: the new one gets a worktree of its own (projects.mjs), unless that
   // isn't possible, which is today's 409 chat-active.
@@ -403,6 +420,59 @@ export function routes(app) {
       },
     },
     {
+      // The PR follow-up state of the chat's task, or null: { number, url, state, base, unresolved, failing, conflicting,
+      // newCount, lastChecked, ... } (see pr-watch.mjs), or { paused } while gh can't be read.
+      method: 'GET',
+      path: '/api/chats/:id/pr',
+      handler: ({ params }) => {
+        const chat = requireChat(app, params.id);
+        return chat.task_dir && app.prWatch ? app.prWatch.view(chat.task_dir) : null;
+      },
+    },
+    {
+      // Address them: sends "Address the new PR feedback" (queued while Claude works). On a chat that has ended the message is
+      // queued and the chat is resumed, like /continue with sendQueued; if the resume fails the message is taken out again.
+      method: 'POST',
+      path: '/api/chats/:id/pr/address',
+      handler: async ({ params }) => {
+        app.repo.requireWritable();
+        requireChat(app, params.id);
+        const result = app.chats.address(params.id, ADDRESS_MESSAGE);
+        if (app.chats.activeId() === params.id) return result;
+        try {
+          await resumeChat(params.id, true);
+        } catch (e) {
+          try {
+            app.chats.clearQueue(params.id, result.queue && result.queue.id);
+          } catch {
+            // Already sent or cancelled: nothing to take back.
+          }
+          throw e;
+        }
+        return { ...result, resumed: true };
+      },
+    },
+    {
+      // A closed PR: { finish: true } finishes the task, { finish: false } keeps it open (the notice goes away).
+      method: 'POST',
+      path: '/api/chats/:id/pr/close',
+      handler: ({ params, body }) => {
+        app.repo.requireWritable();
+        const chat = requireChat(app, params.id);
+        if (!body || typeof body.finish !== 'boolean')
+          throw new HttpError(400, 'bad-request', 'finish must be true or false');
+        const v =
+          chat.task_dir && app.prWatch ? app.prWatch.close(chat.task_dir, body.finish) : null;
+        if (!v)
+          throw new HttpError(
+            409,
+            'pr-not-closed',
+            'This task has no closed or merged PR to finish, or the repo needs a Shipline upgrade to finish it from here.',
+          );
+        return v;
+      },
+    },
+    {
       method: 'GET',
       path: '/api/chat/commands',
       handler: ({ url }) => {
@@ -483,19 +553,7 @@ export function routes(app) {
       method: 'POST',
       path: '/api/chats/:id/continue',
       handler: async ({ params, body }) => {
-        const chat = requireChat(app, params.id);
-        if (chat.worktree_id && chat.worktree_id !== app.id) {
-          if (!findProject(chat.worktree_id))
-            throw new HttpError(409, 'worktree-removed', "This chat's worktree was removed.");
-          throw new HttpError(409, 'wrong-project', 'This chat belongs to a worktree project.');
-        }
-        const health = await preflight();
-        // `sendQueued`: the message queued before the chat ended goes out as soon as claude is running again.
-        await app.chats.resume({
-          id: params.id,
-          claudeVersion: health.version,
-          sendQueued: Boolean(body && body.sendQueued === true),
-        });
+        await resumeChat(params.id, Boolean(body && body.sendQueued === true));
         return { ok: true };
       },
     },

@@ -3,7 +3,7 @@
 // scripts of real temp repos. Node 18+ (test:hooks).
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, homeFor, hook, makeRepo, removeDir, run, stage, storeOf, tmpDir, HOOK_NODE } from './helpers.mjs';
 import { findRoot, listAllTasks, listOpenTasks } from '../templates/shipline/bin/lib.mjs';
@@ -548,3 +548,39 @@ describe('worktrees', () => {
     assert.ok(existsSync(path.join(storeOf(repo), 'tasks', 'in-worktree', 'manifest.json')), 'in the shared store');
   });
 });
+
+describe('the step log across sessions, resume and abandon', () => {
+  test('abandon and a resume from another session are logged, and both sessions are listed', () => {
+    const a = nextSession('log');
+    const b = nextSession('log');
+    startTask('step log across sessions', a);
+    const slug = readdirTasks().find((t) => manifestOf(t).sessions && manifestOf(t).sessions.includes(a));
+    assert.ok(slug);
+    assert.equal(stage(dir, ['abandon', '--reason', 'switching'], a).code, 0);
+    assert.equal(stage(dir, ['resume', slug], b).code, 0);
+    const m = manifestOf(slug);
+    assert.deepEqual(m.step_log.map((e) => [e.event, e.session]), [['start', a], ['abandon', a], ['resume', b]]);
+    assert.deepEqual(m.sessions, [a, b]);
+    assert.ok(!m.abandoned, 'resume clears the abandon, as before');
+  });
+
+  test('a worktree task logs the worktree root as its cwd', () => {
+    // Inside the repo, as the worktrees tests above do, so the worktree resolves to the same SHIPLINE_HOME.
+    const wt = path.join(dir, '.claude', 'worktrees', 'usage-log-wt');
+    git(dir, 'worktree', 'add', '-q', '-b', 'usage-log-wt', wt);
+    try {
+      const s = nextSession('log');
+      const r = stage(wt, ['start', '--title', 'worktree step log'], s);
+      assert.equal(r.code, 0, r.stderr);
+      const slug = readdirTasks().find((t) => manifestOf(t).sessions && manifestOf(t).sessions.includes(s));
+      assert.equal(manifestOf(slug).step_log[0].cwd, realpathSync(wt));
+    } finally {
+      git(dir, 'worktree', 'remove', '--force', wt);
+    }
+  });
+});
+
+function readdirTasks() {
+  return readdirSync(tasksOf()).filter((d) => existsSync(path.join(tasksOf(), d, 'manifest.json')));
+}
+

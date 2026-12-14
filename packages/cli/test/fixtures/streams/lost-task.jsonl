@@ -1,0 +1,8 @@
+# NOT A REAL CAPTURE. A chat whose first edit gets the guard's lost-task warning (a hook systemMessage, its own
+# system/informational event, content "<Event>:<Tool> says: <message>"), then ends its turn.
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Bash","Edit","Write"],"mcp_servers":[],"permissionMode":"default"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_l1","role":"assistant","content":[{"type":"tool_use","id":"toolu_l_edit","name":"Edit","input":{"file_path":"{{CWD}}/src/a.js","old_string":"a","new_string":"b"}}]}}
+{"type":"system","subtype":"informational","level":"notice","session_id":"{{SESSION_ID}}","content":"PreToolUse:Edit says: Shipline: branch feat/other belongs to unfinished task /tmp/other-task, but this session isn't tracking it, so its progress isn't shown. Run: node .shipline/bin/stage.mjs resume /tmp/other-task"}
+{"type":"user","session_id":"{{SESSION_ID}}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_l_edit","is_error":false,"content":"The file src/a.js has been updated."}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":900,"num_turns":1,"result":"Done.","total_cost_usd":0.001,"usage":{"input_tokens":5,"output_tokens":5}}

@@ -56,8 +56,8 @@ What it covers (the phone layout, at 390 by 844, where one exists):
 | Plan approval: the panel opening on `plan.md`, the approval bar | `a11y-plan-approval` and a seeded task folder |
 | The panel: file and diff view, image view, the changes list, split diff, full width, the Documents list, `verification.md`, `wireframes.html`, the resize handle, the compact card | clicks on that task |
 | Commit approval: the diff in the panel | `a11y-commit-approval` and uncommitted changes |
-| A chat in a worktree: the sidebar, the New chat note, the End chat dialog, Health | a second chat while the first runs |
-| All projects, Health, Setup (hub, guardrails, agents and skills, phone access, commands with a validation error and the save bar) | direct addresses |
+| A chat in a worktree: the sidebar, the New chat note, the End chat dialog, Setup > Maintenance | a second chat while the first runs |
+| All projects, Usage (with a fixture session: the explorer by task and by tool with filter chips, the trend chart and its text table, the session page with a transcript section and a subagent block open, the Live review list with items, the Live review page empty and with a stored conversation), Setup (hub, guardrails, agents and skills, phone access, maintenance, commands with a validation error and the save bar) | direct addresses |
 | The install screen | a folder without Shipline, handed to the server |
 | The pairing page and the "not paired" screens | their addresses, with the server's answers faked |
 

@@ -33,10 +33,13 @@ export function readPreferences() {
   };
 }
 
-// Merges `patch` into the file (other keys are kept) and writes it atomically, mode 0600. Throws when it can't write.
+// Merges `patch` into the file (other keys are kept, except `usage`: 3.1.0 builds stored usage settings there, which are not
+// preferences anymore and are dropped here) and writes it atomically, mode 0600. Throws when it can't write.
 export function writePreferences(patch) {
   const file = preferencesFile();
-  const next = { ...readFile(), version: 1, ...patch };
+  const kept = readFile();
+  delete kept.usage;
+  const next = { ...kept, version: 1, ...patch };
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
@@ -53,6 +56,8 @@ export function routes(app) {
       handler: ({ body }) => {
         const b = body && typeof body === 'object' ? body : {};
         const patch = {};
+        if (b.usage !== undefined)
+          throw new HttpError(400, 'bad-request', 'usage is not a preference anymore');
         if (b.editor !== undefined) {
           if (typeof b.editor !== 'string' || !EDITORS.includes(b.editor))
             throw new HttpError(400, 'bad-request', `editor must be one of ${EDITORS.join(', ')}`);

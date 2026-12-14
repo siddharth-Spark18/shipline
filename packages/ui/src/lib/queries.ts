@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { accessIssueStore, api, getCurrentRepo } from '@/lib/api';
+import { ApiError, accessIssueStore, api, getCurrentRepo, type UsageQuery } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import type {
   AccessIssue,
@@ -11,16 +11,22 @@ import type {
   NewChatInfo,
   Preferences,
   Project,
+  PrFollowup,
   PromptEvent,
   PullRequest,
   Task,
+  LiveReviewData,
+  LiveReviewListItem,
+  LiveReviewSettings,
+  ReviewModel,
+  ReviewTarget,
   TicketsData,
   WorktreeRow,
 } from '@/lib/types';
 
 /** Kept fresh by SSE `tasks` events; the first load comes from GET /api/tasks. */
 export function useTasks() {
-  // Off where no repo is selected (All projects, Health).
+  // Off where no repo is selected (All projects, Usage).
   return useQuery({
     queryKey: queryKeys.tasks,
     queryFn: api.tasks,
@@ -76,6 +82,46 @@ export function usePullRequest(branch: string | null | undefined) {
   });
 }
 
+/**
+ * The PR follow-up state of a chat's task (GET /api/chats/<id>/pr), kept fresh by the SSE `pr` event and re-asked every
+ * 2 minutes. `enabled` is true while the task is at the follow-up step.
+ */
+export function usePrFollowup(chatId: string | null | undefined, enabled = true) {
+  return useQuery<PrFollowup | null>({
+    queryKey: queryKeys.chatPr(chatId ?? ''),
+    queryFn: () => api.prFollowup(chatId as string),
+    staleTime: 2 * 60_000,
+    refetchOnWindowFocus: false,
+    enabled: Boolean(chatId) && enabled && getCurrentRepo() !== null,
+  });
+}
+
+/** Address them: the chat gets "Address the new PR feedback" (queued while Claude works; an ended chat is resumed). */
+export function useAddressPr(chatId: string) {
+  return useMutation({
+    mutationFn: () => api.addressPr(chatId),
+    onSuccess: (r) =>
+      toast.success(
+        r.resumed
+          ? 'Chat resumed. Sending to Claude.'
+          : r.sent
+            ? 'Sent to Claude.'
+            : 'Queued: Claude is still working.',
+      ),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't send that. Try again."),
+  });
+}
+
+/** A closed PR: Finish task or Keep open. */
+export function useClosePr(chatId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (finish: boolean) => api.closePr(chatId, finish),
+    onSuccess: (v) => queryClient.setQueryData(queryKeys.chatPr(chatId), v),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't do that. Try again."),
+  });
+}
+
 export const DEFAULT_EDITOR: EditorId = 'vscode';
 
 /** The editor the top bar's "Open in" button uses (a server-wide preference). */
@@ -104,6 +150,173 @@ export function useSetEditor() {
       if (ctx?.previous) queryClient.setQueryData(queryKeys.preferences, ctx.previous);
       toast.error(`Could not save the editor: ${e instanceof Error ? e.message : 'try again'}`);
     },
+  });
+}
+
+/** GET /api/usage for a view (range, grouping, filters). Refetched on the SSE `usage` event (the index refreshed). */
+export function useUsage(q: UsageQuery) {
+  return useQuery({
+    queryKey: queryKeys.usage(q),
+    queryFn: () => api.usage(q),
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** One task's usage (the task panel's spend line, and the task page): `repoId` is the task's project. */
+export function useTaskUsage(repoId: string | null, slug: string | null, live = false) {
+  return useQuery({
+    queryKey: queryKeys.usageTask(repoId ?? '', slug ?? ''),
+    queryFn: () => api.usageTask(repoId as string, slug as string),
+    enabled: Boolean(repoId && slug),
+    staleTime: 30_000,
+    // While a task is running (the Live review page), keep the totals moving.
+    refetchInterval: live ? 30_000 : false,
+  });
+}
+
+/** One session's usage (the session page). */
+export function useSessionUsage(repoId: string, sessionId: string, live = false) {
+  return useQuery({
+    queryKey: queryKeys.usageSession(repoId, sessionId),
+    queryFn: () => api.usageSession(repoId, sessionId),
+    staleTime: 30_000,
+    refetchInterval: live ? 30_000 : false,
+  });
+}
+
+/**
+ * A chat's whole usage for the line under the chat: its Claude session's totals from the usage index (the chat id is its
+ * session id). No retry: a session the index has not matched yet is a 404, and the line falls back to the last result.
+ */
+export function useChatUsage(repoId: string | null, chatId: string, busy = false) {
+  return useQuery({
+    queryKey: queryKeys.usageSession(repoId ?? '', chatId),
+    queryFn: () => api.usageSession(repoId as string, chatId),
+    enabled: Boolean(repoId),
+    retry: false,
+    staleTime: 30_000,
+    // A long turn (background agents) can run for many minutes: keep the totals moving while it works.
+    refetchInterval: busy ? 30_000 : false,
+  });
+}
+
+/** One step's section of a task's transcript, read from the session files only when `enabled` (its section is opened). */
+export function useTaskTranscript(
+  repoId: string,
+  slug: string,
+  step: string,
+  enabled: boolean,
+  live = false,
+) {
+  return useQuery({
+    queryKey: queryKeys.usageTranscript('task', repoId, slug, step),
+    queryFn: () => api.usageTaskTranscript(repoId, slug, step),
+    enabled,
+    staleTime: 60_000,
+    refetchInterval: live ? 30_000 : false,
+  });
+}
+
+/** A whole session's transcript. */
+export function useSessionTranscript(
+  repoId: string,
+  sessionId: string,
+  enabled: boolean,
+  live = false,
+) {
+  return useQuery({
+    queryKey: queryKeys.usageTranscript('session', repoId, sessionId),
+    queryFn: () => api.usageSessionTranscript(repoId, sessionId),
+    enabled,
+    staleTime: 60_000,
+    refetchInterval: live ? 30_000 : false,
+  });
+}
+
+/** One subagent run's entries, loaded when its block is expanded. */
+export function useSubagentTranscript(
+  repoId: string,
+  sessionId: string,
+  agentId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: queryKeys.usageTranscript('subagent', repoId, sessionId, agentId),
+    queryFn: () => api.usageSubagent(repoId, sessionId, agentId),
+    enabled,
+    staleTime: 60_000,
+  });
+}
+
+/**
+ * The Live review of a task or a chat: header, what it can read, usage and the stored conversation. Loaded once per visit;
+ * the answer streams in through SSE (pages/review/live-review-store.ts), and the store asks for a refetch when it must.
+ */
+export function useLiveReview(target: ReviewTarget, key: string) {
+  return useQuery<LiveReviewData>({
+    queryKey: queryKeys.liveReview(key),
+    queryFn: () => api.liveReview(target),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+/** The Live review list: every task and task-less chat of every project. Refetched by the SSE events (lib/events.ts). */
+export function useLiveReviewList() {
+  return useQuery<{ items: LiveReviewListItem[] }>({
+    queryKey: queryKeys.liveReviewList,
+    queryFn: () => api.liveReviewList(),
+  });
+}
+
+/** The Live review mode, cap, today's spend and unseen problems. Kept current by SSE `live-review-auto` (lib/events.ts). */
+export function useLiveReviewSettings() {
+  return useQuery<LiveReviewSettings>({
+    queryKey: queryKeys.liveReviewSettings,
+    queryFn: () => api.liveReviewSettings(),
+  });
+}
+
+/** Saves the mode or the cap; the answer is the new settings. An invalid value (400) shows as a toast. */
+export function useSaveLiveReviewSettings() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (patch: Partial<Pick<LiveReviewSettings, 'mode' | 'dailyCapUsd'>>) =>
+      api.saveLiveReviewSettings(patch),
+    onSuccess: (data) => queryClient.setQueryData(queryKeys.liveReviewSettings, data),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't save the setting."),
+  });
+}
+
+/** Sends a question; a busy review (409) or a missing Claude Code (503) shows as a toast. */
+export function useSendLiveReview(target: ReviewTarget) {
+  return useMutation({
+    mutationFn: (v: { text: string; model: ReviewModel }) =>
+      api.sendLiveReview(target, v.text, v.model),
+    // A missing Claude Code is said in the composer area (the page reads `error`), not as a toast.
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'claude-unavailable') return;
+      toast.error(e instanceof Error ? e.message : "Couldn't send the question.");
+    },
+  });
+}
+
+export function useStopLiveReview(target: ReviewTarget) {
+  return useMutation({
+    mutationFn: () => api.stopLiveReview(target),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't stop the review."),
+  });
+}
+
+/** Removes the conversation; the page loads again afterwards. */
+export function useStartOverLiveReview(target: ReviewTarget, key: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.startOverLiveReview(target),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.liveReview(key) }),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't start over."),
   });
 }
 

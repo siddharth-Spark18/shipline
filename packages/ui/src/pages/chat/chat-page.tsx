@@ -30,14 +30,18 @@ import { queryKeys } from '@/lib/events';
 import {
   useEditor,
   useJiraSite,
+  useAddressPr,
+  useClosePr,
   useMediaQuery,
   useNewChatInfo,
+  usePrFollowup,
   usePrompts,
   usePullRequest,
   useTasks,
   useWorktrees,
 } from '@/lib/queries';
 import { reviewPanel, useReviewPanel } from '@/lib/review-panel';
+import { chatReviewHash } from '@/lib/routes';
 import { setViewingChat } from '@/lib/notifications';
 import { currentStep } from '@/lib/stages';
 import type {
@@ -65,8 +69,9 @@ import {
   NotSentNotice,
   NotifyBanner,
   OrphansNotice,
+  PrNotice,
   QueuedNotice,
-  ResultLine,
+  ChatUsageLine,
 } from '@/pages/chat/notices';
 import { TicketPicker, ticketPrompt } from '@/pages/chat/ticket-picker';
 import { buildItems } from '@/pages/chat/timeline';
@@ -338,6 +343,40 @@ export default function ChatPage({
   );
   const resumable = (tasks.data?.tasks ?? []).filter((t) => !busyDirs.has(normDir(t.dir)));
 
+  // Resume on an unfinished task: continue the chat that last worked on it (same Claude session, its messages kept)
+  // and ask it to pick the task up again. Only a task no UI chat has worked on (one started in the terminal) gets a
+  // new chat. `list` comes newest first, so find() gives the latest chat for the task.
+  const resumeTask = async (t: Task) => {
+    const text = `Resume the Shipline task ${t.slug}`;
+    const dir = normDir(t.dir);
+    const prev = list.find(
+      (c) =>
+        !c.worktreeRemoved &&
+        [...(c.task_dirs ?? []), c.task_dir].some((d) => d && normDir(d) === dir),
+    );
+    if (!prev) return void startChat(text, [], { inCheckout: true });
+    // A chat that is running (on another task) or that lives in another project is only opened: sending to it here
+    // would cut into its work, or go to the wrong project.
+    if (prev.status === 'active' || (prev.worktree_id && prev.worktree_id !== getCurrentRepo())) {
+      select(prev.id);
+      return;
+    }
+    setCreating(true);
+    try {
+      await api.continueChat(prev.id);
+      chatStore.resumed(prev.id);
+      await api.sendMessage(prev.id, text);
+      chatStore.turnStarted(prev.id);
+      setBlocker(null);
+      select(prev.id);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   // Ticket picked on the new-chat screen: its text goes into the composer (never sent by itself).
   const [picked, setPicked] = useState<{ key: string; nonce: number } | null>(null);
   const [fill, setFill] = useState<{ text: string; nonce: number } | undefined>();
@@ -440,12 +479,7 @@ export default function ChatPage({
                   }
                   onSend={startChat}
                 />
-                <UnfinishedTasks
-                  tasks={resumable}
-                  onResume={(t) =>
-                    void startChat(`Resume the Shipline task ${t.slug}`, [], { inCheckout: true })
-                  }
-                />
+                <UnfinishedTasks tasks={resumable} onResume={(t) => void resumeTask(t)} />
               </>
             )}
           </div>
@@ -528,6 +562,10 @@ function ChatView({
   const hasTask = chatTasks.length > 0 || Boolean(chat?.task_dir);
   const branch = tasksQuery.data?.branch ?? null;
   const pr = usePullRequest(branch);
+  // The PR watcher's state for the chat's task (new feedback, a closed or merged PR).
+  const prFollow = usePrFollowup(id, hasTask);
+  const addressPr = useAddressPr(id);
+  const closePr = useClosePr(id);
   // `gh pr create` finished in this chat: ask for the PR at once (past the server's cache) instead of waiting for the
   // 2-minute refresh. The calls already in the log when the chat opened are only the baseline.
   const prSeen = useRef<{ chat: string; ids: Set<string> } | null>(null);
@@ -780,6 +818,16 @@ function ChatView({
     }
   };
 
+  // Address them: a running chat gets the message; an ended chat is resumed by the server, which then sends it.
+  const addressPrNow = () =>
+    addressPr.mutate(undefined, {
+      onSuccess: (r) => {
+        if (!r.resumed) return;
+        chatStore.resumed(id);
+        refresh();
+      },
+    });
+
   // Interrupt ends the current turn (the chat stays active). One request at a time; a failure is shown, never silent.
   const interruptingNow = useRef(false);
   const [interrupting, setInterrupting] = useState(false);
@@ -903,6 +951,9 @@ function ChatView({
     waiting: prompts.length > 0 && !ended,
     busy: busy && !ended,
     pr: pr.data ?? null,
+    prFollowup: prFollow.data ?? null,
+    onAddressPr: addressPrNow,
+    prEnded: Boolean(ended),
     onOpenSetup: onOpenProject && repoId ? () => onOpenProject(repoId) : undefined,
     tab: cardTab,
     onTab: setStoredTab,
@@ -927,6 +978,7 @@ function ChatView({
     onToggleCard: toggleCard,
     onOpenTask: () => openCard('task'),
     onEndChat: () => setEndOpen(true),
+    reviewHref: repoId && chat ? chatReviewHash(repoId, chat.id, chat.task_dir) : null,
     onBack,
   };
   // Opening an item grows the card into the expanded panel (not on a phone, where the sheet shows it full screen).
@@ -1026,9 +1078,18 @@ function ChatView({
           >
             {live.fatal && <FatalNotice chatId={id} fatal={live.fatal} onNewChat={onNewChat} />}
             {live.orphans && <OrphansNotice onKill={() => void killOrphans()} killing={killing} />}
-            {result && <ResultLine result={result} />}
+            <ChatUsageLine chatId={id} repoId={repoId} result={result} busy={busy} />
 
             {waiting && <NotifyBanner />}
+            {prFollow.data && (
+              <PrNotice
+                pr={prFollow.data}
+                ended={Boolean(ended)}
+                busy={addressPr.isPending || closePr.isPending}
+                onAddress={addressPrNow}
+                onClose={(finish) => closePr.mutate(finish)}
+              />
+            )}
             {queue && !ended && (
               <QueuedNotice
                 queue={queue}

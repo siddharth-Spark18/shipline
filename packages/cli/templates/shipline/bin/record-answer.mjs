@@ -1,6 +1,7 @@
-// PostToolUse hook (matcher AskUserQuestion): records the developer's own answer to one of the two fixed questions
-// stage.mjs prints ("Approve this plan and start building?" at the plan step, "Ready to commit and raise the PR?" at the
-// pr step) in the manifest of the task this session is bound to: answers.plan / answers.commit = { answer, at }.
+// PostToolUse hook (matcher AskUserQuestion): records the developer's own answer to one of the fixed questions stage.mjs
+// prints ("Approve this plan and start building?" at the plan step, "Ready to commit and raise the PR?" at the pr step,
+// and at followup the push mode and "Push these fixes and reply to the comments?") in the manifest of the task this session
+// is bound to: answers.plan / commit / push_mode / push = { answer, at }. The push mode's answer is "auto" or "ask".
 // Only those exact question texts and their fixed options are recorded (the newest answer replaces an earlier one);
 // every other question is ignored. Nothing is blocked by an answer. Fails open with a visible message. Node 18+, no dependencies.
 import { FIXED_QUESTIONS, fixedQuestionByText, findRoot, isStepManifest, manifestPath, out, readManifest, readSession, readStdinJson, writeJson } from './lib.mjs';
@@ -41,7 +42,8 @@ try {
   const manifest = readManifest(root, state.task_dir);
   if (!isStepManifest(manifest)) process.exit(0);
   const at = new Date().toISOString();
-  manifest.answers = { ...(isObj(manifest.answers) ? manifest.answers : {}), [ours.kind]: { answer, at } };
+  const recorded = FIXED_QUESTIONS[ours.kind].values ? FIXED_QUESTIONS[ours.kind].values[answer] : answer;
+  manifest.answers = { ...(isObj(manifest.answers) ? manifest.answers : {}), [ours.kind]: { answer: recorded, at } };
   manifest.task.updated = at;
   try {
     writeJson(manifestPath(root, state.task_dir), manifest);

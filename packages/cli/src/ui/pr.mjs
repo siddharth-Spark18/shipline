@@ -9,7 +9,24 @@ export const PR_TTL_MS = 2 * 60 * 1000;
 export const PR_TIMEOUT_MS = 10_000;
 
 // SHIPLINE_GH_BIN (tests only), otherwise the `gh` on PATH.
-const ghBin = () => process.env.SHIPLINE_GH_BIN || 'gh';
+export const ghBin = () => process.env.SHIPLINE_GH_BIN || 'gh';
+
+// The installed gh's version ("2.50.0", from `gh --version`), or null when gh is missing or answers something else. Same
+// execFile and timeout as the PR lookup; for Setup > Maintenance's "This machine".
+export function ghVersion(timeoutMs = PR_TIMEOUT_MS) {
+  const spec = startSpec(ghBin(), ['--version']);
+  return new Promise((resolve) => {
+    execFile(
+      spec.command,
+      spec.args,
+      { ...spec.options, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      (err, stdout) => {
+        const m = err ? null : /gh version (\S+)/i.exec(String(stdout));
+        resolve(m ? m[1] : null);
+      },
+    );
+  });
+}
 
 // { number, url, state } from `gh pr view --json` output, or null for anything else.
 export function parsePr(stdout) {

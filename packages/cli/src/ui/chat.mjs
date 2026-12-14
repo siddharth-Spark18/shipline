@@ -49,6 +49,7 @@ const STDERR_TAIL_BYTES = 4096;
 const KILL_AFTER_MS = 5000;
 const EXIT_GRACE_MS = 1000;
 const TITLE_LIMIT = 60;
+const lostTaskBannerId = (chatId) => `lost-task:${chatId}`;
 const ORPHAN_CHECK_MS = 400; // after claude exits: lets processes that handle SIGTERM finish dying
 const ORPHAN_POLL_MS = 2000; // while the notice is shown: has the group emptied by itself?
 const CONTROL_TIMEOUT_MS = 10_000; // a control_request that gets no control_response
@@ -242,6 +243,8 @@ export function createChats(app) {
     addTaskDir(root, chat.id, taskDir);
     updateChat(root, chat.id, { task_dir: taskDir });
     emit({ chatId: chat.id, kind: 'task', taskDir });
+    // The session is tracking a task now: "Task not tracked" no longer applies.
+    app.removeBanner(lostTaskBannerId(chat.id));
   }
 
   // Turns one stream event into the SSE payload, adding `notices` for what the UI labels.
@@ -264,7 +267,13 @@ export function createChats(app) {
     if (hook) {
       const c = classifyHookMessage(hook);
       notices.push({ kind: c.kind, text: hook });
-      if (c.banner) app.addBanner({ id: c.banner, kind: c.banner, text: hook });
+      // The lost-task banner is per chat, so binding one chat's task takes away only that chat's banner.
+      if (c.banner)
+        app.addBanner({
+          id: c.banner === 'lost-task' ? lostTaskBannerId(chat.id) : c.banner,
+          kind: c.banner,
+          text: hook,
+        });
     }
     if (isResult(event) && isUsageLimit(event))
       app.addBanner({ id: 'usage-limit', kind: 'usage-limit', text: String(event.result) });
@@ -298,6 +307,8 @@ export function createChats(app) {
     if (event.type === 'system' && event.subtype === 'status') onStatus(chat, event);
     if (isResult(event)) {
       setBusy(chat, false);
+      // A failed turn is an Auto review checkpoint (a usage limit is not: the review would hit the same limit).
+      if (event.is_error === true && !isUsageLimit(event) && app.onChatError) app.onChatError(chat);
       updateChat(root, chat.id, { last_active: new Date().toISOString() });
     }
     if (!KNOWN_TYPES.has(event.type)) {
@@ -563,8 +574,10 @@ export function createChats(app) {
     setBusy(chat, false);
 
     const failed = Boolean(spawnError) || (code !== null && code !== 0) || Boolean(signal);
-    if (!chat.stopping && (chat.fatal || failed || (chat.resume && !chat.sawInit)))
+    if (!chat.stopping && (chat.fatal || failed || (chat.resume && !chat.sawInit))) {
       errorUnseen.add(chat.id);
+      if (app.onChatError) app.onChatError(chat); // an Auto review checkpoint
+    }
     changed();
     if (chat.fatal) emit({ chatId: chat.id, ...chat.fatal });
     else if (chat.stopping) emit({ chatId: chat.id, kind: 'ended' });
@@ -966,6 +979,25 @@ export function createChats(app) {
       queues.set(id, q);
       emitQueue(id);
       return { queued: true, sent: false, queue: queueView(q) };
+    },
+
+    // "Address them" on a PR notice: `text` goes out at once, or waits in the queue behind the running turn. A message the
+    // developer already queued is never replaced (409 queue-full). Returns what setQueue does. On a chat that has ended the
+    // message waits in the queue for the resume that follows (resume with sendQueued sends it).
+    address(id, text) {
+      if (queues.has(id))
+        throw new HttpError(
+          409,
+          'queue-full',
+          'A message is already queued. Send or cancel it first.',
+        );
+      if (!state(id) && getChat(root, id)) {
+        const q = { id: ++queueSeq, text, images: [] };
+        queues.set(id, q);
+        emitQueue(id);
+        return { queued: true, sent: false, queue: queueView(q) };
+      }
+      return this.setQueue(id, { text, images: [] });
     },
 
     // DELETE queue: drops the queued message (also an ended chat's). Same 409 as setQueue for an edit that came too late.

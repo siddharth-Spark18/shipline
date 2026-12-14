@@ -105,7 +105,6 @@ describe('install mode', () => {
     for (const [method, p] of [
       ['GET', '/api/setup'],
       ['GET', '/api/tasks'],
-      ['GET', '/api/diagnostics'],
       ['GET', '/api/nope'],
       ['POST', '/api/setup/save'],
       ['POST', '/api/install/preview'],
@@ -211,7 +210,7 @@ describe('POST /api/install', () => {
     assert.equal(setup.status, 200, setup.text);
     assert.deepEqual(setup.json.agents.shipline.filter((a) => a.installed).map((a) => a.name), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
     assert.equal((await api(u, 'GET', '/api/tasks')).status, 200);
-    assert.equal((await api(u, 'GET', '/api/diagnostics')).json.port, u.port);
+    assert.equal((await api(u, 'GET', '/api/diagnostics')).status, 404);
     const ev = await openEvents(u);
     ev.close();
     // The UI log is in the new store, with the start and the install.

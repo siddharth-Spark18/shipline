@@ -6,6 +6,7 @@ import {
   CodeIcon,
   GitBranchIcon,
   GitPullRequestIcon,
+  MessagesSquareIcon,
   MoreHorizontalIcon,
   PanelLeftIcon,
   PanelRightCloseIcon,
@@ -120,16 +121,19 @@ interface TopBarProps {
   /** The step chip: opens the right card on the Task tab. */
   onOpenTask: () => void;
   onEndChat: () => void;
+  /** The Live review of the chat's task, or of the chat when it has no task. */
+  reviewHref: string | null;
   /** Phone only. */
   onBack?: () => void;
 }
 
-/** The … menu: End chat and the notification settings. */
+/** The … menu: Live review (on a phone, where the top bar has no room for it), End chat and the notification settings. */
 function MoreMenu({
   ended,
   onEndChat,
+  reviewHref,
   mobile,
-}: Pick<TopBarProps, 'ended' | 'onEndChat'> & { mobile?: boolean }) {
+}: Pick<TopBarProps, 'ended' | 'onEndChat' | 'reviewHref'> & { mobile?: boolean }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -144,6 +148,14 @@ function MoreMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-60">
+        {mobile && reviewHref && (
+          <DropdownMenuItem asChild>
+            <a href={reviewHref}>
+              <MessagesSquareIcon />
+              Live review
+            </a>
+          </DropdownMenuItem>
+        )}
         {!ended && (
           <DropdownMenuItem onSelect={onEndChat}>
             <SquareIcon />
@@ -217,7 +229,12 @@ export function ChatTopBarMobile(props: TopBarProps) {
         </button>
       )}
       {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
-      <MoreMenu ended={props.ended} onEndChat={props.onEndChat} mobile />
+      <MoreMenu
+        ended={props.ended}
+        onEndChat={props.onEndChat}
+        reviewHref={props.reviewHref}
+        mobile
+      />
       <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} mobile />
     </MobileHeader>
   );
@@ -315,7 +332,17 @@ export function ChatTopBar(props: TopBarProps) {
           </a>
         </Button>
       )}
-      <MoreMenu ended={props.ended} onEndChat={props.onEndChat} />
+      {props.reviewHref && (
+        <a
+          href={props.reviewHref}
+          className={cn(CHIP, 'hover:bg-muted')}
+          title="Ask Claude what happened in this task or chat"
+        >
+          <MessagesSquareIcon className="size-3 text-muted-foreground" aria-hidden />
+          Live review
+        </a>
+      )}
+      <MoreMenu ended={props.ended} onEndChat={props.onEndChat} reviewHref={props.reviewHref} />
       <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} />
       <Button
         variant="ghost"

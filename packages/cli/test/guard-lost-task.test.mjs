@@ -55,10 +55,34 @@ describe('lost-task warning', () => {
     assert.ok(existsSync(marker('a_b_c')));
   });
 
-  test('a Bash call is warned too, and never denied', () => {
-    const r = hook(dir, 'guard.mjs', { session_id: 's-bash', cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m x' } });
-    assert.equal(r.code, 0);
-    assert.deepEqual(Object.keys(r.json), ['systemMessage']);
+  test('a Write and a NotebookEdit warn too, once per session', () => {
+    for (const [tool, session] of [['Write', 's-write'], ['NotebookEdit', 's-nb']]) {
+      const input = { session_id: session, cwd: dir, tool_name: tool, tool_input: { file_path: path.join(dir, 'src/a.js'), notebook_path: path.join(dir, 'n.ipynb') } };
+      const r = hook(dir, 'guard.mjs', input);
+      assert.equal(r.code, 0);
+      assert.deepEqual(r.json, { systemMessage: lostMessage(task.branch, task.dir) }, tool);
+      assert.equal(hook(dir, 'guard.mjs', input).stdout, '', `${tool} again`);
+    }
+  });
+
+  test('a Read, the workflow Skill, a Bash call (stage.mjs included) and a question warn nothing and leave no marker', () => {
+    const calls = [
+      ['Read', { file_path: path.join(dir, 'src/a.js') }],
+      ['Skill', { skill: 'shipline-workflow' }],
+      ['Bash', { command: 'node .shipline/bin/stage.mjs start --title x' }],
+      ['Bash', { command: 'git commit -m x' }],
+      ['AskUserQuestion', { questions: [] }],
+    ];
+    calls.forEach(([tool, tool_input], i) => {
+      const session = `s-quiet-${i}`;
+      const r = hook(dir, 'guard.mjs', { session_id: session, cwd: dir, tool_name: tool, tool_input });
+      assert.equal(r.code, 0, tool);
+      assert.ok(!r.stdout.includes('belongs to unfinished task'), `${tool}: ${r.stdout}`);
+      assert.ok(!existsSync(marker(session)), `${tool} writes no marker`);
+    });
+    // The first edit after them still warns.
+    const first = hook(dir, 'guard.mjs', edit('s-quiet-0'));
+    assert.deepEqual(first.json, { systemMessage: lostMessage(task.branch, task.dir) });
   });
 
   test('on a branch that no task uses, nothing is printed and no marker is written', () => {

@@ -1,5 +1,5 @@
 // Chat API handlers (served under /api/repos/:repoId): GET/POST /api/chats, GET /api/chats/<id>, <id>/message, /stop, /interrupt, /kill, /continue,
-// <id>/events (catch-up and older entries), <id>/images/<ref>, <id>/queue (PUT, DELETE), plus
+// <id>/events (catch-up and older entries), <id>/anchors, <id>/agents, <id>/agents/<agentId>, <id>/images/<ref>, <id>/queue (PUT, DELETE), plus
 // /api/chat/commands, /api/chat/controls and /api/trust.
 // Node 20+, no dependencies.
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
@@ -12,9 +12,11 @@ import { startShell, stopRun } from './shell.mjs';
 import { chatTasks } from './tasks.mjs';
 import { trustRepo } from './trust.mjs';
 import { hasUncommitted } from './worktrees.mjs';
-import { findProject } from '../registry.mjs';
+import { findAnyProject } from './find-project.mjs';
+import { setMachineCommands } from '../machine.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTranscriptImage } from './transcript.mjs';
+import { setScratchTitle } from './scratch-chats.mjs';
 
 // What the Address them button sends to the chat.
 export const ADDRESS_MESSAGE = 'Address the new PR feedback';
@@ -115,20 +117,20 @@ export function worktreeNote({ root, branch, copied = [], headFallback = false }
 
 export function routes(app) {
   const root = app.repo.root;
-  // `commands.dev` of this checkout's config.yml, read now ('' when unset or unreadable).
-  const devCommand = () => {
-    try {
-      const c = app.repo.lib.loadConfig(root).commands;
-      return c && typeof c.dev === 'string' ? c.dev.trim() : '';
-    } catch {
-      return '';
-    }
-  };
+  // `commands.dev` of this project, read now ('' when unset or unreadable): the app's override (desktop app only), then
+  // machine.json (machine projects), then the repo's config.yml.
+  const devCommand = () => devServer.devCommandOf(app);
   // The Preview tab's view of a chat's dev server: 'none' when nothing runs and no command is configured.
   const devView = (chatId) => {
     const command = devCommand();
     const st = devServer.status(chatId);
-    return { command, ...st, state: st.state === 'stopped' && !command ? 'none' : st.state };
+    return {
+      command,
+      // The app-local dev command (desktop app, committed repos), for Setup's "overridden in this app" note.
+      override: app.desktop && app.repo.mode !== 'machine' ? devServer.readDevOverride(root) : '',
+      ...st,
+      state: st.state === 'stopped' && !command ? 'none' : st.state,
+    };
   };
   const preflight = async () => {
     app.repo.requireWritable();
@@ -146,7 +148,7 @@ export function routes(app) {
   async function resumeChat(id, sendQueued) {
     const chat = requireChat(app, id);
     if (chat.worktree_id && chat.worktree_id !== app.id) {
-      if (!findProject(chat.worktree_id))
+      if (!findAnyProject(chat.worktree_id))
         throw new HttpError(409, 'worktree-removed', "This chat's worktree was removed.");
       throw new HttpError(409, 'wrong-project', 'This chat belongs to a worktree project.');
     }
@@ -180,7 +182,7 @@ export function routes(app) {
           .filter((c) =>
             app.worktreeOf
               ? c.worktree_id === app.id
-              : !c.worktree_id || c.worktree_id === app.id || !findProject(c.worktree_id),
+              : !c.worktree_id || c.worktree_id === app.id || !findAnyProject(c.worktree_id),
           )
           .map((c) => withStatus(app, c))
           .sort((a, b) => String(b.last_active).localeCompare(String(a.last_active))),
@@ -198,11 +200,31 @@ export function routes(app) {
           throw new HttpError(400, 'bad-request', 'message is required');
         app.repo.requireWritable();
         const health = await requireClaude();
+        // A folderless chat: its first message starts the chat the app already listed, under that id, in its own folder
+        // (no worktree, no second chat).
+        if (app.projectMode === 'scratch') {
+          if (getChat(root, app.scratchChatId))
+            throw new HttpError(409, 'chat-exists', 'This chat has already started.');
+          const id = await app.chats.start({
+            id: app.scratchChatId,
+            message: body.message,
+            images,
+            claudeVersion: health.version,
+          });
+          setScratchTitle(app.scratchChatId, body.message);
+          app.changed();
+          return { id, repoId: app.id };
+        }
         if (app.chats.activeId()) return startInWorktree(body, images);
         // The checkout holds another task's uncommitted work: the new chat gets a worktree so the two don't mix.
         // `inCheckout` (Resume on an unfinished task) means the chat is meant to continue that work right here. When a
         // worktree can't be made, the chat starts in the checkout as before.
-        if (body.inCheckout !== true && (await hasUncommitted(root))) {
+        // Only for a committed repo: an app repo's new chat goes to a worktree only while another chat runs.
+        if (
+          app.projectMode !== 'machine' &&
+          body.inCheckout !== true &&
+          (await hasUncommitted(root))
+        ) {
           try {
             return await app.startWorktreeChat({ message: body.message, images });
           } catch (e) {
@@ -246,7 +268,8 @@ export function routes(app) {
         const first = entries.length ? entries[0].pos : log.lastPos + 1;
         const tasks = chatTasks(app, chat.task_dirs);
         return {
-          chat,
+          // activeMs: the summed duration of the chat's turns (the header's total working time while idle).
+          chat: { ...chat, activeMs: log.activeMs },
           epoch: log.epoch,
           version: log.version,
           entries,
@@ -282,6 +305,45 @@ export function routes(app) {
           prompts: app.prompts.pendingFor(chat.id),
           queue: app.chats.queue(chat.id),
         };
+      },
+    },
+    {
+      // Every message you sent in the chat, loaded or not, for the minimap: { anchors: [{ id, label, at }] }. `id` is
+      // the timeline's `data-anchor` (`e<pos>`), `label` the first 3 lines (about 240 characters), `at` an ISO time or null.
+      method: 'GET',
+      path: '/api/chats/:id/anchors',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        return { anchors: app.chats.log(params.id).log.anchors() };
+      },
+    },
+    {
+      // The chat's agents (from Claude Code's own files), running ones first: { agents }.
+      method: 'GET',
+      path: '/api/chats/:id/agents',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        app.chats.agents.activity(params.id); // a running agent keeps this list live over SSE from now on
+        return { agents: app.chats.agents.list(params.id) };
+      },
+    },
+    {
+      // One agent's prompt and steps: the last ?limit= (default 200) before ?before=<step index>, results cut to 20 lines.
+      // ?step=<index> answers that one step in full (the "Show all" of a long result).
+      method: 'GET',
+      path: '/api/chats/:id/agents/:agentId',
+      handler: ({ params, url }) => {
+        requireChat(app, params.id);
+        const step = intParam(url, 'step');
+        if (step !== undefined) {
+          const one = app.chats.agents.step(params.id, params.agentId, step);
+          if (!one) throw new HttpError(404, 'not-found', 'No such step');
+          return { step: one };
+        }
+        return app.chats.agents.steps(params.id, params.agentId, {
+          before: intParam(url, 'before'),
+          limit: pageLimit(url),
+        });
       },
     },
     {
@@ -408,6 +470,59 @@ export function routes(app) {
           throw e;
         }
         return devView(params.id);
+      },
+    },
+    {
+      // Starts Preview with a command the user confirmed in the "Claude wants to start the dev server" card. With `save`, the
+      // command is remembered: in machine.json (machine projects) or the app-local override (desktop app, committed repos).
+      // A committed repo in the browser UI saves into config.yml through Setup's own save, which the client does.
+      method: 'POST',
+      path: '/api/chats/:id/dev/command',
+      handler: async ({ params, body }) => {
+        requireChat(app, params.id);
+        app.repo.requireWritable();
+        const command = body && typeof body.command === 'string' ? body.command.trim() : '';
+        if (!command) throw new HttpError(400, 'bad-request', 'A command is required.');
+        if (devServer.isActive(params.id))
+          throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+        try {
+          await devServer.start({
+            chatId: params.id,
+            root,
+            command,
+            auto: true,
+            onEvent: (payload) => app.hub.send('chat', payload),
+          });
+        } catch (e) {
+          if (devServer.isActive(params.id))
+            throw new HttpError(409, 'dev-running', 'The dev server is already running.');
+          throw e;
+        }
+        if (body.save === true) {
+          const target = devServer.saveTargetOf(app);
+          if (target === 'machine') {
+            setMachineCommands(root, { commands: { dev: command } });
+            app.repo.reloadConfig();
+          } else if (target === 'app') devServer.writeDevOverride(root, command);
+        }
+        return devView(params.id);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/dev/override',
+      handler: () => ({
+        override: app.desktop && app.repo.mode !== 'machine' ? devServer.readDevOverride(root) : '',
+      }),
+    },
+    {
+      // Removes the app-local dev command override (Setup, Commands).
+      method: 'DELETE',
+      path: '/api/dev/override',
+      handler: () => {
+        app.repo.requireWritable();
+        devServer.writeDevOverride(root, '');
+        return { override: '' };
       },
     },
     {

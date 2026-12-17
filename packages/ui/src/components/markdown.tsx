@@ -20,11 +20,13 @@ function CodeBlock({
 }: ComponentProps<'pre'> & { node?: unknown }) {
   const [wrap, setWrap] = useState(false);
   return (
-    <div className="relative">
+    <div data-wide className="relative">
       <pre
         {...rest}
+        // Long lines scroll sideways: focusable so a keyboard can scroll them (axe scrollable-region-focusable).
+        tabIndex={0}
         className={cn(
-          'max-w-full',
+          'max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring',
           wrap ? 'whitespace-pre-wrap [&_code]:[white-space:inherit] [&_code]:break-words' : '',
           className,
         )}
@@ -78,6 +80,23 @@ function InlineCode({
 
 const MOBILE_COMPONENTS: Components = { pre: CodeBlock };
 
+/** Fenced blocks and tables may grow wider than the chat's text column (see `data-wide` in index.css). */
+const WIDE_COMPONENTS: Components = {
+  pre: ({ node: _node, className, ...rest }) => (
+    <pre
+      data-wide
+      tabIndex={0}
+      className={cn('outline-none focus-visible:ring-2 focus-visible:ring-ring', className)}
+      {...rest}
+    />
+  ),
+  table: ({ node: _node, ...rest }) => (
+    <div data-wide className="overflow-x-auto">
+      <table {...rest} />
+    </div>
+  ),
+};
+
 /** A task-list item's checkbox as a tick or an empty box at full contrast (the disabled input is faded by the browser). */
 function Tick({ checked }: { checked: boolean }) {
   return (
@@ -124,6 +143,7 @@ export function Markdown({
   const root = useRepoRoot();
   const components = useMemo<Components>(
     () => ({
+      ...WIDE_COMPONENTS,
       ...(mobile ? MOBILE_COMPONENTS : {}),
       ...(compact ? COMPACT_COMPONENTS : {}),
       code: (props) => <InlineCode root={root} {...props} />,

@@ -6,6 +6,7 @@ import type {
   ChatEntry,
   ChatEvent,
   ContextUsage,
+  DevCommandNeeded,
   DevLive,
   ModelOption,
   PickedControls,
@@ -43,6 +44,8 @@ export interface ChatLive {
   busy?: boolean;
   /** ISO time the running turn started. */
   busySince?: string | null;
+  /** The summed duration of the chat's finished turns in ms: from the page load, then every result event. */
+  activeMs?: number;
   ended?: boolean;
   fatal?: FatalInfo;
   /** Processes the stopped chat left running (after Stop, POSIX); cleared by a kill or when they end. */
@@ -59,6 +62,8 @@ export interface ChatLive {
   context?: ContextUsage;
   /** The Preview tab's dev server: state and log from SSE (`dev`, `dev-log`) and the tab's own fetch. */
   dev?: DevLive;
+  /** Claude tried to start the dev server and none is set: the card in the decision dock asks (null: dismissed). */
+  devCommand?: DevCommandNeeded | null;
 }
 
 /** The most log lines the page keeps of a dev server (the server keeps 500). */
@@ -197,17 +202,29 @@ function ingest(e: ChatEvent) {
       const state = e.state ?? cur.state;
       // A new run starts with an empty log; the lines of the last one stay until then.
       return {
+        // Preview is starting: the card that asked for a command has been answered.
+        ...(state === 'starting' ? { devCommand: null } : {}),
         dev: {
           ...cur,
           state,
           url: e.url ?? null,
           embeddable: e.embeddable ?? true,
           exitCode: e.exitCode ?? null,
+          adopted: e.adopted ?? false,
+          auto: e.auto ?? false,
           startedAt: state === 'starting' ? new Date().toISOString() : cur.startedAt,
           log: state === 'starting' ? [] : cur.log,
         },
       };
     }
+    if (e.kind === 'dev-command-needed')
+      return {
+        devCommand: {
+          guess: e.guess ?? '',
+          toolUseId: e.toolUseId,
+          saveTarget: e.saveTarget ?? 'config',
+        },
+      };
     if (e.kind === 'dev-log') {
       const cur = s.dev ?? NO_DEV;
       return { dev: { ...cur, log: [...cur.log, ...(e.lines ?? [])].slice(-DEV_LOG_LINES) } };
@@ -217,7 +234,7 @@ function ingest(e: ChatEvent) {
     if (!e.entries || e.entries.length === 0) return {};
     const r = foldLive(s, e.epoch, e.entries);
     sync = r.sync;
-    return r.patch;
+    return e.activeMs !== undefined ? { ...r.patch, activeMs: e.activeMs } : r.patch;
   });
   if (sync) {
     const reason = sync;
@@ -290,6 +307,7 @@ export const chatStore = {
         queue: d.queue,
         busy: d.chat.busy === true,
         busySince: d.chat.busy === true ? (d.chat.busySince ?? null) : null,
+        activeMs: d.chat.activeMs,
         ended: d.chat.status === 'ended',
       };
     });
@@ -359,6 +377,8 @@ export const chatStore = {
   setQueue: (id: string, queue: QueuedMessage | null) => update(id, () => ({ queue })),
   /** The dev server as the server reports it (a fetch or the answer to Start / Stop). */
   setDev: (id: string, dev: DevLive) => update(id, () => ({ dev })),
+  /** Not now on the dev command card. */
+  dismissDevCommand: (id: string) => update(id, () => ({ devCommand: null })),
 };
 
 /** The cost and usage line source of a chat. */

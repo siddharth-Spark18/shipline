@@ -119,3 +119,56 @@ export function appendAllowRule(root, rule) {
   }
   return { added: true, file };
 }
+
+// Reads and parses settings.local.json for the allowed-commands list. null when the file is missing. Throws HttpError
+// 409 local-settings-invalid for invalid JSON or a shape that is not an object.
+function readLocalSettings(root) {
+  const file = localSettingsPath(root);
+  if (!existsSync(file)) return null;
+  let settings;
+  try {
+    settings = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    throw new HttpError(
+      409,
+      'local-settings-invalid',
+      `Could not read ${file}: ${e && e.message}. Fix or remove the file, then try again.`,
+    );
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings))
+    throw new HttpError(409, 'local-settings-invalid', `${file} is not a JSON object.`);
+  return settings;
+}
+
+const allowListOf = (settings) =>
+  settings &&
+  settings.permissions &&
+  typeof settings.permissions === 'object' &&
+  Array.isArray(settings.permissions.allow)
+    ? settings.permissions.allow
+    : [];
+
+// The strings in permissions.allow ([] when the file or the list is missing). 409 local-settings-invalid when the file
+// does not parse.
+export function readAllowRules(root) {
+  return allowListOf(readLocalSettings(root)).filter((r) => typeof r === 'string');
+}
+
+// Removes exactly `rule` from permissions.allow. Every other key and the order are kept (2-space JSON); the file is never
+// deleted and an emptied list stays `[]`. Returns { removed }; false when the rule was not there. 409
+// local-settings-invalid / 500 settings-write.
+export function removeAllowRule(root, rule) {
+  const settings = readLocalSettings(root);
+  const list = allowListOf(settings);
+  if (!list.includes(rule)) return { removed: false };
+  settings.permissions.allow = list.filter((r) => r !== rule);
+  const file = localSettingsPath(root);
+  try {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
+    renameSync(tmp, file);
+  } catch (e) {
+    throw new HttpError(500, 'settings-write', `Could not write ${file}: ${e && e.message}`);
+  }
+  return { removed: true };
+}

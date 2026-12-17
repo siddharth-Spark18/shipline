@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { cn } from 'cn';
+import { toast } from 'sonner';
+import type { ChatAnchor } from '@/lib/types';
 
 const TICK_GAP = 14;
+/** Within this many px of the bottom, the view counts as "at the bottom" (the same limit the stick-to-bottom uses). */
+const BOTTOM_EDGE = 80;
 
 /** Where an anchor sits in the scroll box's content, in px from its top. */
 const offsetIn = (box: HTMLElement, id: string): number | null => {
@@ -10,34 +14,72 @@ const offsetIn = (box: HTMLElement, id: string): number | null => {
   return el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
 };
 
+/** "today 3:02 PM", or "Dec 12, 3:02 PM" (with the year when it isn't this one). */
+export function sentAt(iso: string | null, now = new Date()): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return `today ${time}`;
+  const date = d.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+  return `${date}, ${time}`;
+}
+
+/** True when a key press belongs to a text field (Alt+arrows are left alone there). */
+const inTextField = (el: EventTarget | null): boolean => {
+  if (!(el instanceof HTMLElement)) return false;
+  return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+};
+
 /**
- * A thin rail of ticks on the left edge of the transcript, one per loaded user message. The highlighted tick is the
- * message the reader is at; hovering a tick shows the message's first line; clicking scrolls to it. Hidden while the chat
- * fits the screen (and by the caller on a phone). Offsets are read on scroll, once per animation frame.
+ * A thin rail of ticks on the left edge of the transcript, one per message you sent in the chat, loaded or not (the
+ * server's list, so a long chat has all of them). The lit tick is the message the reader is at: the last one starting
+ * above the top third of the view, or, with the view at the bottom, the last one on screen. Hovering or focusing a
+ * tick shows the first 3 lines of the message and when it was sent. A click or Alt+Up / Alt+Down (not in a text
+ * field) jumps to a message: `jumpTo` loads earlier history if it has to, then puts the message 16 px below the top of
+ * the view (message-list.tsx). Hidden while the chat fits the screen (and by the caller on a phone). Offsets are read on
+ * scroll, once per animation frame.
  */
 export function Minimap({
   anchors,
   boxRef,
+  jumpTo,
 }: {
-  anchors: { id: string; label: string }[];
+  anchors: ChatAnchor[];
   boxRef: RefObject<HTMLDivElement | null>;
+  /** Scrolls to the message with this id; false when it can't be found any more (the view went to the oldest one loaded). */
+  jumpTo: (id: string) => Promise<boolean>;
 }) {
   const [current, setCurrent] = useState(0);
   const [scrollable, setScrollable] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const frame = useRef(0);
+  const currentRef = useRef(0);
+  const busyJump = useRef(false);
 
   const measure = useCallback(() => {
     const box = boxRef.current;
     if (!box) return;
     setScrollable(box.scrollHeight > box.clientHeight + 8);
-    // The message the reader is at: the last one that starts above the top third of the view.
-    const line = box.scrollTop + box.clientHeight * 0.33;
-    let at = 0;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < BOTTOM_EDGE;
+    // The line a message has to start above to count as "the one the reader is at": the top third of the view; at the
+    // bottom, the bottom of the view, so a short last message lights too.
+    const line = atBottom ? box.scrollTop + box.clientHeight : box.scrollTop + box.clientHeight / 3;
+    let at = -1;
+    let firstLoaded = -1;
     anchors.forEach((a, i) => {
       const top = offsetIn(box, a.id);
-      if (top !== null && top <= line) at = i;
+      if (top === null) return;
+      if (firstLoaded < 0) firstLoaded = i;
+      if (atBottom ? top < line : top <= line) at = i;
     });
+    // Above every loaded message (the older ones aren't loaded yet): the first loaded one.
+    if (at < 0) at = Math.max(0, firstLoaded);
+    currentRef.current = at;
     setCurrent(at);
   }, [anchors, boxRef]);
 
@@ -64,17 +106,36 @@ export function Minimap({
     };
   }, [boxRef, measure]);
 
-  if (!scrollable || anchors.length === 0) return null;
+  const go = useCallback(
+    async (id: string) => {
+      // One jump at a time: a second click while earlier history is still loading would fight the first.
+      if (busyJump.current) return;
+      busyJump.current = true;
+      try {
+        if (!(await jumpTo(id))) toast.info("That message isn't available anymore.");
+      } finally {
+        busyJump.current = false;
+      }
+    },
+    [jumpTo],
+  );
 
-  const go = (id: string) => {
-    const box = boxRef.current;
-    if (!box) return;
-    const top = offsetIn(box, id);
-    if (top !== null) {
-      const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      box.scrollTo({ top: Math.max(0, top - 16), behavior: calm ? 'auto' : 'smooth' });
-    }
-  };
+  // Alt+Up / Alt+Down: the previous / next of your messages, relative to the lit one. Nothing at either end.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented) return;
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      if (inTextField(e.target) || anchors.length === 0) return;
+      const next = currentRef.current + (e.key === 'ArrowUp' ? -1 : 1);
+      if (next < 0 || next >= anchors.length) return;
+      e.preventDefault();
+      void go(anchors[next].id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anchors, go]);
+
+  if (!scrollable || anchors.length === 0) return null;
 
   return (
     <nav
@@ -85,36 +146,42 @@ export function Minimap({
         className="pointer-events-auto flex flex-col justify-between py-1"
         style={{ height: `min(70%, ${anchors.length * TICK_GAP}px)` }}
       >
-        {anchors.map((a, i) => (
-          <li key={a.id} className="relative flex h-3 items-center">
-            <button
-              type="button"
-              aria-label={`Go to: ${a.label}`}
-              aria-current={i === current ? 'true' : undefined}
-              className="group flex h-3 w-5 items-center outline-none"
-              onClick={() => go(a.id)}
-              onMouseEnter={() => setHover(i)}
-              onMouseLeave={() => setHover((h) => (h === i ? null : h))}
-              onFocus={() => setHover(i)}
-              onBlur={() => setHover((h) => (h === i ? null : h))}
-            >
-              <span
-                className={cn(
-                  'minimap-tick block rounded-full group-focus-visible:bg-ring',
-                  i === current ? 'h-[3px] w-4 bg-primary' : 'h-0.5 w-2.5 bg-input group-hover:w-4',
-                )}
-              />
-            </button>
-            {hover === i && (
-              <span
-                role="tooltip"
-                className="pointer-events-none absolute left-7 max-w-52 truncate rounded-md bg-foreground px-2 py-1 text-xs whitespace-nowrap text-background shadow"
+        {anchors.map((a, i) => {
+          const when = sentAt(a.at);
+          return (
+            <li key={a.id} className="relative flex h-3 items-center">
+              <button
+                type="button"
+                aria-label={`Go to: ${a.label.split('\n')[0]}`}
+                aria-current={i === current ? 'true' : undefined}
+                className="group flex h-3 w-5 items-center outline-none"
+                onClick={() => void go(a.id)}
+                onMouseEnter={() => setHover(i)}
+                onMouseLeave={() => setHover((h) => (h === i ? null : h))}
+                onFocus={() => setHover(i)}
+                onBlur={() => setHover((h) => (h === i ? null : h))}
               >
-                {a.label}
-              </span>
-            )}
-          </li>
-        ))}
+                <span
+                  className={cn(
+                    'minimap-tick block rounded-full group-focus-visible:bg-ring',
+                    i === current
+                      ? 'h-[3px] w-4 bg-primary'
+                      : 'h-0.5 w-2.5 bg-input group-hover:w-4',
+                  )}
+                />
+              </button>
+              {hover === i && (
+                <span
+                  role="tooltip"
+                  className="pointer-events-none absolute top-1/2 left-7 z-20 w-max max-w-80 -translate-y-1/2 rounded-md bg-foreground px-2.5 py-1.5 text-xs text-background shadow"
+                >
+                  <span className="line-clamp-3 break-words whitespace-pre-wrap">{a.label}</span>
+                  {when && <span className="mt-1 block opacity-70">{when}</span>}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </nav>
   );

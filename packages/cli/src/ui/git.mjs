@@ -120,8 +120,9 @@ export async function fileDiff(root, change, absPath) {
 
 // Diffs two strings through two temporary files in <store>/ui/tmp/. Removed lines whose
 // trimmed text starts with `#` are marked `comment: true`.
-export async function textDiff(root, a, b) {
-  const base = path.join(uiDir(root), 'tmp');
+// `tmpBase` puts the temporary files elsewhere than the repo's store (the machine settings have no repo).
+export async function textDiff(root, a, b, tmpBase = null) {
+  const base = tmpBase || path.join(uiDir(root), 'tmp');
   mkdirSync(base, { recursive: true });
   const dir = mkdtempSync(path.join(base, 'diff-'));
   try {

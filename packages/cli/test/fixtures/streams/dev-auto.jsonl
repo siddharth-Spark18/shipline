@@ -1,0 +1,12 @@
+# NOT A REAL CAPTURE. Hand-made stand-in for `claude -p --output-format stream-json` output, read by
+# test/fixtures/fake-claude.mjs (lines starting with # are comments, @ lines are fake-claude directives, see its
+# header).
+# Claude tries to start the dev server with a Bash call (`npm run dev`). The server starts the repo's dev command in
+# Preview (autoDev), and the guard's deny text comes back as the tool_result.
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Bash","Edit","Write","AskUserQuestion"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_dev1","role":"assistant","content":[{"type":"tool_use","id":"toolu_dev_1","name":"Bash","input":{"command":"npm run dev"}}]}}
+@sleep 300
+{"type":"user","session_id":"{{SESSION_ID}}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_dev_1","is_error":true,"content":"Shipline started the dev server in its Preview. It's already running; use that URL and don't start another copy."}]}}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_dev2","role":"assistant","content":[{"type":"text","text":"The dev server is running in Preview."}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":1200,"num_turns":1,"result":"Done.","total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":20}}

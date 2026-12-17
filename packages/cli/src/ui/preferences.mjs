@@ -1,10 +1,11 @@
 // Server-wide UI preferences: $SHIPLINE_HOME/ui-preferences.json ({ version: 1, palette, editor }), shared by every project
 // and every browser or paired phone. GET/POST /api/preferences; a change is broadcast as the SSE event `preferences`.
 // Node 20+, no dependencies.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { shiplineHome } from '../store.mjs';
-import { HttpError } from './http.mjs';
+import { HttpError, laptopOnly } from './http.mjs';
 
 export const PALETTES = ['classic', 'graphite', 'ink', 'sage', 'mocha'];
 export const DEFAULT_PALETTE = 'mocha';
@@ -24,12 +25,38 @@ function readFile() {
   }
 }
 
-// { palette, editor }: an unknown or missing value reads as its default.
+const isDirectory = (p) => {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+// A saved projects location is an absolute path to a folder that exists; anything else is ignored.
+const usableLocation = (v) => typeof v === 'string' && path.isAbsolute(v) && isDirectory(v);
+
+// Where the new-project card starts: the last-used location, else ~/Projects when it exists, else ~/Documents, else home.
+export function defaultProjectsLocation() {
+  const { projectsLocation } = readFile();
+  if (usableLocation(projectsLocation)) return projectsLocation;
+  const home = os.homedir();
+  for (const name of ['Projects', 'Documents'])
+    if (existsSync(path.join(home, name)) && isDirectory(path.join(home, name)))
+      return path.join(home, name);
+  return home;
+}
+
+// { palette, editor, onboardingCompleted?, projectsLocation? }: an unknown or missing value reads as its default.
+// `onboardingCompleted` (the desktop app's first-run flow) is only present once it is true; `projectsLocation` (the folder
+// the last new project was made in) only while it is set and still exists.
 export function readPreferences() {
-  const { palette, editor } = readFile();
+  const { palette, editor, onboardingCompleted, projectsLocation } = readFile();
   return {
     palette: PALETTES.includes(palette) ? palette : DEFAULT_PALETTE,
     editor: EDITORS.includes(editor) ? editor : DEFAULT_EDITOR,
+    ...(onboardingCompleted === true ? { onboardingCompleted: true } : {}),
+    ...(usableLocation(projectsLocation) ? { projectsLocation } : {}),
   };
 }
 
@@ -53,7 +80,7 @@ export function routes(app) {
     {
       method: 'POST',
       path: '/api/preferences',
-      handler: ({ body }) => {
+      handler: ({ body, who }) => {
         const b = body && typeof body === 'object' ? body : {};
         const patch = {};
         if (b.usage !== undefined)
@@ -63,8 +90,28 @@ export function routes(app) {
             throw new HttpError(400, 'bad-request', `editor must be one of ${EDITORS.join(', ')}`);
           patch.editor = b.editor;
         }
+        if (b.onboardingCompleted !== undefined) {
+          if (typeof b.onboardingCompleted !== 'boolean')
+            throw new HttpError(400, 'bad-request', 'onboardingCompleted must be a boolean');
+          patch.onboardingCompleted = b.onboardingCompleted;
+        }
+        if (b.projectsLocation !== undefined) {
+          laptopOnly(who);
+          if (!usableLocation(b.projectsLocation))
+            throw new HttpError(
+              400,
+              'bad-dir',
+              'projectsLocation must be an absolute path to an existing folder',
+            );
+          patch.projectsLocation = b.projectsLocation;
+        }
         // A body with neither key is refused with the palette message, as before the editor existed.
-        if (b.palette !== undefined || patch.editor === undefined) {
+        if (
+          b.palette !== undefined ||
+          (patch.editor === undefined &&
+            patch.onboardingCompleted === undefined &&
+            patch.projectsLocation === undefined)
+        ) {
           if (typeof b.palette !== 'string' || !PALETTES.includes(b.palette))
             throw new HttpError(
               400,

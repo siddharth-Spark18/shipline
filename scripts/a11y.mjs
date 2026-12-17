@@ -15,6 +15,7 @@
 // Chromium is found through PLAYWRIGHT_CHROMIUM_PATH, or in the playwright cache; if there is none the script says how to
 // install it (`npx playwright install chromium`). Node 22+. Not part of the published package.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
   cpSync,
@@ -30,7 +31,7 @@ import {
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -199,10 +200,19 @@ function dirtyFixtureRepo(dir) {
 // ---------- servers ----------
 
 /** Starts `shipline ui` for the fixture repo with this env; resolves { url, base, stop }. */
-async function startServer(env, dir, home, claudeConfig) {
+async function startServer(env, dir, home, claudeConfig, { desktop = false } = {}) {
+  // The desktop app's server (chats without a folder, the project card) is `startServer({ desktop: true })`, which the CLI's
+  // `ui` command does not offer: it is started here directly.
+  const cmd = desktop
+    ? [
+        '--input-type=module',
+        '-e',
+        `import { startServer } from ${JSON.stringify(pathToFileURL(path.join(CLI, 'src', 'ui', 'server.mjs')).href)}; await startServer({ dir: ${JSON.stringify(dir)}, open: false, desktop: true });`,
+      ]
+    : [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', dir, '--no-open'];
   const child = spawn(
     process.execPath,
-    [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', dir, '--no-open'],
+    cmd,
     {
       env: {
         ...process.env,
@@ -265,30 +275,293 @@ function writeUsageSession(s, sessionId = 'a11y-usage-session') {
   mkdirSync(dir, { recursive: true });
   const day = 24 * 60 * 60 * 1000;
   const line = (o) => JSON.stringify({ cwd: s.fixture, sessionId, ...o });
-  const usage = (i, o, cr, c5) => ({ input_tokens: i, output_tokens: o, cache_read_input_tokens: cr, cache_creation: { ephemeral_5m_input_tokens: c5, ephemeral_1h_input_tokens: 0 } });
+  const usage = (i, o, cr, c5) => ({
+    input_tokens: i,
+    output_tokens: o,
+    cache_read_input_tokens: cr,
+    cache_creation: { ephemeral_5m_input_tokens: c5, ephemeral_1h_input_tokens: 0 },
+  });
   const lines = [];
   [2, 1, 0].forEach((ago, n) => {
     const at = new Date(Date.now() - ago * day - 60_000).toISOString();
-    lines.push(line({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-${n}`, message: { id: `${sessionId}-msg-${n}`, model: n === 1 ? 'claude-sonnet-5-5' : 'claude-opus-5-5', usage: usage(1200 * (n + 1), 800, 40_000 * (n + 1), 3000), content: [{ type: 'tool_use', id: `tool-${n}`, name: 'Read', input: { file_path: 'README.md' } }] } }));
-    lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `tool-${n}`, content: 'x'.repeat(n === 2 ? 120_000 : 400) }] } }));
+    lines.push(
+      line({
+        type: 'assistant',
+        timestamp: at,
+        requestId: `${sessionId}-req-${n}`,
+        message: {
+          id: `${sessionId}-msg-${n}`,
+          model: n === 1 ? 'claude-sonnet-5-5' : 'claude-opus-5-5',
+          usage: usage(1200 * (n + 1), 800, 40_000 * (n + 1), 3000),
+          content: [
+            { type: 'tool_use', id: `tool-${n}`, name: 'Read', input: { file_path: 'README.md' } },
+          ],
+        },
+      }),
+    );
+    lines.push(
+      line({
+        type: 'user',
+        timestamp: at,
+        message: {
+          role: 'user',
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: `tool-${n}`,
+              content: 'x'.repeat(n === 2 ? 120_000 : 400),
+            },
+          ],
+        },
+      }),
+    );
   });
   const at = new Date(Date.now() - 30_000).toISOString();
-  lines.push(line({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-agent`, message: { id: `${sessionId}-msg-agent`, model: 'claude-opus-5-5', usage: usage(900, 300, 20_000, 0), content: [{ type: 'tool_use', id: 'tool-agent', name: 'Agent', input: { description: 'Look around', subagent_type: 'Explore' } }] } }));
-  lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-agent', content: 'Found it.', is_error: false }] } }));
-  lines.push(line({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-0', content: 'No such file', is_error: true }] } }));
+  lines.push(
+    line({
+      type: 'assistant',
+      timestamp: at,
+      requestId: `${sessionId}-req-agent`,
+      message: {
+        id: `${sessionId}-msg-agent`,
+        model: 'claude-opus-5-5',
+        usage: usage(900, 300, 20_000, 0),
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tool-agent',
+            name: 'Agent',
+            input: { description: 'Look around', subagent_type: 'Explore' },
+          },
+        ],
+      },
+    }),
+  );
+  lines.push(
+    line({
+      type: 'user',
+      timestamp: at,
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tool-agent', content: 'Found it.', is_error: false },
+        ],
+      },
+    }),
+  );
+  lines.push(
+    line({
+      type: 'user',
+      timestamp: at,
+      message: {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tool-0', content: 'No such file', is_error: true },
+        ],
+      },
+    }),
+  );
   writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
   const sub = path.join(dir, sessionId, 'subagents');
   mkdirSync(sub, { recursive: true });
-  const subLine = (o) => JSON.stringify({ cwd: s.fixture, sessionId, isSidechain: true, agentId: 'a1', ...o });
+  const subLine = (o) =>
+    JSON.stringify({ cwd: s.fixture, sessionId, isSidechain: true, agentId: 'a1', ...o });
   writeFileSync(
     path.join(sub, 'agent-a1.jsonl'),
     [
       subLine({ type: 'user', timestamp: at, message: { role: 'user', content: 'Look around' } }),
-      subLine({ type: 'assistant', timestamp: at, requestId: `${sessionId}-req-sub`, message: { id: `${sessionId}-msg-sub`, model: 'claude-haiku-4-5', usage: usage(300, 100, 5000, 0), content: [{ type: 'tool_use', id: 'tool-sub', name: 'Grep', input: { pattern: 'usage' } }] } }),
-      subLine({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-sub', content: 'src/a.js:1:usage' }] } }),
+      subLine({
+        type: 'assistant',
+        timestamp: at,
+        requestId: `${sessionId}-req-sub`,
+        message: {
+          id: `${sessionId}-msg-sub`,
+          model: 'claude-haiku-4-5',
+          usage: usage(300, 100, 5000, 0),
+          content: [
+            { type: 'tool_use', id: 'tool-sub', name: 'Grep', input: { pattern: 'usage' } },
+          ],
+        },
+      }),
+      subLine({
+        type: 'user',
+        timestamp: at,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tool-sub', content: 'src/a.js:1:usage' }],
+        },
+      }),
     ].join('\n') + '\n',
   );
-  writeFileSync(path.join(sub, 'agent-a1.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Look around', toolUseId: 'tool-agent' }));
+  writeFileSync(
+    path.join(sub, 'agent-a1.meta.json'),
+    JSON.stringify({ agentType: 'Explore', description: 'Look around', toolUseId: 'tool-agent' }),
+  );
+}
+
+/**
+ * A chat that ran two agents (plan B, agent activity), as Claude Code would have written it: 14 short turns (so the minimap
+ * shows), then a turn that started two agents, one finished (a 30-line result) and one not (a background one still going),
+ * each with its transcript and meta in <session>/subagents/. The chat is added to the session index; the caller resumes it
+ * so that the unfinished agent counts as running. Hand-made in the shape of Claude Code 2.1.347. Returns the chat id.
+ */
+async function writeAgentsSession(s) {
+  const id = '5a11ed00-0000-4000-8000-0000000000a9';
+  const claudeConfig = path.join(path.dirname(s.home), 'claude-config');
+  const dir = path.join(claudeConfig, 'projects', 'a11y-agents');
+  const sub = path.join(dir, id, 'subagents');
+  mkdirSync(sub, { recursive: true });
+  const t0 = Date.now() - 3 * 60 * 60 * 1000;
+  let n = 0;
+  const at = () => new Date(t0 + n++ * 40_000).toISOString();
+  const line = (o) => JSON.stringify({ cwd: s.fixture, sessionId: id, timestamp: at(), ...o });
+  const usage = (i, o, cr, c5) => ({
+    input_tokens: i,
+    output_tokens: o,
+    cache_read_input_tokens: cr,
+    cache_creation: { ephemeral_5m_input_tokens: c5, ephemeral_1h_input_tokens: 0 },
+  });
+  const lines = [];
+  const reply = (k, content) =>
+    line({
+      type: 'assistant',
+      uuid: `a11y-agents-a${k}`,
+      requestId: `${id}-req-${k}`,
+      message: {
+        id: `${id}-msg-${k}`,
+        model: 'claude-sonnet-5-5',
+        usage: usage(900 + k, 400, 30_000, 2000),
+        content,
+      },
+    });
+  for (let k = 0; k < 14; k++) {
+    lines.push(
+      line({
+        type: 'user',
+        uuid: `a11y-agents-u${k}`,
+        message: {
+          role: 'user',
+          content: `Question ${k + 1}: how does the export treat quotes?\nSecond line of the question.\nThird line.\nFourth line, left out of the preview.`,
+        },
+      }),
+    );
+    lines.push(
+      reply(k, [
+        {
+          type: 'text',
+          text: `Answer ${k + 1}. ${'The export wraps each field in quotes and doubles any quote inside it. '.repeat(6)}${
+            k === 0
+              ? '\n\n```js\nexport function quoteField(value) {\n  return `"${String(value).replaceAll(\'"\', \'""\')}"`; // doubles every quote, wraps the field, and keeps a long line here to check the wide layout\n}\n```\n\n| Field | Quoted | Doubled |\n| --- | --- | --- |\n| name | yes | no |\n| note | yes | yes |\n'
+              : ''
+          }`,
+        },
+      ]),
+    );
+  }
+  lines.push(
+    line({
+      type: 'user',
+      uuid: 'a11y-agents-u-last',
+      message: {
+        role: 'user',
+        content: 'Run two agents in parallel: one to look around, one to watch the build.',
+      },
+    }),
+  );
+  lines.push(
+    reply(100, [
+      { type: 'text', text: 'Starting both agents.' },
+      {
+        type: 'tool_use',
+        id: 'toolu_a11y_fin',
+        name: 'Agent',
+        input: { description: 'Look around the export code', subagent_type: 'explorer', prompt: 'Find the export code.' },
+      },
+      {
+        type: 'tool_use',
+        id: 'toolu_a11y_run',
+        name: 'Agent',
+        input: { description: 'Watch the build', subagent_type: 'watcher', prompt: 'Watch the build.' },
+      },
+    ]),
+  );
+  lines.push(
+    line({
+      type: 'user',
+      uuid: 'a11y-agents-r1',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_a11y_fin', content: 'Found it in src/index.js.' }],
+      },
+    }),
+  );
+  writeFileSync(path.join(dir, `${id}.jsonl`), lines.join('\n') + '\n');
+  const subLine = (agentId, o) =>
+    JSON.stringify({ sessionId: id, isSidechain: true, agentId, timestamp: at(), ...o });
+  const toolUse = (tid, name, input) => ({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id: tid, name, input }] },
+  });
+  const toolResult = (tid, text) => ({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tid, content: text }] },
+  });
+  const listing = Array.from({ length: 30 }, (_, i) => `src/file-${i + 1}.js`).join('\n');
+  writeFileSync(
+    path.join(sub, 'agent-a11yfin01.jsonl'),
+    [
+      subLine('a11yfin01', { type: 'user', message: { role: 'user', content: 'Find the export code.' } }),
+      subLine('a11yfin01', toolUse('tu-1', 'Bash', { command: 'ls src', description: 'List the sources' })),
+      subLine('a11yfin01', toolResult('tu-1', listing)),
+      subLine('a11yfin01', {
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'The export lives in src/index.js.' }] },
+      }),
+    ].join('\n') + '\n',
+  );
+  writeFileSync(
+    path.join(sub, 'agent-a11yfin01.meta.json'),
+    JSON.stringify({
+      agentType: 'explorer',
+      description: 'Look around the export code',
+      toolUseId: 'toolu_a11y_fin',
+      spawnDepth: 1,
+      requestShape: 'foreground',
+      finished: true,
+    }),
+  );
+  writeFileSync(
+    path.join(sub, 'agent-a11yrun01.jsonl'),
+    [
+      subLine('a11yrun01', { type: 'user', message: { role: 'user', content: 'Watch the build.' } }),
+      subLine('a11yrun01', toolUse('tu-2', 'Bash', { command: 'npm test', description: 'Run the tests' })),
+    ].join('\n') + '\n',
+  );
+  writeFileSync(
+    path.join(sub, 'agent-a11yrun01.meta.json'),
+    JSON.stringify({
+      agentType: 'watcher',
+      description: 'Watch the build',
+      toolUseId: 'toolu_a11y_run',
+      spawnDepth: 1,
+      requestShape: 'background',
+      finished: false,
+    }),
+  );
+  const { addChat } = await import(
+    new URL('../packages/cli/src/ui/sessions.mjs', import.meta.url).href
+  );
+  const stamp = new Date().toISOString();
+  addChat(s.fixture, {
+    id,
+    title: 'Two agents in parallel',
+    created: stamp,
+    last_active: stamp,
+    task_dir: null,
+    task_dirs: [],
+    status: 'ended',
+  });
+  return id;
 }
 
 /**
@@ -302,7 +575,13 @@ function writeLiveReview(s, auto = null) {
   const sessionId = '5a11ed00-0000-4000-8000-000000000001';
   const key = `chat~${s.repoId}~${s.chatId}`;
   const at = new Date(Date.now() - 60_000).toISOString();
-  const line = (o) => JSON.stringify({ sessionId, cwd: path.join(s.home, 'live-review', 'cwd'), timestamp: at, ...o });
+  const line = (o) =>
+    JSON.stringify({
+      sessionId,
+      cwd: path.join(s.home, 'live-review', 'cwd'),
+      timestamp: at,
+      ...o,
+    });
   writeFileSync(
     path.join(dir, `${sessionId}.jsonl`),
     [
@@ -314,14 +593,26 @@ function writeLiveReview(s, auto = null) {
         message: {
           id: 'msg-r1',
           model: 'claude-haiku-4-5',
-          usage: { input_tokens: 2400, output_tokens: 160, cache_read_input_tokens: 9000, cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 0 } },
+          usage: {
+            input_tokens: 2400,
+            output_tokens: 160,
+            cache_read_input_tokens: 9000,
+            cache_creation: { ephemeral_5m_input_tokens: 600, ephemeral_1h_input_tokens: 0 },
+          },
           content: [
             { type: 'text', text: 'I will look at the chat transcript first.' },
             { type: 'tool_use', id: 'r-tool-1', name: 'Read', input: { file_path: 'README.md' } },
           ],
         },
       }),
-      line({ type: 'user', uuid: 'r-u2', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r-tool-1', content: '# Todo app' }] } }),
+      line({
+        type: 'user',
+        uuid: 'r-u2',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'r-tool-1', content: '# Todo app' }],
+        },
+      }),
       line({
         type: 'assistant',
         uuid: 'r-a2',
@@ -329,8 +620,18 @@ function writeLiveReview(s, auto = null) {
         message: {
           id: 'msg-r2',
           model: 'claude-haiku-4-5',
-          usage: { input_tokens: 2600, output_tokens: 220, cache_read_input_tokens: 9600, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } },
-          content: [{ type: 'text', text: 'Nothing went wrong in this chat: the turn ended with a result and no tool errors.' }],
+          usage: {
+            input_tokens: 2600,
+            output_tokens: 220,
+            cache_read_input_tokens: 9600,
+            cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+          },
+          content: [
+            {
+              type: 'text',
+              text: 'Nothing went wrong in this chat: the turn ended with a result and no tool errors.',
+            },
+          ],
         },
       }),
     ].join('\n') + '\n',
@@ -340,7 +641,16 @@ function writeLiveReview(s, auto = null) {
   const now = new Date().toISOString();
   writeFileSync(
     path.join(reviews, `${key}.json`),
-    JSON.stringify({ version: 1, key, target: { kind: 'chat', repoId: s.repoId, chatId: s.chatId }, sessionId, model: 'haiku', created: now, updated: now, ...(auto ? { auto } : {}) }),
+    JSON.stringify({
+      version: 1,
+      key,
+      target: { kind: 'chat', repoId: s.repoId, chatId: s.chatId },
+      sessionId,
+      model: 'haiku',
+      created: now,
+      updated: now,
+      ...(auto ? { auto } : {}),
+    }),
   );
 }
 
@@ -582,6 +892,57 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'setup allowed commands, three rules (one very long)',
+        phone: true,
+        async run(page, s) {
+          const file = path.join(s.fixture, '.claude', 'settings.local.json');
+          mkdirSync(path.dirname(file), { recursive: true });
+          const long = `Bash(${Array.from({ length: 12 }, (_, i) => `git log --oneline --since=${i}.days.ago -- packages/cli/src/ui/some/very/long/path/${i}.mjs`).join(' && ')})`;
+          writeFileSync(
+            file,
+            JSON.stringify(
+              { permissions: { allow: ['Bash(git status:*)', 'Edit', long] } },
+              null,
+              2,
+            ),
+          );
+          await go(page, s, `#/setup/${s.repoId}/allowed`);
+          await page.waitForSelector('[aria-label="Remove rule Bash(git status:*)"]');
+        },
+      },
+      {
+        name: 'setup allowed commands, empty',
+        phone: true,
+        async run(page, s) {
+          rmSync(path.join(s.fixture, '.claude', 'settings.local.json'), { force: true });
+          await go(page, s, `#/setup/${s.repoId}/allowed`);
+          await page.waitForSelector('text=No commands are always allowed');
+        },
+      },
+      {
+        name: 'chat: a long draft in the composer (stops at 40% of the window, buttons stay)',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          const box = page.getByRole('textbox', { name: 'Message' });
+          await box.fill(
+            `${Array.from({ length: 200 }, (_, i) => `line ${i}`).join('\n')}\n${'x'.repeat(2000)}`,
+          );
+          await page.waitForTimeout(150);
+          const m = await page.evaluate(() => {
+            const t = document
+              .querySelector('textarea[aria-label="Message"]')
+              .getBoundingClientRect();
+            const send = [...document.querySelectorAll('button')]
+              .find((b) => /^(Send|Queue)$/.test(b.getAttribute('aria-label') || ''))
+              ?.getBoundingClientRect();
+            return { t: t.height, h: window.innerHeight, sendBottom: send ? send.bottom : null };
+          });
+          if (m.t > m.h * 0.4 + 2) throw new Error(`composer grew to ${m.t}px of ${m.h}px`);
+          if (m.sendBottom !== null && m.sendBottom > m.h)
+            throw new Error('send button is off screen');
+        },
+      },
+      {
         name: 'usage explorer, by task',
         phone: true,
         async run(page, s) {
@@ -623,7 +984,8 @@ function scenarios(ctx) {
         async run(page, s) {
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
           // Below `lg` the page opens on "What happened" when there is no conversation yet.
-          if (page.viewportSize().width < 1024) await page.getByRole('tab', { name: 'Ask Claude' }).click();
+          if (page.viewportSize().width < 1024)
+            await page.getByRole('tab', { name: 'Ask Claude' }).click();
           await page.waitForSelector('text=What happened so far?');
           await page.waitForSelector('[aria-label="Ask a question about this review"]');
         },
@@ -656,9 +1018,14 @@ function scenarios(ctx) {
         async run(page, s) {
           writeUsageSession(s, s.chatId);
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
-          if (page.viewportSize().width < 1024) await page.getByRole('tab', { name: 'What happened' }).click();
+          if (page.viewportSize().width < 1024)
+            await page.getByRole('tab', { name: 'What happened' }).click();
+          // Wide: "What happened" is a drawer, opened from the review header.
+          else await page.getByRole('button', { name: 'What happened', exact: true }).click();
           await page.getByRole('button', { name: /The whole session/ }).click();
-          await page.waitForSelector('[aria-label="Loading the transcript"]', { state: 'detached' });
+          await page.waitForSelector('[aria-label="Loading the transcript"]', {
+            state: 'detached',
+          });
           await page.waitForSelector('[aria-label="Ask about this chat"]');
         },
       },
@@ -680,8 +1047,16 @@ function scenarios(ctx) {
         // After the list scenario above; the settings file stays for the scenarios after it.
         async run(page, s) {
           writeUsageSession(s);
-          writeLiveReview(s, { at: new Date().toISOString(), verdict: 'problem', summary: 'Two tool calls failed in a row', unseen: true });
-          writeFileSync(path.join(s.home, 'live-review', 'settings.json'), JSON.stringify({ mode: 'auto', dailyCapUsd: 2 }));
+          writeLiveReview(s, {
+            at: new Date().toISOString(),
+            verdict: 'problem',
+            summary: 'Two tool calls failed in a row',
+            unseen: true,
+          });
+          writeFileSync(
+            path.join(s.home, 'live-review', 'settings.json'),
+            JSON.stringify({ mode: 'auto', dailyCapUsd: 2 }),
+          );
           await go(page, s, '#/review');
           await page.waitForSelector('[aria-label="Tasks and chats"]');
           await page.waitForSelector('text=Problem found');
@@ -828,6 +1203,83 @@ function scenarios(ctx) {
           await page.waitForSelector('text=/Thinking|Writing|Working/');
         },
       },
+      {
+        name: 'chat: two-row header with the live timer (phone: the details sheet)',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          if (page.viewportSize().width < 768) {
+            await page.getByRole('button', { name: 'Do a long task' }).click();
+            await page.waitForSelector('[role="dialog"] [role="timer"]', { timeout: 15_000 });
+          } else {
+            await page.waitForSelector('[role="timer"]', { timeout: 15_000 });
+          }
+        },
+      },
+    ],
+  });
+
+  // Plan B: the header's second row, the agents card and tab, the minimap's preview. A resumed chat, so its unfinished agent
+  // counts as running (the fake claude idles).
+  S.push({
+    name: 'agents',
+    env: { FAKE_CLAUDE_SCRIPT: 'noop', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      s.chatId = await writeAgentsSession(s);
+      try {
+        await api('POST', `/api/repos/${s.repoId}/chats/${s.chatId}/continue`, {});
+        await api.waitFor(
+          async () =>
+            (await api('GET', `/api/repos/${s.repoId}/chats/${s.chatId}`)).chat.status === 'active',
+        );
+      } catch {
+        // Not resumed: the unfinished agent shows as stopped, the states still run.
+      }
+    },
+    states: [
+      {
+        name: 'chat: two-row header, agents card collapsed',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('section[aria-label^="Agents ("]', { timeout: 15_000 });
+          await page.waitForTimeout(500);
+        },
+      },
+      {
+        name: 'chat: agents card, one row expanded',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('section[aria-label^="Agents ("]', { timeout: 15_000 });
+          await page
+            .locator('section[aria-label^="Agents ("] button[aria-expanded="false"]')
+            .first()
+            .click();
+          await page.waitForSelector('text=Prompt', { timeout: 10_000 });
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'chat: the Agents tab of the side panel',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByRole('button', { name: 'Open the task card' }).click();
+          await page.getByRole('tab', { name: /^Agents/ }).click();
+          await page.waitForSelector('button[aria-expanded]', { timeout: 10_000 });
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'chat: a minimap preview card open',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('nav[aria-label="Messages"] button', { timeout: 15_000 });
+          await page.locator('nav[aria-label="Messages"] button').first().hover();
+          await page.waitForSelector('[role="tooltip"]');
+        },
+      },
     ],
   });
 
@@ -942,6 +1394,33 @@ function scenarios(ctx) {
           await go(page, s, `#/chat/${s.chatId}`);
           await page.waitForSelector('[aria-current="step"]');
           await settle(page, 200);
+        },
+      },
+      {
+        name: 'task panel: the inline Changes card over the conversation (scrollbar at the window edge)',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-current="step"]');
+          await settle(page, 200);
+          // Pad the transcript so it scrolls, then the scroll box must reach the window's right edge.
+          await page.evaluate(() => {
+            const inner = document.querySelector('[role="log"] > div > div');
+            for (let i = 0; i < 40; i++) {
+              const p = document.createElement('p');
+              p.textContent = `Filler line ${i} so the transcript scrolls under the card.`;
+              inner.appendChild(p);
+            }
+          });
+          const m = await page.evaluate(() => {
+            const r = document.querySelector('[role="log"]').getBoundingClientRect();
+            return {
+              right: r.right,
+              w: window.innerWidth,
+              card: !!document.querySelector('aside[aria-label="Task card"]'),
+            };
+          });
+          if (m.card && m.right < m.w - 1)
+            throw new Error(`the conversation ends at ${m.right}px of ${m.w}px`);
         },
       },
     ],
@@ -1062,7 +1541,11 @@ function scenarios(ctx) {
           await page.waitForSelector('[aria-label="Your approval"]');
           await page.getByRole('button', { name: 'Full width' }).click();
           await page.getByRole('tab', { name: 'Task' }).click();
-          await page.getByText('Needs you', { exact: true }).locator('visible=true').first().waitFor();
+          await page
+            .getByText('Needs you', { exact: true })
+            .locator('visible=true')
+            .first()
+            .waitFor();
           await settle(page, 200);
         },
       },
@@ -1143,6 +1626,31 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'panel: Preview started by Claude',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[aria-label="Your approval"]');
+          await page.getByRole('tab', { name: 'Preview' }).click();
+          await page.getByRole('button', { name: 'Start', exact: true }).waitFor();
+          // What the card's Start does: the route marks the server as started on Claude's behalf.
+          await page.evaluate(
+            ([url, command]) =>
+              fetch(url, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ command, save: false }),
+              }).then((r) => r.status),
+            [
+              `${s.base}/api/repos/${s.repoId}/chats/${s.chatId}/dev/command`,
+              `node ${JSON.stringify(path.join(FIXTURE, 'dev-app.mjs'))}`,
+            ],
+          );
+          await page.waitForSelector('text=Started by Claude', { timeout: 15_000 });
+          await settle(page, 200);
+        },
+        after: (page, s) => stopDev(page, s),
+      },
+      {
         name: 'panel: wireframes.html in the sandboxed iframe',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
@@ -1157,8 +1665,8 @@ function scenarios(ctx) {
         name: 'panel: resize handle focused',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[role="separator"]');
-          await page.locator('[role="separator"]').focus();
+          await page.waitForSelector('[role="separator"]:not([aria-label="Resize sidebar"])');
+          await page.locator('[role="separator"]:not([aria-label="Resize sidebar"])').focus();
           await page.keyboard.press('ArrowLeft');
         },
       },
@@ -1256,6 +1764,224 @@ function scenarios(ctx) {
     ],
   });
 
+  // Plan C: Settings (the desktop app's), and the wide layouts. The page is made the desktop app by a stand-in bridge.
+  const asDesktopApp = (page) =>
+    page.addInitScript(() => {
+      window.shiplineDesktop = {
+        isDesktop: true,
+        version: '0.0.0',
+        pickFolder: async () => null,
+        showWindow() {},
+        onOpenDir: () => () => {},
+        onNavigate: () => () => {},
+        onNewChat: () => () => {},
+        onUpdateAvailable: () => () => {},
+        openExternal: async () => {},
+        getLoginItem: async () => false,
+        setLoginItem: async (on) => on,
+      };
+    });
+  // The desktop pass at a given width (the phone pass keeps its own).
+  const widen = async (page, width) => {
+    if (page.viewportSize().width > 800) await page.setViewportSize({ width, height: 1000 });
+  };
+  S.push({
+    name: 'plan C layouts',
+    env: { FAKE_CLAUDE_SCRIPT: 'noop', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      await api('POST', '/api/preferences', { onboardingCompleted: true });
+      s.chatId = await writeAgentsSession(s);
+      try {
+        await api('POST', `/api/repos/${s.repoId}/chats/${s.chatId}/continue`, {});
+        await api.waitFor(
+          async () =>
+            (await api('GET', `/api/repos/${s.repoId}/chats/${s.chatId}`)).chat.status === 'active',
+        );
+      } catch {
+        // Not resumed: the states still run.
+      }
+    },
+    states: [
+      ...[
+        ['general', 'General'],
+        ['accounts', 'Accounts & tools'],
+        ['shipline', 'Shipline rules & config'],
+      ].map(([section, heading]) => ({
+        name: `settings, ${heading} (1440px; phone)`,
+        phone: true,
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, `#/settings/${section}`);
+          await page.getByRole('heading', { name: heading, level: 2 }).waitFor({ timeout: 15_000 });
+          await settle(page, 300);
+        },
+      })),
+      {
+        name: 'settings, rules.md tab of Shipline rules & config (1440px)',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, '#/settings/shipline');
+          await page.getByRole('tab', { name: 'rules.md' }).click();
+          await page.waitForSelector('#machine-rules', { timeout: 15_000 });
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'chat at 1920px with a code block and a table',
+        async run(page, s) {
+          await widen(page, 1920);
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('[role="log"] pre', { timeout: 15_000 });
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'all projects at 1920px',
+        async run(page, s) {
+          await widen(page, 1920);
+          await go(page, s, '#/all');
+          await page.waitForSelector('text=Projects');
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'live review beside the list at 1600px',
+        async run(page, s) {
+          writeLiveReview(s);
+          await widen(page, 1600);
+          await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
+          await page.waitForSelector('[aria-label="All reviews"] [aria-label="Tasks and chats"]', {
+            timeout: 15_000,
+          });
+          await page.waitForSelector('text=Nothing went wrong in this chat');
+        },
+      },
+      {
+        name: 'sidebar resized wider',
+        async run(page, s) {
+          await page.addInitScript(() => {
+            try {
+              localStorage.setItem('shipline.sidebarWidth', '340');
+            } catch {}
+          });
+          await go(page, s, '#/all');
+          await page.waitForSelector('[role="separator"][aria-valuenow="340"]');
+        },
+      },
+      {
+        name: 'sidebar collapsed to icons',
+        async run(page, s) {
+          await go(page, s, '#/all');
+          await page.waitForSelector('[role="separator"][aria-label="Resize sidebar"]');
+          await page.keyboard.press('Control+b');
+          await page.waitForSelector('[data-state="collapsed"]');
+          await settle(page, 400);
+        },
+      },
+    ],
+  });
+
+  // Chats without a folder (the desktop app's server): the sidebar's Chats section, an empty chat, a chat that asked for a
+  // project (the card with Claude's reason, and with the identity form), the phone's card, and a chat that already moved.
+  // No git identity is configured for this server, so Create asks for one.
+  const noGitConfig = path.join(path.dirname(fixture), 'no-git-config');
+  writeFileSync(noGitConfig, '');
+  S.push({
+    name: 'chats without a folder',
+    desktop: true,
+    env: {
+      FAKE_CLAUDE_SCRIPT: 'request-project',
+      FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED,
+      GIT_CONFIG_GLOBAL: noGitConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
+    async prepare(s, api) {
+      await api('POST', '/api/preferences', { onboardingCompleted: true });
+      // A folder to make projects in (a plain one: the fixture's folders are git repositories).
+      const projects = path.join(path.dirname(fixture), 'projects');
+      mkdirSync(projects, { recursive: true });
+      await api('POST', '/api/preferences', { projectsLocation: projects });
+      s.emptyId = (await api('POST', '/api/chats-folderless', {})).id;
+      s.askId = (await api('POST', '/api/chats-folderless', {})).id;
+      const askRepo = `/api/repos/chat-${s.askId}`;
+      await api('POST', `${askRepo}/chats`, { message: 'Build me a small todo app' });
+      // The card is waiting when the chat's events carry a prompt.
+      await api.waitFor(async () => {
+        const c = await api('GET', `${askRepo}/chats/${s.askId}`);
+        const e = await api('GET', `${askRepo}/chats/${s.askId}/events?since=0&epoch=${c.epoch}`);
+        return e.prompts.length > 0;
+      });
+      // A chat that already became a project: its entry stays in Chats with "moved to <project>".
+      const file = path.join(s.home, 'chats', 'chats.json');
+      const list = JSON.parse(readFileSync(file, 'utf8'));
+      list.chats.push({
+        id: randomUUID(),
+        title: 'Plan a todo app',
+        createdAt: new Date().toISOString(),
+        movedTo: { repoId: s.repoId, root: s.fixture, chatId: randomUUID(), at: new Date().toISOString() },
+      });
+      writeFileSync(file, JSON.stringify(list, null, 2));
+    },
+    states: [
+      {
+        name: 'sidebar: Chats (empty, asking and moved chats)',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await go(page, s, '#/all');
+          await page.getByRole('list', { name: 'Chats without a folder' }).waitFor();
+          await page.getByText('moved to').waitFor();
+        },
+      },
+      {
+        name: 'phone: the Chats list with the Chats section',
+        phoneOnly: true,
+        async run(page, s) {
+          await go(page, s, '#/chats');
+          await page.getByRole('heading', { name: 'Chats', exact: true }).waitFor();
+        },
+      },
+      {
+        name: 'new chat without a folder',
+        phone: true,
+        async run(page, s) {
+          await asDesktopApp(page);
+          await go(page, s, `#/chat/${s.emptyId}`);
+          await page.getByRole('textbox', { name: 'Message' }).waitFor();
+        },
+      },
+      {
+        name: 'chat asking for a project: the card with a reason, Make this a project disabled',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await go(page, s, `#/chat/${s.askId}`);
+          await page.waitForSelector('[data-project-card]', { timeout: 15_000 });
+          await page.getByText('A small todo app needs files and code.').waitFor();
+        },
+      },
+      {
+        name: 'the project card with the identity form',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await go(page, s, `#/chat/${s.askId}`);
+          await page.waitForSelector('[data-project-card]', { timeout: 15_000 });
+          await page.getByRole('button', { name: 'Create', exact: true }).click();
+          await page.getByLabel('Email', { exact: true }).waitFor({ timeout: 15_000 });
+          await settle(page, 300);
+        },
+      },
+      {
+        name: 'the project card on the phone (Finish this on your computer)',
+        phoneOnly: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.askId}`);
+          await page.getByText('Finish this on your computer').waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
+
   return S.map((sc) => ({ ...sc, settle, go, dismissToasts }));
 }
 
@@ -1304,6 +2030,7 @@ async function main() {
         fixture,
         home,
         claudeConfig,
+        { desktop: Boolean(sc.desktop) },
       );
       const context = await browser.newContext({
         viewport: DESKTOP,

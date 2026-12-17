@@ -4,8 +4,12 @@
  *   #/new               the new-chat screen (`#/new/<repoId>` presets its project)
  *   #/all               All projects
  *   #/chats             the phone's Chats tab (the flat chat list)
+ *   #/onboarding        the desktop app's first-run flow (full window)
+ *   #/settings          the desktop app's Settings, at the section last used (General the first time)
+ *   #/settings/general | /accounts | /shipline   one section of Settings (General, Accounts & tools, Shipline rules & config;
+ *                       an unknown section opens General)
  *   #/setup/<repoId>    Setup of one project
- *   #/setup/<repoId>/guardrails | /agents | /phone | /config | /maintenance   the other Setup pages (any other address under a
+ *   #/setup/<repoId>/guardrails | /agents | /phone | /config | /maintenance | /allowed   the other Setup pages (any other address under a
  *                       project's Setup, such as the removed workflow, stage and CI pages, opens the hub)
  *   #/usage[?range=&group=&repo=&task=&step=&agent=&tool=&target=&session=]   the Usage explorer (its view is the query)
  *   #/usage/task/<repoId>/<slug>        one task's usage: totals, tables and transcript by step
@@ -20,7 +24,12 @@ import type { ReviewTarget } from '@/lib/types';
 
 /** Which page of Setup: the hub of summary cards, or one focused page. */
 export type SetupSub =
-  { page: 'hub' } | { page: 'guardrails' | 'agents' | 'phone' | 'config' | 'maintenance' };
+  | { page: 'hub' }
+  | { page: 'guardrails' | 'agents' | 'phone' | 'config' | 'maintenance' | 'allowed' };
+
+/** The sections of the desktop app's Settings, in the order of its list. */
+export const SETTINGS_SECTIONS = ['general', 'accounts', 'shipline'] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type Route =
   | { kind: 'chat'; chatId: string }
@@ -28,6 +37,10 @@ export type Route =
   | { kind: 'all' }
   /** The phone's Chats tab (the chat list). */
   | { kind: 'chats' }
+  /** The desktop app's first-run flow. */
+  | { kind: 'onboarding' }
+  /** The desktop app's Settings; `section` is null for a bare `#/settings` (the last-used section opens). */
+  | { kind: 'settings'; section: SettingsSection | null }
   | { kind: 'setup'; repoId: string; sub: SetupSub }
   /** The Usage explorer; `search` is its view as a query string (no `?`). */
   | { kind: 'usage'; search: string }
@@ -52,6 +65,9 @@ export const REVIEW_HASH = '#/review';
 /** The removed Health page's address: it redirects to Usage (see app.tsx). */
 export const OLD_HEALTH_HASH = '#/health';
 export const CHATS_HASH = '#/chats';
+export const ONBOARDING_HASH = '#/onboarding';
+export const SETTINGS_HASH = '#/settings';
+export const settingsSectionHash = (section: SettingsSection) => `${SETTINGS_HASH}/${section}`;
 
 /** The explorer with a view: `#/usage?range=7d&group=task&repo=...` (see `usageQueryString` in lib/api.ts). */
 export const usageViewHash = (search: string) => (search ? `${USAGE_HASH}?${search}` : USAGE_HASH);
@@ -96,6 +112,7 @@ const decode = (v: string | undefined): string | null => {
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#/, '');
+  let m: RegExpExecArray | null;
   if (h === '/all') return { kind: 'all' };
   if (h === '/usage' || h.startsWith('/usage?'))
     return { kind: 'usage', search: h.slice('/usage'.length + 1) };
@@ -127,10 +144,17 @@ export function parseHash(hash: string): Route {
       };
   }
   if (h === '/chats') return { kind: 'chats' };
+  if (h === '/onboarding') return { kind: 'onboarding' };
+  if (h === '/settings') return { kind: 'settings', section: null };
+  m = /^\/settings\/([^/?]*)/.exec(h);
+  if (m) {
+    const section = SETTINGS_SECTIONS.find((x) => x === m![1]);
+    return { kind: 'settings', section: section ?? 'general' };
+  }
   if (h === '/setup' || h === '/setup/')
     return { kind: 'legacy', view: 'setup', repoId: null, chatId: null };
   // Trailing parts after a valid id are ignored, so a hand-edited address still opens that project.
-  let m = /^\/chat\/([^/?]+)/.exec(h);
+  m = /^\/chat\/([^/?]+)/.exec(h);
   if (m) {
     const chatId = decode(m[1]);
     if (chatId) return { kind: 'chat', chatId };
@@ -141,12 +165,15 @@ export function parseHash(hash: string): Route {
   // The removed Setup > Usage page: redirected to the explorer (see app.tsx).
   if (/^\/setup\/[0-9a-f]+\/usage\/?(?:[?].*)?$/.test(h))
     return { kind: 'legacy', view: null, repoId: null, chatId: null };
-  m = /^\/setup\/([0-9a-f]+)\/(guardrails|agents|phone|config|maintenance)\/?(?:[?].*)?$/.exec(h);
+  m =
+    /^\/setup\/([0-9a-f]+)\/(guardrails|agents|phone|config|maintenance|allowed)\/?(?:[?].*)?$/.exec(
+      h,
+    );
   if (m) {
     return {
       kind: 'setup',
       repoId: m[1],
-      sub: { page: m[2] as 'guardrails' | 'agents' | 'phone' | 'config' | 'maintenance' },
+      sub: { page: m[2] as SetupSub['page'] },
     };
   }
   m = /^\/setup\/([0-9a-f]+)(?:[/?].*)?$/.exec(h);

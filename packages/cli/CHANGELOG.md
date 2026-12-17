@@ -4,6 +4,154 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] - 2026-12-17
+
+The INTERFACE stays 3, and little changes for a repo that has Shipline committed: its files and the CLI's output are the
+same, and `npx @forgeyard/shipline upgrade` only brings in the updated `lib.mjs`, `stage.mjs` and `guard.mjs` templates and the
+workflow skill's `SKILL.md` (it now says where the plan and wireframes go). A repo still on 3.1 templates keeps working; the
+new `guard.mjs` acts only in chats the UI starts. The big change is a second
+way to use Shipline.
+
+### Two ways to use Shipline
+
+- **In the repo (the CLI, unchanged):** `init` commits the setup and `shipline ui` serves it. Shared with the team.
+- **On the machine (the new macOS desktop app, `packages/desktop`):** open any local git folder with Open Folder... and use
+  Shipline on it with **nothing written to the repo**. The setup lives once in the app's data folder (`machine/`) and applies to every
+  repo opened this way. The app hosts the same `shipline ui` server in its own process and shows the same UI in a native
+  window; a `.dmg` (unsigned, universal) is attached to each GitHub Release.
+
+### Machine setup ("Use without installing")
+
+- **One global setup:** `<app data folder>/machine/` (`~/Library/Application Support/Shipline`) holds `config.yml` and `rules.md` (yours, kept across launches), the hook
+  scripts and their `run-hook` / `stage` wrappers, a Claude Code plugin named `shipline` (the agents and skills), a local
+  marketplace for it, the hooks' `settings.json` and a `system-prompt.md`. The app rewrites everything but your two files on
+  each launch, so it always matches the app's version and where the app is.
+- **Chats the app starts** for such a repo are given `--settings`, `--plugin-dir` and `--append-system-prompt-file`. They are
+  Shipline's own, added by `buildArgs` only for a machine project and never from anything you type or pick; the forbidden-flag
+  check still refuses them from picker controls. A repo with Shipline committed gets the same argv as before.
+- **Plugin names:** Claude Code names a plugin's skills and agents with the plugin's prefix (`shipline:shipline-workflow`,
+  `shipline:builder`; checked against claude 2.1.346). The machine copies of the hook scripts, the rules and the system prompt
+  are rendered so every mention of a skill, an agent or `stage.mjs` works from the plugin.
+- **Per-repo commands** (test, lint, build, dev) are detected when you open the repo and kept in the repo's task data
+  (`machine.json`), editable in Setup > Commands. Plans stay in the task folder (`plans_dir: false`), so the working tree is
+  untouched.
+- **Terminal toggle** (Setup > Maintenance, off by default): makes plain `claude` in a terminal in that repo use the machine
+  setup too, through `.claude/settings.local.json` (the file is added to `.git/info/exclude`). Every write is previewed first.
+- **Repos using the machine setup** are listed in `machine/repos.json` in the app's data folder, not in `projects.json`, so an older
+  Shipline never sees them as broken repos.
+- **Parallel chats in the desktop app:** a second chat started while one runs gets its own git worktree, also in an app repo
+  (nothing needs to be committed: the app's setup reaches it through `--settings`). The worktree is recorded in `machine/repos.json`,
+  never in the CLI's `projects.json`, and a new chat in an app repo goes to a worktree only while another chat runs.
+- **Hook library:** `lib.mjs` reads the machine config, rules and commands when `SHIPLINE_MACHINE=1` (set by the wrappers only).
+
+### The desktop app
+
+- **Separate from the CLI:** the app keeps its data in `~/Library/Application Support/Shipline` (`SHIPLINE_HOME` for its server
+  and chats; `SHIPLINE_DESKTOP_HOME` overrides it for tests and dev) and never attaches to a `shipline ui` server. A repo with
+  Shipline committed opens in the app with its setup read-only (upgrades stay the CLI's job).
+- Hosts the server in a utility process (a crash shows a dialog with the log path, Restart or Quit), keeps running in the
+  menu bar when the window is closed, sends native notifications, has a hidden title bar and a Settings screen (Cmd+,).
+- **No terminal needed:** a first-run flow and Settings > Accounts & tools install and sign in Claude Code, git (Xcode Command
+  Line Tools), GitHub (`gh`, installed under the app's data folder, device code) and Jira (an MCP server through Claude Code).
+  A missing or signed-out Claude Code opens a sign-in sheet where the chat failed, then offers to start the chat again.
+- Opening a folder that is not a git repository offers "Initialize git here" (with a name and email when git has none).
+  It is never offered for the disk's root, your home folder or its standard folders (Desktop, Documents, Downloads, Library
+  and the like), a system folder or a folder holding other repos (up to two levels down): the dialog asks you to pick one project's folder instead and lists
+  the repos it found, each with an Open button.
+- Checks GitHub for a newer release (10 s after launch, then daily): a banner with a Download button. No auto-update (unsigned).
+- Single instance, File > Open Recent and the menu-bar menu (the last repos), Quit confirms when chats are running.
+
+### Chats without a folder (the desktop app)
+
+- **A chat needs no folder to start.** The sidebar has a **Chats** section with a + (**New chat**), the app menu has **New Chat**
+  (Cmd+N, from any page, also inside a project), and several can run at once. A phone can start and continue them too.
+- **What such a chat can do:** talk, search the web (`WebSearch`, `WebFetch`) and look at what you attach. It cannot edit or read
+  files or run commands (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`, `Read`, `Glob`, `Grep` are denied in
+  a settings file the app renders at `<app data>/chats/settings.json`). It runs in its own empty private folder,
+  `<app data>/chats/<chatId>/`, with an empty plugin and a short system prompt; the flags go through the existing machine path of
+  `buildArgs` (no new claude flag).
+- **"Create a project":** when the work needs files, Claude calls a new tool, `request_project` (listed by the approval relay only
+  for these chats, through `SHIPLINE_UI_RELAY_TOOLS`), or you press **Make this a project** in the chat header. A card in the
+  decision dock asks for a name (made folder-safe), a location (native picker, remembered, default `~/Projects` or
+  `~/Documents`) and shows the final path. **Create** makes `<location>/<name>`, runs `git init -b main` with one empty commit
+  (asking for a git name and email when there are none), registers it as an app repo (nothing is committed into it) and moves
+  the conversation. **Not now** tells Claude you would rather keep talking.
+- **The same conversation carries on in the project:** Claude's session file is copied into the new folder's Claude project
+  directory, the chat resumes there with `--resume` and gets one line, "The project folder is ready at <path>; continue."
+  (checked against claude 2.1.348: a copied session resumes in another folder and sees the new working directory). If the copy or the
+  resume fails, the chat writes a short brief and a new chat in the project starts from it ("Continued with a brief"). If no brief can be had either, the project chat starts empty and the original
+  chat is kept in Chats, not marked moved, so nothing is lost (`mode: 'kept'`, with a warning).
+- **The old entry stays** in Chats with "moved to <project>" until you delete it; opening it opens the chat in its project. Deleting a
+  chat removes its private folder, its store and its session file (never the project's copy).
+- **A phone** sees the card as "Finish this on your computer": Create and the location are for the laptop (403 `laptop-only`).
+- **Checks before anything is made:** the location must be an absolute, existing folder that is not the disk's root, a system folder
+  or `~/Library` (`parentBlocked`; home, Documents and Desktop are fine), and not inside a git repository (`already-git`); the name must be
+  valid and free (`bad-name`, `exists`); git must know who you are (`git-identity`).
+
+### Preview starts by itself
+
+- **When Claude starts the dev server** in a chat the UI started, the hook (`guard.mjs`, only with `SHIPLINE_UI_CHAT=1`)
+  stops Claude's own copy, Preview starts the repo's dev command instead, and Claude is told the Preview URL. The side panel
+  switches to Preview. A dev command run in a subfolder (another app of a monorepo, say `cd packages/web && npm run dev`)
+  is left to Claude, unless it is the repo's own dev command.
+- **A server already running** for the repo (one started in a terminal, say) is adopted: Preview shows it and Claude gets
+  its URL. Shipline never stops a server it did not start.
+- **No dev command, or one that fails:** a card asks once, with a guess to confirm or edit. It is saved in `machine.json` for an
+  app repo, in an app-only override (`dev-command.json` in the task data) for a committed repo opened in the app, and in
+  `config.yml` through Setup in `shipline ui`.
+- **Repos with older hooks:** the server watches the chat and adopts a dev server Claude started (from its output or the
+  listening port).
+
+### Chat and Live review
+
+- **Two-row chat header:** the second row shows the turn's running time (the chat's total when idle), the cost (subagents
+  included), tokens in and out (hover for new, cache read and cache write) and "n agents running". The usage line under
+  the last message is gone; its Usage link moved here. On a phone, tapping the title opens the same details.
+- **Agents:** agents started together show as one live "Agents (n)" card with a row each (type, description, what it is
+  doing now, time, steps, state); a row expands to its steps. An **Agents** tab in the side panel lists every agent of the
+  chat. Steps are read from Claude Code's agent transcripts, so older and terminal-started chats work too.
+- **Message ticks:** the rail has a tick for every message you sent, loaded or not; clicking one jumps exactly to it,
+  the lit tick follows the screen, and Alt+Up / Alt+Down jump between your messages.
+- **Composer** grows up to 40% of the window, then scrolls; the chat's scrollbar sits at the window's edge.
+- **Toasts** are at most 3 lines. "Always allowed" toasts show the rule and a View action that opens **Setup > Allowed
+  commands**, which lists the repo's `.claude/settings.local.json` allow rules with Remove.
+- **Live review and Usage** include app repos. On a wide window Live review's Ask Claude fills the page and **What
+  happened** opens as a drawer from the header (remembered).
+- **Fixed:** Live review could not read its own readable transcript when the repo's id started with a digit (Claude Code
+  refuses a path like `task~2dfa…` as a Windows short name), so it fell back to searching the raw session files and could
+  miss messages. The transcript folder is now named with `_` (`task_<repoId>_<slug>`); old folders go on server start.
+- A lost connection in the app says "Lost the connection to Shipline…" (no `npx` advice).
+
+### Wider layouts
+
+- **Settings** has a section list on the left (General, Accounts & tools, Shipline rules & config), each with its own scroll.
+- The chat column grows up to 960px (code, diffs and tables to 1200px), All projects to 1600px, Setup to 1100px with two
+  columns, Usage and Live review to 1400px with list and detail side by side.
+- The **sidebar** can be resized by dragging its edge (200–400px, remembered) and collapses to icons cleanly next to the
+  window buttons. Phone layouts are unchanged.
+
+### Server and API
+
+- Desktop-only: `GET`/`POST /api/chats-folderless`, `DELETE /api/chats-folderless/:id`, and per chat (`/api/repos/chat-<id>/...`) the
+  normal chat routes plus `POST /api/project/offer`, `/api/project/request` (the relay) and `/api/project/create`. A folderless
+  chat's context is never in the project list, Overview, Usage or Live review lists. `GET /api/chats/:chatId/repo` also finds
+  folderless chats. `POST /api/preferences` gains `projectsLocation`. A chat that moved is counted toward its project in Usage by its
+  session id. SSE `chats-folderless`; a `prompt` event of `kind: 'project'` is the card.
+- `startServer({ dir: false })` starts with no start folder (the desktop app). `dir: undefined` or `null` is still the
+  current folder.
+- New routes: `POST /api/projects/open`, `GET` and `PUT /api/machine/settings` (with
+  `POST /api/machine/settings/preview`), `GET /api/projects/:repoId/machine`, `PUT .../machine/commands` and
+  `PUT .../machine/terminal`. `GET /api/projects` entries carry `mode` (`repo` or `machine`).
+- Desktop-only (`startServer({ desktop: true })`): `GET /api/accounts`, `POST /api/accounts/:tool/:action`,
+  `POST /api/accounts/cancel` and `POST /api/projects/git-init`; progress arrives as SSE `accounts` events. They are for the
+  laptop only (a paired phone gets 403). `GET /api/prereqs` is replaced by `GET /api/accounts`. Preferences gain
+  `onboardingCompleted`, and `GET /api/projects` entries gain `managedByCli` in the app. `POST /api/projects/open` answers a
+  non-git folder with 400 `not-git` and `details.dir`.
+- `GET` and `DELETE /api/setup/allowed` (the repo's allow rules); `POST /api/chats/:id/dev/command` and `GET` / `DELETE
+  /api/dev/override` (the dev command card and the app-only override).
+- `POST /api/projects/git-init` answers 409 `init-not-here` for a folder where git must not be started, with the reason and
+  any repos found inside; `POST /api/projects/open`'s `not-git` answer carries the same as `details.initBlocked`.
+
 ## [3.1.0] - 2026-12-11
 
 The INTERFACE stays 3. Run `npx @forgeyard/shipline upgrade` to bring the new templates into a repo; a repo still on 3.0

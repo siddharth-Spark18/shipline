@@ -135,9 +135,15 @@ const isBase64Image = (b) =>
 // `key: '<uuid>:<block index>'`.
 //   { entries: [...] }, an empty list when the file doesn't exist yet, or { unavailable: true } when the file has lines
 //   but none of them parse.
+// `withTimes`: each user entry also carries `at`, the ISO time of its line (the chat log keeps it for the minimap; it is
+// not part of the entry a tab sees).
 // Tool calls that never got a result are reported in a last `tools_cancelled` entry: all of them, unless the chat is
 // `running` and `busy` (it is mid-turn), when only the ones from the current turn (after the last user message) stay open.
-export function readEntries(root, sessionId, { running = false, busy = false } = {}) {
+export function readEntries(
+  root,
+  sessionId,
+  { running = false, busy = false, withTimes = false } = {},
+) {
   const file = findTranscript(root, sessionId);
   if (!file) return { entries: [] };
   const out = [];
@@ -217,7 +223,12 @@ export function readEntries(root, sessionId, { running = false, busy = false } =
         }
         const texts = [];
         userTextEntries(textOf(content), texts);
-        for (const t of texts) push(t);
+        for (const t of texts)
+          push(
+            withTimes && t.type === 'user' && typeof e.timestamp === 'string'
+              ? { ...t, at: e.timestamp }
+              : t,
+          );
       }
     }
   } catch {

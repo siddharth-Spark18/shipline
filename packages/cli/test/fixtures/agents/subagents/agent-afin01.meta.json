@@ -1,0 +1,10 @@
+{
+  "_fixture": "Hand-made, shape of Claude Code 2.1.347 (not a real capture)",
+  "agentType": "explorer",
+  "description": "Count the fixture files",
+  "toolUseId": "toolu_fin01",
+  "spawnDepth": 1,
+  "requestShape": "foreground",
+  "model": "claude-sonnet-5-5",
+  "finished": true
+}

@@ -1,27 +1,41 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import { cn } from 'cn';
 import { AppSidebar, type NavItem } from '@/components/app-sidebar';
 import { Banners, HealthCard, useBanners } from '@/components/banners';
 import { MobileChatList } from '@/components/mobile-chat-list';
 import { MobileTabBar, type MobileTab } from '@/components/mobile-tab-bar';
+import { ClaudeSheet } from '@/components/claude-sheet';
+import { GitInitDialog, type InitBlocked } from '@/components/git-init-dialog';
 import { ProjectPicker } from '@/components/project-picker';
 import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { UpdateBanner } from '@/components/update-banner';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useVisualViewport } from '@/hooks/use-visual-viewport';
-import { api, setCurrentRepo } from '@/lib/api';
+import { ApiError, api, isScratchRepo, setCurrentRepo } from '@/lib/api';
 import { startChatSync } from '@/lib/chat-sync';
+import { desktop, isDesktop, registerOpenFolder } from '@/lib/desktop';
 import { connectEvents, queryKeys } from '@/lib/events';
 import { useChatNotifications, useTitleBadge } from '@/lib/notifications';
 import { usePalette } from '@/lib/palette';
-import { useAccessIssue, useAllChats, useProjects } from '@/lib/queries';
+import {
+  useAccessIssue,
+  useAccounts,
+  useAllChats,
+  useFolderlessChats,
+  usePreferences,
+  useProjects,
+} from '@/lib/queries';
 import {
   ALL_HASH,
   CHATS_HASH,
   NEW_HASH,
   OLD_HEALTH_HASH,
   REVIEW_HASH,
+  ONBOARDING_HASH,
+  SETTINGS_HASH,
   USAGE_HASH,
   chatHash,
   lastRepo,
@@ -32,7 +46,8 @@ import {
   type Route,
   type SetupSub,
 } from '@/lib/routes';
-import type { ChatListItem, Project } from '@/lib/types';
+import { pageForm } from '@/lib/layout';
+import type { ChatListItem, FolderlessChat, Project } from '@/lib/types';
 import { useChatRepo } from '@/lib/use-chat-selection';
 import SetupPage from '@/pages/setup/setup-page';
 import ChatPage from '@/pages/chat/chat-page';
@@ -44,6 +59,8 @@ import { LiveReviewListPage } from '@/pages/review/live-review-list-page';
 import { LiveReviewPage } from '@/pages/review/live-review-page';
 import { UsageDetailPage } from '@/pages/usage/usage-detail-page';
 import { UsagePage } from '@/pages/usage/usage-page';
+import { OnboardingPage } from '@/pages/onboarding/onboarding-page';
+import SettingsPage from '@/pages/settings/settings-page';
 
 /** /pair is the phone's pairing screen (it has no cookie yet); everything else is the app. */
 export default function App() {
@@ -78,6 +95,7 @@ const SETUP_TITLES: Record<SetupSub['page'], string> = {
   guardrails: 'Setup: Guardrails',
   agents: 'Setup: Agents & skills',
   phone: 'Setup: Phone access',
+  allowed: 'Setup: Allowed commands',
   config: 'Setup: Commands',
   maintenance: 'Setup: Maintenance',
 };
@@ -85,6 +103,8 @@ const SETUP_TITLES: Record<SetupSub['page'], string> = {
 const TITLES: Record<Route['kind'], string> = {
   chat: 'Chat',
   chats: 'Chats',
+  onboarding: 'Welcome',
+  settings: 'Settings',
   new: 'New chat',
   all: 'All projects',
   setup: 'Setup',
@@ -112,7 +132,14 @@ function redirectFor(
   rawHash: string,
   projects: Project[],
   mobile: boolean,
+  /** In the desktop app: whether the first-run flow was completed. null in a browser. */
+  desk: { onboarded: boolean } | null,
 ): Redirect | null {
+  // The first-run flow is a gate: until it is done every address leads to it, and once it is done it is not an address any more.
+  // The onboarding and Settings screens exist only in the desktop app.
+  if (desk && !desk.onboarded && route.kind !== 'onboarding') return { to: ONBOARDING_HASH };
+  if (!desk && (route.kind === 'onboarding' || route.kind === 'settings')) return { to: ALL_HASH };
+  if (desk && desk.onboarded && route.kind === 'onboarding') return { to: ALL_HASH };
   const known = (id: string | null) => (id && projects.some((p) => p.id === id) ? id : null);
   const stateOf = (id: string) => projects.find((p) => p.id === id)?.state;
   switch (route.kind) {
@@ -125,8 +152,11 @@ function redirectFor(
         const id = known(route.repoId) ?? known(lastRepo());
         return { to: id ? setupHash(id) : ALL_HASH };
       }
-      if (route.view === null && route.repoId === null && rawHash.replace(/^#\/?/, '') === '')
+      if (route.view === null && route.repoId === null && rawHash.replace(/^#\/?/, '') === '') {
+        // The desktop app opens on the overview (the first-run flow gate above handled a first launch).
+        if (desk) return { to: ALL_HASH };
         return { to: mobile ? ALL_HASH : NEW_HASH };
+      }
       return { to: ALL_HASH };
     }
     case 'setup':
@@ -144,6 +174,28 @@ function redirectFor(
   }
 }
 
+/**
+ * The project a chat without a folder is shown under: built from its entry (the server never lists it as a project). Its
+ * name is the chat's title.
+ */
+function scratchProject(c: FolderlessChat): Project {
+  return {
+    id: c.repoId,
+    mode: 'scratch',
+    root: '',
+    name: c.title || 'New chat',
+    group: null,
+    groupName: null,
+    branch: null,
+    state: 'ok',
+    version: null,
+    loaded: true,
+    waiting: c.waiting,
+    chatRunning: c.running,
+    message: null,
+  };
+}
+
 /** Everything the views share. */
 interface Nav {
   projects: Project[];
@@ -158,8 +210,18 @@ function MainApp() {
   const isMobile = useIsMobile();
   const projectsQuery = useProjects();
   const allChats = useAllChats();
+  const inDesktop = isDesktop();
+  // Chats without a folder: the desktop app's, and a phone paired with it (a browser on a CLI server gets a 404, ignored).
+  const folderlessQuery = useFolderlessChats(inDesktop || isMobile);
+  const folderless = folderlessQuery.data?.chats;
+  const prefs = usePreferences(inDesktop && !issue);
+  const accounts = useAccounts(inDesktop && !issue);
   usePalette(!issue);
   const [hash, setHash] = useState(() => window.location.hash);
+  // A folder that is not a git repository: the dialog offers to start one (the desktop app).
+  const [gitInitDir, setGitInitDir] = useState<string | null>(null);
+  // Set when git must not be started in that folder (home, a system folder, a folder of repos).
+  const [gitInitBlocked, setGitInitBlocked] = useState<InitBlocked | null>(null);
   // Projects seen "Not set up" in this session keep showing the wizard after Install (its last step), until a reload.
   const installSeen = useRef(new Set<string>());
 
@@ -171,23 +233,95 @@ function MainApp() {
   useChatNotifications(!issue);
   useTitleBadge(allChats.data?.filter((c) => c.waiting).length ?? 0);
 
+  // The desktop app: the class that turns on the drag regions and the title-bar padding (index.css), and the menu's Settings…
+  useEffect(() => {
+    if (!inDesktop) return;
+    document.documentElement.classList.add('desktop');
+    return desktop()?.onNavigate((to) => {
+      window.location.hash = to;
+    });
+  }, [inDesktop]);
+
   useEffect(() => {
     const onHash = () => setHash(window.location.hash);
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
+  // The desktop app's "Open Folder": the native picker (the button) and the app's menus (Open Recent, the menu-bar icon) both
+  // end here, so there is one flow. The server decides: the folder opens as a project, or the install wizard is shown.
+  const openDir = useCallback(
+    async (dir: string) => {
+      try {
+        const r = await api.openFolder(dir);
+        await Promise.all([
+          queryClient.refetchQueries({ queryKey: queryKeys.projects }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.overview }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.allChats }),
+        ]);
+        if (!('install' in r) && r.mode === 'repo')
+          toast.info("This repo has Shipline committed, so it uses the repo's own setup.");
+        window.location.hash = 'install' in r ? setupHash(r.repoId) : newHash(r.repoId);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === 'not-git') {
+          // Not "Run git init": the app offers to do it (the dialog), or to pick another folder.
+          const d = (e.details ?? {}) as { dir?: string; initBlocked?: InitBlocked | null };
+          setGitInitBlocked(d.initBlocked ?? null);
+          setGitInitDir(d.dir ?? dir);
+        } else toast.error(e instanceof ApiError ? e.message : "Couldn't open that folder");
+      }
+    },
+    [queryClient],
+  );
+  useEffect(() => desktop()?.onOpenDir((dir) => void openDir(dir)), [openDir]);
+
+  // A chat without a folder: made on the server, then opened. From the sidebar's +, the phone's Chats tab and the app menu's
+  // New Chat (Cmd+N, from any page).
+  const newFolderless = useCallback(async () => {
+    try {
+      const r = await api.newFolderlessChat();
+      await queryClient.refetchQueries({ queryKey: queryKeys.folderless });
+      window.location.hash = chatHash(r.id);
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Couldn't start a chat");
+    }
+  }, [queryClient]);
+  useEffect(() => desktop()?.onNewChat(() => void newFolderless()), [newFolderless]);
+  const pickFolder = inDesktop
+    ? async () => {
+        const dir = await desktop()?.pickFolder();
+        if (dir) await openDir(dir);
+      }
+    : undefined;
+  useEffect(() => (pickFolder ? registerOpenFolder(pickFolder) : undefined));
+
   const projects = projectsQuery.data ?? [];
   const route = parseHash(hash);
   const chatRepo = useChatRepo(route.kind === 'chat' ? route.chatId : null);
+  // A chat without a folder is gone from the list (deleted elsewhere), or the list has not arrived yet.
+  const scratchGone =
+    isScratchRepo(chatRepo.repoId) &&
+    folderless !== undefined &&
+    !folderless.some((c) => c.repoId === chatRepo.repoId && !c.movedTo);
 
-  let redirect = projectsQuery.data ? redirectFor(route, hash, projects, isMobile) : null;
+  // A failed preferences read counts as "done": the first-run flow is not worth locking anyone out for.
+  const desk = inDesktop
+    ? { onboarded: prefs.data?.onboardingCompleted === true || Boolean(prefs.error) }
+    : null;
+  let redirect =
+    projectsQuery.data && (!inDesktop || !prefs.isPending)
+      ? redirectFor(route, hash, projects, isMobile, desk)
+      : null;
   // A chat no project has, or one of a project that is gone.
   if (
     !redirect &&
     route.kind === 'chat' &&
     projectsQuery.data &&
-    (chatRepo.unknown || (chatRepo.repoId && !projects.some((p) => p.id === chatRepo.repoId)))
+    (chatRepo.unknown ||
+      (chatRepo.repoId &&
+        (isScratchRepo(chatRepo.repoId)
+          ? scratchGone
+          : !projects.some((p) => p.id === chatRepo.repoId))))
   )
     redirect = { to: ALL_HASH, message: 'That chat was not found.' };
   const redirectTo = redirect?.to ?? null;
@@ -211,7 +345,15 @@ function MainApp() {
   if (route.kind === 'chat') repoId = chatRepo.repoId;
   else if (route.kind === 'new') repoId = preset(route.repoId);
   else if (route.kind === 'setup') repoId = route.repoId;
-  const current = repoId ? (projects.find((p) => p.id === repoId) ?? null) : null;
+  const scratchEntry =
+    repoId && isScratchRepo(repoId) ? folderless?.find((c) => c.repoId === repoId) : undefined;
+  const current = repoId
+    ? isScratchRepo(repoId)
+      ? scratchEntry
+        ? scratchProject(scratchEntry)
+        : null
+      : (projects.find((p) => p.id === repoId) ?? null)
+    : null;
   // A worktree chat's project is named after its main project ("todo2", not the worktree folder "chat-ab12cd").
   const shown =
     current && current.worktreeOf
@@ -227,14 +369,16 @@ function MainApp() {
   );
 
   const currentId = current?.id ?? null;
+  // The desktop app on a repo with Shipline committed: the CLI owns its setup, so no upgrade or reinstall banners here.
+  const managed = inDesktop && Boolean(current?.managedByCli);
   useEffect(() => {
-    // The last project used: the chat last opened, or the project picked in New chat or Setup.
-    if (currentId) rememberRepo(currentId);
+    // The last project used: the chat last opened, or the project picked in New chat or Setup. (Not a chat without a folder.)
+    if (currentId && !isScratchRepo(currentId)) rememberRepo(currentId);
   }, [currentId]);
 
   // A phone the server refuses (not paired, phone access off, wrong Tailscale user, revoked).
   if (issue) return <NotPaired reason={issue} />;
-  if (projectsQuery.isPending) return null;
+  if (projectsQuery.isPending || (inDesktop && prefs.isPending)) return null;
   if (projectsQuery.error) {
     return <p className="p-4 text-sm text-destructive">{projectsQuery.error.message}</p>;
   }
@@ -253,6 +397,25 @@ function MainApp() {
   };
 
   const chats: ChatListItem[] = allChats.data ?? [];
+  // The Chats section: open a chat (one that moved opens in its project), and delete one.
+  const openFolderless = (c: FolderlessChat) => navigate(chatHash(c.movedTo?.chatId ?? c.id));
+  const deleteFolderless = (c: FolderlessChat) => {
+    api
+      .deleteFolderlessChat(c.id)
+      .then(async () => {
+        await queryClient.refetchQueries({ queryKey: queryKeys.folderless });
+        if (selectedChatId === c.id) navigate(ALL_HASH);
+      })
+      .catch((e) => toast.error(e instanceof ApiError ? e.message : "Couldn't delete that chat"));
+  };
+  const folderlessProps = folderless
+    ? {
+        folderless,
+        onNewFolderless: () => void newFolderless(),
+        onOpenFolderless: openFolderless,
+        onDeleteFolderless: deleteFolderless,
+      }
+    : {};
   const waitingTotal = chats.filter((c) => c.waiting).length;
   // Setup's target: the last project used, else any project.
   const setupTarget = () => {
@@ -264,7 +427,11 @@ function MainApp() {
   const newTarget = () => newHash(preset(null));
 
   const sidebarActive: NavItem =
-    route.kind === 'chat' || route.kind === 'new' || route.kind === 'all' || route.kind === 'setup'
+    route.kind === 'chat' ||
+    route.kind === 'new' ||
+    route.kind === 'all' ||
+    route.kind === 'setup' ||
+    route.kind === 'settings'
       ? route.kind
       : route.kind === 'usage' || route.kind === 'usage-task' || route.kind === 'usage-session'
         ? 'usage'
@@ -279,6 +446,7 @@ function MainApp() {
       content = (
         <Scroll>
           <OverviewPage
+            onOpenFolder={pickFolder}
             onOpenChat={(id) => navigate(chatHash(id))}
             onNewChat={(id) => navigate(newHash(id))}
             onSetup={(id) => navigate(setupHash(id))}
@@ -317,6 +485,13 @@ function MainApp() {
     case 'review':
       content = <LiveReviewPage key={hash} target={route.target} />;
       break;
+    case 'settings':
+      content = (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <SettingsPage section={route.section} navigate={navigate} />
+        </div>
+      );
+      break;
     case 'chats':
       content = (
         <MobileChatList
@@ -325,6 +500,7 @@ function MainApp() {
           selectedId={null}
           onSelectChat={(id) => navigate(chatHash(id))}
           onNewChat={() => navigate(newTarget())}
+          {...folderlessProps}
         />
       );
       break;
@@ -336,10 +512,11 @@ function MainApp() {
       if (current.state === 'install') installSeen.current.add(current.id);
       content = (
         <Scroll>
-          <div className="mx-auto flex max-w-5xl flex-col gap-4 p-4">
+          <div className={cn('mx-auto flex flex-col gap-4 p-4', pageForm)}>
             <ProjectPicker
               projects={projects}
               value={current.id}
+              onOpenFolder={pickFolder}
               onChange={(id) => {
                 rememberRepo(id);
                 navigate(setupHash(id));
@@ -348,7 +525,7 @@ function MainApp() {
             {installSeen.current.has(current.id) ? (
               <InstallWizard key={current.id} />
             ) : current.state === 'ok' ? (
-              <RepoScope key={current.id} nav={nav} withBanners>
+              <RepoScope key={current.id} nav={nav} withBanners hideVersion={managed}>
                 {(status) => (
                   <SetupPage
                     repoId={current.id}
@@ -356,6 +533,7 @@ function MainApp() {
                     navigate={navigate}
                     versionState={status?.versionState}
                     versionMessage={status?.versionMessage ?? null}
+                    managedByCli={Boolean(current.managedByCli)}
                     onChatStarted={(id) => navigate(chatHash(id))}
                   />
                 )}
@@ -394,14 +572,25 @@ function MainApp() {
         break;
       }
       content = (
-        <RepoScope key={current.id} nav={nav} withBanners>
+        <RepoScope
+          key={current.id}
+          nav={nav}
+          withBanners
+          hideVersion={managed || current.mode === 'scratch'}
+        >
           {(status, chatsQuery) => (
             <ChatPage
               versionState={status?.versionState}
               versionMessage={status?.versionMessage ?? null}
               chats={chatsQuery}
               selectedId={route.kind === 'chat' ? route.chatId : null}
-              onSelect={(id) => navigate(id ? chatHash(id) : newHash(current.id))}
+              onSelect={(id) =>
+                id
+                  ? navigate(chatHash(id))
+                  : current.mode === 'scratch'
+                    ? void newFolderless()
+                    : navigate(newHash(current.id))
+              }
               onBack={() => navigate(CHATS_HASH)}
               project={shown}
               onOpenProject={(id) => navigate(setupHash(id))}
@@ -411,6 +600,7 @@ function MainApp() {
                     projects={projects}
                     value={current.id}
                     onlyOk
+                    onOpenFolder={pickFolder}
                     onChange={(id) => {
                       rememberRepo(id);
                       navigate(newHash(id));
@@ -426,6 +616,46 @@ function MainApp() {
     }
     default:
       content = null;
+  }
+
+  // The desktop app's overlays: the Claude sign-in sheet (any 412 `claude-*`) and the "initialize git" dialog.
+  const overlays = inDesktop ? (
+    <>
+      <ClaudeSheet />
+      <GitInitDialog
+        dir={gitInitDir}
+        blocked={gitInitBlocked}
+        onInitialized={(dir) => {
+          setGitInitDir(null);
+          void openDir(dir);
+        }}
+        onChooseAnother={() => {
+          setGitInitDir(null);
+          void pickFolder?.();
+        }}
+        onCancel={() => setGitInitDir(null)}
+      />
+    </>
+  ) : null;
+  // The first-run flow is the whole window. After it, the same "Get ready" step returns alone when Claude Code (missing or too old)
+  // or git is gone; it leaves as soon as the check is ok. A signed-out Claude is not blocking: the sheet handles it at the chat.
+  const claudeState = accounts.data?.claude.state;
+  const blocked =
+    desk?.onboarded === true &&
+    accounts.data !== undefined &&
+    (claudeState === 'missing' ||
+      claudeState === 'too-old' ||
+      accounts.data.git.state === 'missing');
+  if (inDesktop && (route.kind === 'onboarding' || blocked)) {
+    return (
+      <>
+        <OnboardingPage
+          blocked={route.kind !== 'onboarding'}
+          onOpenFolder={async () => void (await pickFolder?.())}
+        />
+        {overlays}
+      </>
+    );
   }
 
   if (isMobile) {
@@ -446,38 +676,43 @@ function MainApp() {
                   ? 'review'
                   : null;
     return (
-      <MobileShell
-        tab={tab}
-        waitingTotal={waitingTotal}
-        onSelect={(t) =>
-          navigate(
-            t === 'all'
-              ? ALL_HASH
-              : t === 'chats'
-                ? CHATS_HASH
-                : t === 'new'
-                  ? newTarget()
-                  : t === 'setup'
-                    ? setupTarget()
-                    : t === 'review'
-                      ? REVIEW_HASH
-                      : USAGE_HASH,
-          )
-        }
-      >
-        {content}
-      </MobileShell>
+      <>
+        <MobileShell
+          tab={tab}
+          waitingTotal={waitingTotal}
+          onSelect={(t) =>
+            navigate(
+              t === 'all'
+                ? ALL_HASH
+                : t === 'chats'
+                  ? CHATS_HASH
+                  : t === 'new'
+                    ? newTarget()
+                    : t === 'setup'
+                      ? setupTarget()
+                      : t === 'review'
+                        ? REVIEW_HASH
+                        : USAGE_HASH,
+            )
+          }
+        >
+          {content}
+        </MobileShell>
+        {overlays}
+      </>
     );
   }
 
   return (
     <SidebarProvider className="h-svh">
       <AppSidebar
+        onOpenFolder={pickFolder}
         active={sidebarActive}
         chats={chats}
         projects={projects}
         selectedChatId={selectedChatId}
         waitingTotal={waitingTotal}
+        {...folderlessProps}
         onNavigate={(t) =>
           navigate(
             typeof t === 'object'
@@ -488,9 +723,11 @@ function MainApp() {
                   ? ALL_HASH
                   : t === 'setup'
                     ? setupTarget()
-                    : t === 'review'
-                      ? REVIEW_HASH
-                      : USAGE_HASH,
+                    : t === 'settings'
+                      ? SETTINGS_HASH
+                      : t === 'review'
+                        ? REVIEW_HASH
+                        : USAGE_HASH,
           )
         }
       />
@@ -499,9 +736,10 @@ function MainApp() {
         tabIndex={-1}
         className="h-svh min-w-0 overflow-hidden outline-none"
       >
+        <UpdateBanner />
         {/* A chat has its own slim top bar (title, ticket, step, branch, and the sidebar toggle at its right end). */}
         {!(route.kind === 'chat' && current?.state === 'ok') && (
-          <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+          <header className="desktop-drag flex h-12 shrink-0 items-center gap-2 border-b px-3">
             <SidebarTrigger />
             <Separator orientation="vertical" className="h-4" />
             <h1 className="text-sm font-semibold">
@@ -511,6 +749,7 @@ function MainApp() {
         )}
         {content}
       </SidebarInset>
+      {overlays}
     </SidebarProvider>
   );
 }
@@ -562,17 +801,20 @@ function MobileShell({
 function RepoScope({
   nav,
   withBanners,
+  hideVersion = false,
   children,
 }: {
   nav: Nav;
   withBanners?: boolean;
+  /** The desktop app on a repo the CLI manages: no version, upgrade or reinstall banners. */
+  hideVersion?: boolean;
   children: (
     status: Awaited<ReturnType<typeof api.status>> | undefined,
     chats: ReturnType<typeof useRepoChats>,
   ) => ReactNode;
 }) {
   const status = useQuery({ queryKey: queryKeys.status, queryFn: api.status });
-  const banners = useBanners(status.data);
+  const banners = useBanners(status.data, hideVersion);
   const chats = useRepoChats();
   return (
     <>

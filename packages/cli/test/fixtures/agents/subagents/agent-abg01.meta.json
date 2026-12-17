@@ -1,0 +1,10 @@
+{
+  "_fixture": "Hand-made, shape of Claude Code 2.1.347 (not a real capture)",
+  "agentType": "watcher",
+  "description": "Watch the build",
+  "toolUseId": "toolu_bg01",
+  "spawnDepth": 1,
+  "requestShape": "background",
+  "model": "claude-sonnet-5-5",
+  "finished": false
+}

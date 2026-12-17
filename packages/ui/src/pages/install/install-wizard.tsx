@@ -1,9 +1,12 @@
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { ApiError, api, getCurrentRepo } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
+import { queryKeys } from '@/lib/events';
 import { newHash } from '@/lib/routes';
 import type { InstallInfo } from '@/lib/types';
 
@@ -54,7 +57,87 @@ export function InstallWizard() {
       </Shell>
     );
   }
-  return <Summary info={info} refetch={() => void infoQuery.refetch()} />;
+  return <Choice info={info} refetch={() => void infoQuery.refetch()} />;
+}
+
+/**
+ * In the desktop app a folder without Shipline first asks how to use it: on this machine (nothing is written to the repo) or
+ * installed in the repo (the summary below). A browser goes straight to the summary.
+ */
+function Choice({ info, refetch }: { info: InstallInfo; refetch: () => void }) {
+  const queryClient = useQueryClient();
+  const [installHere, setInstallHere] = useState(!isDesktop());
+  const useOnMachine = useMutation({
+    mutationFn: () => api.openFolder(info.root, 'machine'),
+    onSuccess: async (r) => {
+      await queryClient.refetchQueries({ queryKey: queryKeys.projects });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
+      window.location.hash = newHash(r.repoId);
+      window.location.reload();
+    },
+  });
+  if (installHere) return <Summary info={info} refetch={refetch} />;
+  return (
+    <Shell root={info.root}>
+      {!info.isGit && (
+        <Alert>
+          <AlertTitle>Not a git repository</AlertTitle>
+          <AlertDescription>
+            {isDesktop() ? (
+              'Shipline needs a git repository. Open the folder again and choose "Initialize git here".'
+            ) : (
+              <>
+                Shipline needs a git repository. Run <code>git init</code> in this folder first.
+              </>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Use without installing</CardTitle>
+          <CardDescription>Recommended. Nothing is written to this repo.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 text-sm">
+          <p className="text-muted-foreground">
+            Shipline&apos;s workflow, guardrails and agents live once on this Mac and apply to every
+            folder you open this way. Your repo stays exactly as it is; teammates are not affected.
+          </p>
+          {useOnMachine.error && (
+            <Alert variant="destructive">
+              <AlertTitle>Could not open this folder</AlertTitle>
+              <AlertDescription>{useOnMachine.error.message}</AlertDescription>
+            </Alert>
+          )}
+          <div>
+            <Button
+              disabled={!info.isGit || useOnMachine.isPending}
+              onClick={() => useOnMachine.mutate()}
+            >
+              {useOnMachine.isPending ? 'Opening...' : 'Use without installing'}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+      {/* The app uses the machine setup only; installing into a repo is the CLI's job. */}
+      {!isDesktop() && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Install in this repo</CardTitle>
+            <CardDescription>
+              Commits Shipline&apos;s files to the repo, so the whole team gets the same workflow.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button variant="outline" onClick={() => setInstallHere(true)}>
+              Install in this repo
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+    </Shell>
+  );
 }
 
 function Shell({ root, children }: { root?: string; children: React.ReactNode }) {

@@ -1,0 +1,10 @@
+# NOT A REAL CAPTURE. Hand-made stand-in, read by test/fixtures/fake-claude.mjs (see its header).
+# A folderless chat: the user asks to build something and Claude calls request_project (raising the "Create a project" card).
+# The turn ends once the card is answered (created or declined).
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["WebSearch","WebFetch","mcp__shipline_ui__request_project"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_rp_text","role":"assistant","content":[{"type":"text","text":"That needs files, so I will ask for a project folder."}]}}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_rp_call","role":"assistant","content":[{"type":"tool_use","id":"toolu_rp_1","name":"mcp__shipline_ui__request_project","input":{"name":"todo-app","reason":"A small todo app needs files and code."}}]}}
+@request-project {"name": "todo-app", "reason": "A small todo app needs files and code.", "tool_use_id": "toolu_rp_1"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_rp_done","role":"assistant","content":[{"type":"text","text":"Done for now."}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":100,"num_turns":1,"result":"Done.","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}

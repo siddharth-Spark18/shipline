@@ -32,4 +32,4 @@ identity, no npm token stored anywhere; the package's Settings → Trusted publi
 `publish.yml`). A version that is already on npm is skipped. 1.0.0 was published by hand to create the package, since
 npm only accepts a trusted publisher for a package that already exists.
 
-Older design documents live in `docs/plans/`; those describing the v1 hub are marked historical.
+Design decisions, by product area, are in [`docs/decisions/`](docs/decisions/README.md). Plans for work in progress live in `docs/plans/` until their release ships, then their lasting decisions are folded into `docs/decisions/`.

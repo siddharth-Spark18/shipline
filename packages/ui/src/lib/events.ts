@@ -4,9 +4,12 @@ import { getCurrentRepo, reportAccessIssue, usageQueryString, type UsageQuery } 
 import { applyPalette, isPaletteId } from '@/lib/palette';
 import type {
   AccessEndedEvent,
+  ChatAgentsEvent,
   BannerEvent,
   ChatEvent,
+  AccountsEvent,
   ChatListItem,
+  FolderlessList,
   PromptEvent,
   PrFollowup,
   PromptResolvedEvent,
@@ -23,6 +26,8 @@ import type {
 export const keysFor = (repoId: string) => ({
   status: ['status', repoId] as const,
   setup: ['setup', repoId] as const,
+  /** The rules in the repo's .claude/settings.local.json (Setup > Allowed commands). */
+  allowed: ['allowed', repoId] as const,
   tasks: ['tasks', repoId] as const,
   tickets: ['tickets', repoId] as const,
   pr: ['pr', repoId] as const,
@@ -31,6 +36,13 @@ export const keysFor = (repoId: string) => ({
   banners: ['banners', repoId] as const,
   chats: ['chats', repoId] as const,
   chat: (id: string) => ['chat', repoId, id] as const,
+  /** Every message you sent in a chat (the minimap's ticks); refetched when a user entry arrives. */
+  chatAnchors: (id: string) => ['chat-anchors', repoId, id] as const,
+  /** A chat's agents (the `agents` SSE event writes it). */
+  chatAgents: (id: string) => ['chat-agents', repoId, id] as const,
+  /** One agent's steps (loaded when its row is opened). */
+  chatAgentSteps: (id: string, agentId: string) =>
+    ['chat-agent-steps', repoId, id, agentId] as const,
   file: (path: string, mode: string) => ['file', repoId, path, mode] as const,
 });
 
@@ -46,6 +58,9 @@ export const queryKeys = {
   },
   get setup() {
     return cur().setup;
+  },
+  get allowed() {
+    return cur().allowed;
   },
   get tasks() {
     return cur().tasks;
@@ -63,17 +78,25 @@ export const queryKeys = {
     return cur().chats;
   },
   chat: (id: string) => cur().chat(id),
+  chatAnchors: (id: string) => cur().chatAnchors(id),
+  chatAgents: (id: string) => cur().chatAgents(id),
+  chatAgentSteps: (id: string, agentId: string) => cur().chatAgentSteps(id, agentId),
   chatPr: (chatId: string) => cur().chatPr(chatId),
   file: (path: string, mode: string) => cur().file(path, mode),
   /** Pending prompts of every repo; each carries its repoId. */
   prompts: ['prompts'] as const,
   remote: ['remote'] as const,
+  /** The desktop app's accounts & tools status, and the last event of its running job. */
+  accounts: ['accounts'] as const,
+  accountsJob: ['accounts-job'] as const,
   /** Server-wide UI preferences (the palette and the editor). */
   preferences: ['preferences'] as const,
   projects: ['projects'] as const,
   overview: ['overview'] as const,
   /** The flat chat list across every project. (`chats` above is one project's own list.) */
   allChats: ['all-chats'] as const,
+  /** The desktop app's chats without a folder. */
+  folderless: ['folderless-chats'] as const,
   health: ['health'] as const,
   /** The explorer's report for a view (range, grouping, filters); every usage query starts with 'usage'. */
   usage: (q: UsageQuery) => ['usage', 'report', usageQueryString(q)] as const,
@@ -178,11 +201,23 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // After a reconnect (ours, or the browser's own retry), anything missed in between is picked up by refetching.
       // The chat logs catch up by version (lib/chat-sync.ts), which also takes busy / ended from the server.
       if (opened) {
-        for (const key of ['tasks', 'tickets', 'pr', 'status', 'chats', 'chat', 'banners'])
+        for (const key of [
+          'tasks',
+          'tickets',
+          'pr',
+          'status',
+          'chats',
+          'chat',
+          'banners',
+          'chat-anchors',
+          'chat-agents',
+          'chat-agent-steps',
+        ])
           void queryClient.invalidateQueries({ queryKey: [key] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
         void queryClient.invalidateQueries({ queryKey: queryKeys.overview });
         void queryClient.invalidateQueries({ queryKey: queryKeys.allChats });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.folderless });
         void queryClient.invalidateQueries({ queryKey: queryKeys.health });
         void queryClient.invalidateQueries({ queryKey: queryKeys.preferences });
         void queryClient.invalidateQueries({ queryKey: ['usage'] });
@@ -214,6 +249,24 @@ export function connectEvents(queryClient: QueryClient): () => void {
       applyPalette(data.palette);
     });
 
+    // The desktop app's accounts job: progress (a message, the browser link, GitHub's code), then how it ended.
+    es.addEventListener('accounts', (e) => {
+      const data = parse<AccountsEvent>(e as MessageEvent);
+      if (!data) return;
+      const before = queryClient.getQueryData<AccountsEvent | null>(queryKeys.accountsJob);
+      const same = before?.tool === data.tool && before?.action === data.action;
+      // The code and link stay on screen through the later progress messages of the same job.
+      queryClient.setQueryData<AccountsEvent>(queryKeys.accountsJob, {
+        ...(same && data.phase === 'running' ? { url: before?.url, code: before?.code } : {}),
+        ...data,
+      });
+      if (data.phase !== 'running') {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.accounts });
+        // Jira and the claude state decide what the tickets panel says.
+        void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+      }
+    });
+
     // The usage index was refreshed: every usage view refetches.
     es.addEventListener('usage', () => {
       void queryClient.invalidateQueries({ queryKey: ['usage'] });
@@ -241,6 +294,12 @@ export function connectEvents(queryClient: QueryClient): () => void {
       const data = parse<ChatListItem[]>(e as MessageEvent);
       if (data) queryClient.setQueryData(queryKeys.allChats, data);
       refreshReviewList();
+    });
+
+    // The chats without a folder: one was added, titled, moved into a project, deleted, or started working.
+    es.addEventListener('chats-folderless', (e) => {
+      const data = parse<FolderlessList>(e as MessageEvent);
+      if (data) queryClient.setQueryData(queryKeys.folderless, data);
     });
 
     es.addEventListener('tasks', (e) => {
@@ -276,6 +335,9 @@ export function connectEvents(queryClient: QueryClient): () => void {
       chatListeners.forEach((fn) => fn(data));
       const keys = data.repoId ? keysFor(data.repoId) : null;
       if (!keys) return;
+      // A message you sent: the minimap gets its tick.
+      if (data.entries?.some((x) => x.type === 'user'))
+        void queryClient.invalidateQueries({ queryKey: keys.chatAnchors(data.chatId) });
       // The list shows status and last activity; refresh it when a chat ends or a turn finishes.
       const type = (data.event as { type?: unknown } | undefined)?.type;
       const subtype = (data.event as { subtype?: unknown } | undefined)?.subtype;
@@ -285,6 +347,8 @@ export function connectEvents(queryClient: QueryClient): () => void {
         data.kind === 'context' ||
         data.kind === 'dev' ||
         data.kind === 'dev-log' ||
+        data.kind === 'dev-auto' ||
+        data.kind === 'dev-command-needed' ||
         data.kind === 'busy' ||
         data.kind === 'user' ||
         data.kind === 'queue' ||
@@ -316,6 +380,19 @@ export function connectEvents(queryClient: QueryClient): () => void {
         keysFor(repoId).chatPr(chatId),
         gone ? null : view,
       );
+    });
+
+    // A chat's agents changed (one started, took a step, finished): the list the chat card, the header and the panel read.
+    es.addEventListener('agents', (e) => {
+      const data = parse<ChatAgentsEvent>(e as MessageEvent);
+      if (!data || !data.repoId || !Array.isArray(data.agents)) return;
+      queryClient.setQueryData(keysFor(data.repoId).chatAgents(data.chatId), {
+        agents: data.agents,
+      });
+      // An agent's open step list grows while it runs.
+      void queryClient.invalidateQueries({
+        queryKey: ['chat-agent-steps', data.repoId, data.chatId],
+      });
     });
 
     es.addEventListener('shell', (e) => {

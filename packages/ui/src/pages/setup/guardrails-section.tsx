@@ -154,7 +154,7 @@ export function GuardrailsSection({
   const scopeOn = model.scope_check?.enabled !== false;
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="@container flex flex-col gap-4">
       <h2 className="text-base font-semibold">Guardrails</h2>
       <Alert>
         <AlertTitle>Defence in depth</AlertTitle>
@@ -212,70 +212,73 @@ export function GuardrailsSection({
         </ul>
       </FormCard>
 
-      <FormCard title="Protected paths and extra commands">
-        <LinesField
-          id="gr-protected"
-          label="Protected paths (globs, one per line)"
-          hint="Editing these asks first, in any step. Relative to the repo root."
-          value={model.protected_paths ?? []}
-          placeholder="migrations/**"
-          disabled={readOnly}
-          onChange={(lines) => onChange({ ...model, protected_paths: lines })}
-        />
+      {/* Two independent groups: side by side when the page is wide. */}
+      <div className="grid items-start gap-4 @[860px]:grid-cols-2">
+        <FormCard title="Protected paths and extra commands">
+          <LinesField
+            id="gr-protected"
+            label="Protected paths (globs, one per line)"
+            hint="Editing these asks first, in any step. Relative to the repo root."
+            value={model.protected_paths ?? []}
+            placeholder="migrations/**"
+            disabled={readOnly}
+            onChange={(lines) => onChange({ ...model, protected_paths: lines })}
+          />
 
-        <div className="grid gap-4 sm:grid-cols-2">
-          <LinesField
-            id="gr-deploy"
-            label="Extra deploy commands"
-            hint="Plain prefixes, one per line, for example make ship."
-            value={model.rails_commands?.deploy ?? []}
-            disabled={readOnly}
-            onChange={(lines) => setCommands('deploy', lines)}
-          />
-          <LinesField
-            id="gr-migrate"
-            label="Extra migration commands"
-            hint="Plain prefixes, one per line."
-            value={model.rails_commands?.migrate ?? []}
-            disabled={readOnly}
-            onChange={(lines) => setCommands('migrate', lines)}
-          />
-          <LinesField
-            id="gr-install"
-            label="Extra install commands"
-            hint="Plain prefixes, one per line, for example make deps."
-            value={model.rails_commands?.install_packages ?? []}
-            disabled={readOnly}
-            onChange={(lines) => setCommands('install_packages', lines)}
-          />
-        </div>
-      </FormCard>
+          <div className="grid gap-4 sm:grid-cols-2 @[860px]:grid-cols-1">
+            <LinesField
+              id="gr-deploy"
+              label="Extra deploy commands"
+              hint="Plain prefixes, one per line, for example make ship."
+              value={model.rails_commands?.deploy ?? []}
+              disabled={readOnly}
+              onChange={(lines) => setCommands('deploy', lines)}
+            />
+            <LinesField
+              id="gr-migrate"
+              label="Extra migration commands"
+              hint="Plain prefixes, one per line."
+              value={model.rails_commands?.migrate ?? []}
+              disabled={readOnly}
+              onChange={(lines) => setCommands('migrate', lines)}
+            />
+            <LinesField
+              id="gr-install"
+              label="Extra install commands"
+              hint="Plain prefixes, one per line, for example make deps."
+              value={model.rails_commands?.install_packages ?? []}
+              disabled={readOnly}
+              onChange={(lines) => setCommands('install_packages', lines)}
+            />
+          </div>
+        </FormCard>
 
-      <FormCard
-        title="Scope check"
-        description="Lists what a change touches when Claude runs the checks."
-      >
-        <div className="flex items-center gap-3">
-          <Switch
-            id="gr-scope"
-            checked={scopeOn}
-            disabled={readOnly}
-            onCheckedChange={(on) => setScope({ enabled: on })}
+        <FormCard
+          title="Scope check"
+          description="Lists what a change touches when Claude runs the checks."
+        >
+          <div className="flex items-center gap-3">
+            <Switch
+              id="gr-scope"
+              checked={scopeOn}
+              disabled={readOnly}
+              onCheckedChange={(on) => setScope({ enabled: on })}
+            />
+            <Label htmlFor="gr-scope">
+              List the tests, lint and CI config the change edits, and the files outside the plan,
+              when Claude runs the checks
+            </Label>
+          </div>
+          <LinesField
+            id="gr-scope-extra"
+            label="More sensitive files (globs, one per line)"
+            hint="Treated like test, lint and CI files."
+            value={model.scope_check?.sensitive_extra ?? []}
+            disabled={readOnly || !scopeOn}
+            onChange={(lines) => setScope({ sensitive_extra: lines })}
           />
-          <Label htmlFor="gr-scope">
-            List the tests, lint and CI config the change edits, and the files outside the plan,
-            when Claude runs the checks
-          </Label>
-        </div>
-        <LinesField
-          id="gr-scope-extra"
-          label="More sensitive files (globs, one per line)"
-          hint="Treated like test, lint and CI files."
-          value={model.scope_check?.sensitive_extra ?? []}
-          disabled={readOnly || !scopeOn}
-          onChange={(lines) => setScope({ sensitive_extra: lines })}
-        />
-      </FormCard>
+        </FormCard>
+      </div>
     </div>
   );
 }

@@ -1,8 +1,13 @@
+import { isDesktop } from '@/lib/desktop';
 import type {
   AccessIssue,
+  AgentSteps,
   AgentsChange,
   AgentsPreviewResponse,
+  AgentStep,
   ApiErrorEnvelope,
+  ChatAgent,
+  ChatAnchor,
   ChatCatchUp,
   ChatCommand,
   ChatControls,
@@ -21,6 +26,15 @@ import type {
   ImageData,
   InstallBase,
   InstallInfo,
+  MachineCommands,
+  MachineRepo,
+  MachineSettings,
+  MachineSettingsEntry,
+  OpenFolderResult,
+  AccountAction,
+  AccountTool,
+  AccountsStatus,
+  TerminalPreview,
   PairResponse,
   PreviewResponse,
   PickedControls,
@@ -32,8 +46,12 @@ import type {
   SaveResponse,
   SetControlsResponse,
   SetupData,
+  AllowedRules,
   TicketsData,
   Overview,
+  CreateProjectBody,
+  CreateProjectResult,
+  FolderlessList,
   Preferences,
   Project,
   UsageFilters,
@@ -73,6 +91,33 @@ const ACCESS_CODES: Record<string, AccessIssue> = {
   'remote-off': 'remote-off',
   'wrong-tailscale-user': 'wrong-tailscale-user',
 };
+/**
+ * A 412 `claude-*` answer (Claude Code missing, too old or signed out): the desktop app opens its sign-in sheet for it (see
+ * components/claude-sheet.tsx). `null` once handled.
+ */
+export type ClaudeIssue = 'claude-missing' | 'claude-too-old' | 'claude-signed-out';
+let claudeIssue: ClaudeIssue | null = null;
+const claudeListeners = new Set<() => void>();
+let claudeRetry: (() => void) | null = null;
+export const claudeIssueStore = {
+  subscribe(fn: () => void) {
+    claudeListeners.add(fn);
+    return () => claudeListeners.delete(fn);
+  },
+  get: () => claudeIssue,
+  set(issue: ClaudeIssue | null) {
+    claudeIssue = issue;
+    if (issue === null) claudeRetry = null;
+    claudeListeners.forEach((fn) => fn());
+  },
+  /** What the sheet offers once Claude Code is ready again ("Start chat again"): set by the screen whose call failed. */
+  setRetry(fn: (() => void) | null) {
+    claudeRetry = fn;
+  },
+  retry: () => claudeRetry,
+};
+const CLAUDE_CODES = new Set<string>(['claude-missing', 'claude-too-old', 'claude-signed-out']);
+
 let accessIssue: AccessIssue | null = null;
 const accessListeners = new Set<() => void>();
 
@@ -104,6 +149,10 @@ export function setCurrentRepo(id: string | null) {
 
 export const getCurrentRepo = () => currentRepoId;
 
+/** A chat without a folder is served by its own context, `chat-<chatId>` (never in the project list). */
+export const isScratchRepo = (repoId: string | null | undefined): boolean =>
+  typeof repoId === 'string' && repoId.startsWith('chat-');
+
 /** '/api/chats' -> '/api/repos/<current repo>/chats'. */
 function repoPath(path: string): string {
   if (!currentRepoId) throw new ApiError(0, 'no-repo', 'No project is selected.');
@@ -127,7 +176,10 @@ async function request<T>(
     throw new ApiError(
       0,
       'network',
-      'Could not reach the Shipline UI server. Is `npx @forgeyard/shipline ui` still running?',
+      // The desktop app runs its own server: never point its users at the npm CLI.
+      isDesktop()
+        ? 'Lost the connection to Shipline. Try again in a moment; if it keeps happening, quit and reopen the app.'
+        : 'Could not reach the Shipline UI server. Is `npx @forgeyard/shipline ui` still running?',
     );
   }
   if (!res.ok) {
@@ -139,6 +191,8 @@ async function request<T>(
     }
     const e = envelope?.error;
     if (e?.code && e.code in ACCESS_CODES) reportAccessIssue(ACCESS_CODES[e.code]);
+    if (res.status === 412 && e?.code && CLAUDE_CODES.has(e.code))
+      claudeIssueStore.set(e.code as ClaudeIssue);
     throw new ApiError(
       res.status,
       e?.code ?? 'http-error',
@@ -190,11 +244,64 @@ export const api = {
   allChats: () => request<ChatListItem[]>('GET', '/api/chats'),
   /** Which project a chat belongs to (404 unknown-chat). */
   chatRepo: (chatId: string) =>
-    request<{ repoId: string }>('GET', `/api/chats/${encodeURIComponent(chatId)}/repo`),
+    request<{ repoId: string; scratch?: boolean }>(
+      'GET',
+      `/api/chats/${encodeURIComponent(chatId)}/repo`,
+    ),
+  /** The desktop app's chats without a folder, newest first, and where a new project starts. */
+  folderlessChats: () => request<FolderlessList>('GET', '/api/chats-folderless'),
+  /** A new, empty chat without a folder: its `repoId` serves the normal chat routes. */
+  newFolderlessChat: () =>
+    request<{ id: string; repoId: string }>('POST', '/api/chats-folderless', {}),
+  deleteFolderlessChat: (id: string) =>
+    request<{ ok: true }>('DELETE', `/api/chats-folderless/${encodeURIComponent(id)}`),
   health: () => request<HealthData>('GET', '/api/health'),
   /** Unregisters the project (or dismisses a "Not set up" one). The folder and its task data stay. */
   removeProject: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/projects/${encodeURIComponent(id)}`),
+  /** The desktop app's "Open Folder": opens the folder as a project, or answers `install: true` (the wizard must choose). */
+  openFolder: (dir: string, mode?: 'machine') =>
+    request<OpenFolderResult>('POST', '/api/projects/open', { dir, ...(mode ? { mode } : {}) }),
+  /** The desktop app's accounts & tools: claude, git, gh and Jira. */
+  accounts: (fresh = false) =>
+    request<AccountsStatus>('GET', `/api/accounts${fresh ? '?fresh=1' : ''}`),
+  /** Starts a fix (install, sign in, update, connect...); its progress arrives as `accounts` events. 409 `busy` while another runs. */
+  accountAction: (tool: AccountTool, action: AccountAction) =>
+    request<{ started: true }>('POST', `/api/accounts/${tool}/${action}`, {}),
+  cancelAccountJob: () => request<{ cancelled: boolean }>('POST', '/api/accounts/cancel', {}),
+  /** "Initialize git here": `git init` and a first commit in a folder outside git. 409 `git-identity` asks for a name and email. */
+  gitInit: (dir: string, identity?: { name: string; email: string }) =>
+    request<{ dir: string }>('POST', '/api/projects/git-init', { dir, ...identity }),
+  /** A machine project's own commands and terminal toggle. */
+  machineRepo: (repoId: string) =>
+    request<MachineRepo>('GET', `/api/projects/${encodeURIComponent(repoId)}/machine`),
+  setMachineCommands: (
+    repoId: string,
+    body: { commands: Partial<MachineCommands> } | { redetect: true },
+  ) =>
+    request<MachineRepo>(
+      'PUT',
+      `/api/projects/${encodeURIComponent(repoId)}/machine/commands`,
+      body,
+    ),
+  previewMachineTerminal: (repoId: string, on: boolean) =>
+    request<TerminalPreview>(
+      'PUT',
+      `/api/projects/${encodeURIComponent(repoId)}/machine/terminal`,
+      { on, preview: true },
+    ),
+  setMachineTerminal: (repoId: string, on: boolean) =>
+    request<MachineRepo>('PUT', `/api/projects/${encodeURIComponent(repoId)}/machine/terminal`, {
+      on,
+    }),
+  /** The machine-wide config.yml and rules.md (Settings > Shipline rules & config). */
+  machineSettings: () => request<MachineSettings>('GET', '/api/machine/settings'),
+  previewMachineSettings: (files: MachineSettingsEntry[]) =>
+    request<PreviewResponse>('POST', '/api/machine/settings/preview', { files }),
+  saveMachineSettings: (files: MachineSettingsEntry[]) =>
+    request<{ written: { kind: string; hash: string }[] }>('PUT', '/api/machine/settings', {
+      files,
+    }),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
   setPreferences: (body: Partial<Preferences>) =>
     request<Preferences>('POST', '/api/preferences', body),
@@ -252,6 +359,9 @@ export const api = {
     request<{ ok: true }>('POST', `/api/remote/devices/${encodeURIComponent(id)}/revoke`),
   status: () => repoRequest<Status>('GET', '/api/status'),
   setup: () => repoRequest<SetupData>('GET', '/api/setup'),
+  allowedRules: () => repoRequest<AllowedRules>('GET', '/api/setup/allowed'),
+  removeAllowedRule: (rule: string) =>
+    repoRequest<{ removed: boolean; rules: string[] }>('DELETE', '/api/setup/allowed', { rule }),
   previewSetup: (req: SaveRequest) =>
     repoRequest<PreviewResponse>('POST', '/api/setup/preview', req),
   saveSetup: (req: SaveRequest) => repoRequest<SaveResponse>('POST', '/api/setup/save', req),
@@ -305,6 +415,24 @@ export const api = {
     request<ChatCatchUp>(
       'GET',
       `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(id)}/events?since=${since}&epoch=${encodeURIComponent(epoch)}`,
+    ),
+  /** Every message you sent in the chat, loaded or not (the minimap's ticks). */
+  chatAnchors: (id: string) =>
+    repoRequest<{ anchors: ChatAnchor[] }>('GET', `/api/chats/${encodeURIComponent(id)}/anchors`),
+  /** The chat's agents, running ones first. */
+  chatAgents: (id: string) =>
+    repoRequest<{ agents: ChatAgent[] }>('GET', `/api/chats/${encodeURIComponent(id)}/agents`),
+  /** One agent's prompt and a page of its steps (the last 200 before step `before`). */
+  chatAgentSteps: (id: string, agentId: string, before?: number) =>
+    repoRequest<AgentSteps>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}${before === undefined ? '' : `?before=${before}`}`,
+    ),
+  /** One step of an agent with its whole result ("Show all"). */
+  chatAgentStep: (id: string, agentId: string, index: number) =>
+    repoRequest<{ step: AgentStep }>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}?step=${index}`,
     ),
   /** One image of a chat, by the reference an entry carries (404: no longer available). */
   chatImage: (id: string, ref: string) =>
@@ -369,6 +497,12 @@ export const api = {
     repoRequest<DevServer>('POST', `/api/chats/${encodeURIComponent(id)}/dev`),
   devStop: (id: string) =>
     repoRequest<DevServer>('DELETE', `/api/chats/${encodeURIComponent(id)}/dev`),
+  /** Starts Preview with a command confirmed in the card; `save` remembers it (machine.json or the app's override). */
+  devCommand: (id: string, body: { command: string; save: boolean }) =>
+    repoRequest<DevServer>('POST', `/api/chats/${encodeURIComponent(id)}/dev/command`, body),
+  /** The app-local dev command of this repo ('' when none), and its removal. */
+  devOverride: () => repoRequest<{ override: string }>('GET', '/api/dev/override'),
+  devOverrideRemove: () => repoRequest<{ override: string }>('DELETE', '/api/dev/override'),
   /** `removeWorktree` ends the chat and removes its worktree too (refused when it isn't safe, unless `force`). */
   stopChat: (id: string, opts?: { removeWorktree?: boolean; force?: boolean }) =>
     repoRequest<{ ok: true; worktree?: WorktreeResult }>(
@@ -400,4 +534,9 @@ export const api = {
     ),
   answerPrompt: (id: string, answer: PromptAnswer) =>
     repoRequest<{ ok: true }>('POST', `/api/prompts/${encodeURIComponent(id)}`, answer),
+  /** The header's "Make this a project": opens the "Create a project" card of the folderless chat on screen. */
+  offerProject: () => repoRequest<{ id: string }>('POST', '/api/project/offer', {}),
+  /** Create: makes the folder, starts git, and moves the chat there (up to about a minute). */
+  createProject: (body: CreateProjectBody) =>
+    repoRequest<CreateProjectResult>('POST', '/api/project/create', body),
 };

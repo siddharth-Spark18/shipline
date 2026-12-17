@@ -20,6 +20,7 @@ import {
   useProjects,
   useSaveLiveReviewSettings,
 } from '@/lib/queries';
+import { pageDetail } from '@/lib/layout';
 import { reviewChatHash, reviewListHash, reviewTaskHash } from '@/lib/routes';
 import type { LiveReviewListItem, LiveReviewSettings } from '@/lib/types';
 import { fmtCost, fmtTokens, fmtWhen } from '@/lib/usage';
@@ -181,7 +182,18 @@ function AutoControls({ settings }: { settings: LiveReviewSettings }) {
  * of every project, newest activity first; each row opens its Live review. The project and the search filter the list here and
  * are kept in the address. Refetched when the server says a task, a chat or a review changed (lib/events.ts).
  */
-export function LiveReviewListPage({ search }: { search: string }) {
+export function LiveReviewListPage({
+  search,
+  selected,
+}: {
+  search: string;
+  /**
+   * Set when the list stands beside an open review (from 1400px): the address of that review. The list is then a narrow
+   * pane: no intro, no project filter, the open review marked, and the search does not touch the address.
+   */
+  selected?: string;
+}) {
+  const beside = selected !== undefined;
   const params = useMemo(() => new URLSearchParams(search), [search]);
   const repo = params.get('repo') || null;
   // The search box is local state, written to the address without a history entry (a keystroke is not a page).
@@ -204,6 +216,7 @@ export function LiveReviewListPage({ search }: { search: string }) {
   };
   const setText2 = (v: string) => {
     setText(v);
+    if (beside) return;
     const hash = reviewListHash(searchOf(repo, v));
     window.history.replaceState(null, '', hash);
   };
@@ -215,26 +228,30 @@ export function LiveReviewListPage({ search }: { search: string }) {
   );
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 p-4">
-      <h1 className="text-base font-semibold">Live review</h1>
-      <p className="text-sm text-muted-foreground">
-        Ask Claude what happened in any task or chat. Pick one to open its review.
-      </p>
+    <div className={cn('flex flex-col gap-4 p-4', !beside && ['mx-auto', pageDetail])}>
+      <h1 className="text-base font-semibold">{beside ? 'All reviews' : 'Live review'}</h1>
+      {!beside && (
+        <p className="text-sm text-muted-foreground">
+          Ask Claude what happened in any task or chat. Pick one to open its review.
+        </p>
+      )}
       {settings.data && <AutoControls settings={settings.data} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Select value={repo ?? ALL_PROJECTS} onValueChange={setProject}>
-          <SelectTrigger size="sm" className="max-md:h-11" aria-label="Project">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
-            {options.map(([id, name]) => (
-              <SelectItem key={id} value={id}>
-                {name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {!beside && (
+          <Select value={repo ?? ALL_PROJECTS} onValueChange={setProject}>
+            <SelectTrigger size="sm" className="max-md:h-11" aria-label="Project">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
+              {options.map(([id, name]) => (
+                <SelectItem key={id} value={id}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <Input
           type="search"
           value={text}
@@ -272,7 +289,7 @@ export function LiveReviewListPage({ search }: { search: string }) {
         <ul className="flex flex-col gap-2" aria-label="Tasks and chats">
           {shown.map((i) => (
             <li key={`${i.kind}~${i.repoId}~${i.kind === 'task' ? i.slug : i.chatId}`}>
-              <Row item={i} />
+              <Row item={i} current={selected !== undefined && hrefOf(i) === selected} />
             </li>
           ))}
         </ul>
@@ -293,12 +310,15 @@ function AutoBadge({ auto }: { auto: LiveReviewListItem['auto'] }) {
   );
 }
 
-function Row({ item }: { item: LiveReviewListItem }) {
+function Row({ item, current }: { item: LiveReviewListItem; current: boolean }) {
   const when = fmtWhen(item.lastActivity);
   return (
     <a
       href={hrefOf(item)}
-      className="flex flex-col gap-1.5 rounded-xl border p-3 hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-md:min-h-11"
+      aria-current={current ? 'page' : undefined}
+      className={cn(
+        'flex flex-col gap-1.5 rounded-xl border p-3 hover:bg-accent aria-[current=page]:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-md:min-h-11',
+      )}
     >
       <span className="flex flex-wrap items-center gap-2">
         <span

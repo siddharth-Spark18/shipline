@@ -60,6 +60,19 @@ number, and open a task to read its transcript step by step, subagents included.
 **3. Tailor it.** Run `/shipline-setup` in Claude Code to fit the per-step rules (`.claude/skills/shipline-workflow/rules.md`)
 and the commands to your repo, or edit that file by hand.
 
+## Two ways to use Shipline
+
+- **In the repo (the CLI).** `npx @forgeyard/shipline init` commits the setup (`.shipline/`, `.claude/`, a `CLAUDE.md` block),
+  and `shipline ui` serves it. The whole team gets the same workflow.
+- **On your machine (the desktop app).** For personal use, a team that has not adopted Shipline, or many repos: download the
+  macOS app (`.dmg`, from the [GitHub Releases](https://github.com/siddharth-Spark18/shipline/releases)), open any local git
+  folder with **Open Folder...** and choose **Use without installing**. The setup lives once in `~/.shipline/machine/` and
+  nothing is written to the repo (`git status` stays clean). You only need the app, Claude Code and git: no Node, no npx. The
+  build is unsigned, so macOS asks you to allow it once (see `packages/desktop/README.md`).
+
+A repo that has Shipline committed always uses its own setup, in either way. The app can also make plain `claude` in a
+terminal in that repo use the machine setup (Setup > Maintenance > Terminal), through a git-ignored local file.
+
 ## What it stops
 
 Hooks run on every Claude Code session in the repo, with or without a task, and enforce only the guardrails:

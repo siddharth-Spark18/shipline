@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { removeDir, tmpDir } from '../helpers.mjs';
-import { appendAllowRule, localSettingsPath, ruleFor, splitRule } from '../../src/ui/local-settings.mjs';
+import { appendAllowRule, localSettingsPath, readAllowRules, removeAllowRule, ruleFor, splitRule } from '../../src/ui/local-settings.mjs';
 import { HttpError } from '../../src/ui/http.mjs';
 
 const bash = (command) => ruleFor('Bash', { command });
@@ -138,5 +138,69 @@ describe('appendAllowRule', () => {
     appendAllowRule(root, 'Edit');
     assert.deepEqual(readdirSync(path.dirname(file())), ['settings.local.json']);
     assert.equal(existsSync(path.join(root, '.claude', 'settings.json')), false);
+  });
+});
+
+// 4.0.0 plan A: the Allowed commands page reads permissions.allow and removes one rule at a time.
+describe('readAllowRules / removeAllowRule', () => {
+  let root;
+  const file = () => localSettingsPath(root);
+  const write = (obj) => {
+    mkdirSync(path.dirname(file()), { recursive: true });
+    writeFileSync(file(), typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) + '\n');
+  };
+  const read = () => JSON.parse(readFileSync(file(), 'utf8'));
+  beforeEach(() => {
+    root = tmpDir('shipline-allowed-');
+  });
+  afterEach(() => removeDir(root));
+
+  test('a missing file, or a file without permissions.allow, reads as []', () => {
+    assert.deepEqual(readAllowRules(root), []);
+    write({ hooks: {} });
+    assert.deepEqual(readAllowRules(root), []);
+    write({ permissions: { deny: ['X'] } });
+    assert.deepEqual(readAllowRules(root), []);
+  });
+
+  test('reads the strings of permissions.allow in order, skipping anything that is not a string', () => {
+    write({ permissions: { allow: ['Bash(git status:*)', 7, 'Edit', null] } });
+    assert.deepEqual(readAllowRules(root), ['Bash(git status:*)', 'Edit']);
+  });
+
+  test('invalid JSON or a non-object file: 409 local-settings-invalid naming the file', () => {
+    for (const text of ['{ nope', '[]', 'null']) {
+      write(text);
+      assert.throws(
+        () => readAllowRules(root),
+        (e) => e instanceof HttpError && e.status === 409 && e.code === 'local-settings-invalid' && e.message.includes(file()),
+        text,
+      );
+      assert.throws(() => removeAllowRule(root, 'Edit'), (e) => e instanceof HttpError && e.code === 'local-settings-invalid', text);
+      assert.equal(readFileSync(file(), 'utf8'), text, 'the file is untouched');
+    }
+  });
+
+  test('removes exactly that rule and keeps every other key, including hooks', () => {
+    const hooks = { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'x' }] }] };
+    write({ hooks, permissions: { allow: ['Edit', 'Bash(cd /tmp && npm test)', 'Read'], deny: ['WebFetch'] }, other: 1 });
+    assert.deepEqual(removeAllowRule(root, 'Bash(cd /tmp && npm test)'), { removed: true });
+    assert.deepEqual(read(), { hooks, permissions: { allow: ['Edit', 'Read'], deny: ['WebFetch'] }, other: 1 });
+    assert.deepEqual(readdirSync(path.dirname(file())), ['settings.local.json'], 'no temp file left');
+  });
+
+  test('an unknown rule or a missing file: removed false, nothing written', () => {
+    assert.deepEqual(removeAllowRule(root, 'Edit'), { removed: false });
+    assert.equal(existsSync(file()), false, 'no file is created');
+    write({ permissions: { allow: ['Read'] } });
+    const before = readFileSync(file(), 'utf8');
+    assert.deepEqual(removeAllowRule(root, 'Edit'), { removed: false });
+    assert.equal(readFileSync(file(), 'utf8'), before);
+  });
+
+  test('removing the last rule leaves an empty list and keeps the file', () => {
+    write({ permissions: { allow: ['Edit'] } });
+    assert.deepEqual(removeAllowRule(root, 'Edit'), { removed: true });
+    assert.deepEqual(read(), { permissions: { allow: [] } });
   });
 });

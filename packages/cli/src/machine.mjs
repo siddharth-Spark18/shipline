@@ -1,0 +1,675 @@
+// The machine setup: one Shipline setup per machine ($SHIPLINE_HOME/machine/) that the desktop app applies to every repo
+// it opens, with nothing written to the repo. This module writes that folder (materializeMachineSetup), keeps the list of
+// repos using it (repos.json) and each repo's own machine data (machine.json in its store), and plans the optional
+// terminal toggle. Node 22+, no dependencies.
+//
+//   <machine>/config.yml, rules.md       the one global config and project rules (yours: kept across launches)
+//   <machine>/bin/                       the hook scripts (rendered copies of templates/shipline/bin) and the sh wrappers
+//   <machine>/plugin/                    the Claude Code plugin `shipline` (agents and skills)
+//   <machine>/.claude-plugin/            the local marketplace that lists plugin/ (for the terminal toggle)
+//   <machine>/settings.json              the hooks and allow rule, passed to chats the app starts
+//   <machine>/system-prompt.md           what the CLAUDE.md block says in a repo
+//   <machine>/repos.json, version
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  appendFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, templateSettings } from './hashes.mjs';
+import { detectCommands } from './detect-commands.mjs';
+import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
+import { pickCommands } from './install.mjs';
+import { projectId, realRootOf } from './registry.mjs';
+import {
+  machineConfigFile,
+  machineDir,
+  machineRepoFile,
+  machineRulesFile,
+  markMachineRoot,
+  shiplineHome,
+} from './store.mjs';
+
+export const MARKETPLACE_NAME = 'shipline-machine';
+export const PLUGIN_ID = `shipline@${MARKETPLACE_NAME}`;
+export const LOCAL_SETTINGS = '.claude/settings.local.json';
+
+// ---------- paths ----------
+
+export function machinePaths() {
+  const dir = machineDir();
+  return {
+    dir,
+    config: machineConfigFile(),
+    rules: machineRulesFile(),
+    bin: path.join(dir, 'bin'),
+    runHook: path.join(dir, 'bin', 'run-hook'),
+    stage: path.join(dir, 'bin', 'stage'),
+    plugin: path.join(dir, 'plugin'),
+    marketplace: dir,
+    marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
+    settings: path.join(dir, 'settings.json'),
+    systemPrompt: path.join(dir, 'system-prompt.md'),
+    repos: path.join(dir, 'repos.json'),
+    version: path.join(dir, 'version'),
+  };
+}
+
+// ---------- rendering ----------
+
+// A path as a shell word: left alone when it is plain, else single-quoted.
+const shQuote = (p) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// The data folder ($SHIPLINE_HOME) as the model should read it: `~/...` when it is under the home folder, else the absolute path.
+// (The default, ~/.shipline, stays as it is; the desktop app's is ~/Library/Application Support/Shipline.)
+function homeForModel() {
+  const home = shiplineHome();
+  const rel = path.relative(os.homedir(), home);
+  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? `~/${rel.split(path.sep).join('/')}` : home;
+}
+// The same as the path in a permission rule: `~/...`, or `//abs/path` for an absolute path (a single `/` would be the project).
+function homeForRule() {
+  const m = homeForModel();
+  return m.startsWith('~/') ? m : `/${m}`;
+}
+// A text as it can sit inside a JS string or template literal of any quote style.
+const jsEscape = (t) => t.replace(/[\\'"`$]/g, (c) => `\\${c}`);
+
+const AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
+
+// Rewrites text written for a committed repo (the templates) for the machine setup. The replacement table, in order:
+//   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run)
+//   2. `.claude/skills/shipline-workflow/rules.md`     -> <machine>/rules.md
+//   3. `.shipline/config.yml`                          -> <machine>/config.yml
+//   4. `.shipline/bin/` (and a bare `.shipline/bin`)    -> <machine>/bin/
+//   5. `Config lives in .shipline/ (config.yml)`       -> the machine folder (the CLAUDE.md block's wording)
+//   6. the skills and agents Claude Code loads from a plugin are named with the plugin's prefix: `shipline-workflow` ->
+//      `shipline:shipline-workflow`, `/shipline-setup` -> `/shipline:shipline-setup`, `the builder agent` ->
+//      `the shipline:builder agent` (verified against claude 2.1.346: plugin skills and agents are listed that way).
+// `code: true` is for the hook scripts: the inserted paths are escaped for a JS string.
+export function renderMachineText(text, { code = false } = {}) {
+  const p = machinePaths();
+  const fit = (s) => (code ? jsEscape(s) : s);
+  let out = String(text);
+  const rep = (re, to) => {
+    out = out.replace(re, typeof to === 'function' ? to : () => to);
+  };
+  // The store lives under this app's own data folder, not under ~/.shipline (the hook scripts keep their own literal).
+  if (!code) rep(/~\/\.shipline(?![\w-])/g, homeForModel());
+  rep(/node \.shipline\/bin\/stage\.mjs/g, fit(shQuote(p.stage)));
+  rep(/\.claude\/skills\/shipline-workflow\/rules\.md/g, fit(p.rules));
+  rep(/\.shipline\/config\.yml/g, fit(p.config));
+  rep(/run \\?`npx @forgeyard\/shipline upgrade\\?` or fix \.shipline\/bin/g, 'open the Shipline app once to repair the setup');
+  rep(/\.shipline\/bin\//g, fit(`${p.bin}/`));
+  rep(/\.shipline\/bin(?![\w/])/g, fit(p.bin));
+  rep(/Config lives in `\.shipline\/` \(config\.yml\)/g, fit(`Config lives in \`${p.dir}/\` (config.yml)`));
+  rep(
+    /(?<!^name: )(?<![\w:./'"-])(\/?)shipline-(workflow|setup)(?![\w-])/gm,
+    (_m, slash, name) => `${slash}shipline:shipline-${name}`,
+  );
+  rep(
+    new RegExp(`\\bthe (${AGENTS.join('|')}) agent`, 'g'),
+    (_m, name) => `the shipline:${name} agent`,
+  );
+  rep(/\(qa-bug-hunter\)/g, '(shipline:qa-bug-hunter)');
+  rep(new RegExp('`(' + AGENTS.join('|') + ')`', 'g'), (_m, name) => `\`shipline:${name}\``);
+  return out;
+}
+
+// The CLAUDE.md block's text as a system prompt for chats: the block without its markers, worded for the machine setup.
+export function renderSystemPrompt() {
+  let text = claudeMdSection()
+    .replace(/<!-- shipline:(start|end) -->\n?/g, '')
+    .replace('This repo uses Shipline:', 'Shipline is set up on this machine (nothing is installed in this repo):')
+    .replace(' or `npx @forgeyard/shipline ui`', ' or the Shipline app (Setup)')
+    .replace(' The hooks need Node 18+; the `shipline` CLI and UI need Node 22+.', '');
+  text = renderMachineText(text);
+  return (
+    text.trimEnd() +
+    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are `shipline:planner`, `shipline:builder`, `shipline:reviewer`, `shipline:qa-bug-hunter` and `shipline:wireframe-proposer`.\n'
+  );
+}
+
+// The settings passed to chats (and merged into .claude/settings.local.json by the terminal toggle): the template's hooks,
+// each calling the run-hook wrapper, and the allow rule for the stage wrapper.
+export function renderSettings() {
+  const p = machinePaths();
+  const t = templateSettings();
+  const hooks = {};
+  for (const [event, entries] of Object.entries(t.hooks)) {
+    hooks[event] = entries.map((entry) => ({
+      ...entry,
+      hooks: entry.hooks.map((h) => {
+        const m = /run-hook\.mjs" ([a-z-]+);/.exec(h.command);
+        if (!m) throw new Error(`Unexpected hook command in settings-hooks.json: ${h.command}`);
+        return { ...h, command: `${shQuote(p.runHook)} ${m[1]}` };
+      }),
+    }));
+  }
+  const allow = t.permissions.allow.map((r) =>
+    r === 'Bash(node .shipline/bin/stage.mjs:*)'
+      ? `Bash(${shQuote(p.stage)}:*)`
+      : r.replace(/^(Read|Edit)\(~\/\.shipline\/\*\*\)$/, (_m, tool) => `${tool}(${homeForRule()}/**)`),
+  );
+  return { permissions: { allow }, hooks };
+}
+
+// True for a hook entry that the machine settings added (it calls the run-hook wrapper).
+const isMachineHookEntry = (entry) => JSON.stringify(entry).includes(machinePaths().runHook);
+
+// ---------- writing ----------
+
+function writeIfChanged(file, data, mode) {
+  let same = false;
+  try {
+    same = readFileSync(file).equals(Buffer.from(data));
+  } catch {
+    same = false;
+  }
+  if (!same) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, data, mode === undefined ? undefined : { mode });
+    renameSync(tmp, file);
+  }
+  if (mode !== undefined) chmodSync(file, mode);
+}
+
+function writeIfMissing(file, data) {
+  if (existsSync(file)) return false;
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, data, { flag: 'wx' });
+  return true;
+}
+
+function walk(dir, base = dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...walk(full, base));
+    else out.push(path.relative(base, full).split(path.sep).join('/'));
+  }
+  return out;
+}
+
+// Makes `dir` hold exactly `files` ({ relative path: text }): writes what changed, removes the rest.
+function syncDir(dir, files) {
+  for (const [rel, text] of Object.entries(files)) writeIfChanged(path.join(dir, rel), text);
+  if (!existsSync(dir)) return;
+  for (const rel of walk(dir)) if (!(rel in files)) rmSync(path.join(dir, rel), { force: true });
+}
+
+const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+function wrapper({ runtime, script, missing }) {
+  return `#!/bin/sh
+# Written by Shipline (the app, or \`shipline ui\`) on every launch. Do not edit.
+APP=${sh(runtime)}
+if [ ! -x "$APP" ]; then
+${missing}
+fi
+# SHIPLINE_HOME: the hooks use the store of the app (or \`shipline ui\`) that wrote this wrapper.
+ELECTRON_RUN_AS_NODE=1 SHIPLINE_MACHINE=1 SHIPLINE_HOME=${sh(shiplineHome())} exec "$APP" ${sh(script)} "$@"
+`;
+}
+
+const HOOK_MISSING = `  printf '%s' '{"systemMessage":"Shipline'"'"'s app is missing; open it once to repair the setup."}'
+  exit 0`;
+const STAGE_MISSING = `  echo "Shipline's app is missing; open it once to repair the setup." >&2
+  exit 1`;
+
+// The machine config.yml a first launch writes: the shipped one, worded for the machine. plans_dir is false, so a task's plan
+// stays in the task folder under ~/.shipline and nothing is written to the repo's working tree (set a folder to change that).
+function machineConfigText() {
+  return readFileSync(path.join(TEMPLATES, 'shipline', 'config.yml'), 'utf8')
+    .replace(
+      '# Shipline config. Edit by hand or run /shipline-setup in Claude Code.',
+      '# Shipline machine config: applies to every repo opened in the Shipline app without installing. Edit it by hand or in the app (Setup).\n# `commands` below is not used: each repo has its own commands, set in the app (Setup, Commands).',
+    )
+    .replace('# plans_dir: docs/plans', 'plans_dir: false');
+}
+
+// Writes the machine folder. Run by the app's main process on every launch, before the server starts, so the folder always
+// matches the bundled version and where the app is now. config.yml, rules.md and repos.json are the user's and are kept.
+// `runtime` is the binary that runs the hooks (the app's own executable; `node` in tests).
+export function materializeMachineSetup({ runtime }) {
+  if (!runtime) throw new Error('materializeMachineSetup needs the runtime binary');
+  const p = machinePaths();
+  mkdirSync(p.dir, { recursive: true });
+
+  // The user's files.
+  writeIfMissing(p.config, machineConfigText());
+  writeIfMissing(
+    p.rules,
+    renderMachineText(
+      readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'),
+    ),
+  );
+
+  // bin/: the hook scripts and the wrappers.
+  const binSrc = path.join(TEMPLATES, 'shipline', 'bin');
+  const bin = {};
+  for (const name of readdirSync(binSrc)) {
+    if (!name.endsWith('.mjs')) continue;
+    bin[name] = renderMachineText(readFileSync(path.join(binSrc, name), 'utf8'), { code: true });
+  }
+  for (const [name, text] of Object.entries(bin)) writeIfChanged(path.join(p.bin, name), text);
+  for (const name of readdirSync(p.bin)) if (!(name in bin) && name.endsWith('.mjs')) rmSync(path.join(p.bin, name), { force: true });
+  writeIfChanged(
+    p.runHook,
+    wrapper({ runtime, script: path.join(p.bin, 'run-hook.mjs'), missing: HOOK_MISSING }),
+    0o755,
+  );
+  writeIfChanged(
+    p.stage,
+    wrapper({ runtime, script: path.join(p.bin, 'stage.mjs'), missing: STAGE_MISSING }),
+    0o755,
+  );
+
+  // plugin/: Shipline's agents and skills.
+  const plugin = {
+    '.claude-plugin/plugin.json':
+      JSON.stringify(
+        {
+          name: 'shipline',
+          version: PACKAGE_VERSION,
+          description: "Shipline's standard path: agents and skills (machine setup).",
+          author: { name: 'Shipline' },
+        },
+        null,
+        2,
+      ) + '\n',
+  };
+  const claude = path.join(TEMPLATES, 'claude');
+  for (const rel of walk(claude)) {
+    plugin[rel] = renderMachineText(readFileSync(path.join(claude, rel), 'utf8'));
+  }
+  plugin['skills/shipline-workflow/rules.md'] = readFileSync(p.rules, 'utf8');
+  syncDir(p.plugin, plugin);
+
+  writeIfChanged(
+    p.marketplaceFile,
+    JSON.stringify(
+      {
+        name: MARKETPLACE_NAME,
+        description: "Shipline's machine setup, for the terminal toggle.",
+        owner: { name: 'Shipline' },
+        plugins: [
+          {
+            name: 'shipline',
+            source: './plugin',
+            description: "Shipline's standard path: agents and skills.",
+          },
+        ],
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  writeIfChanged(p.settings, JSON.stringify(renderSettings(), null, 2) + '\n');
+  writeIfChanged(p.systemPrompt, renderSystemPrompt());
+  writeIfChanged(p.version, `${PACKAGE_VERSION}\n`);
+  return p;
+}
+
+// The server needs the machine folder before it opens a machine project. The app writes it at launch; a `shipline ui` that
+// is asked to open one without the app having run writes it here (hooks then run with this process's own binary).
+export function ensureMachineSetup() {
+  const p = machinePaths();
+  if (existsSync(path.join(p.bin, 'lib.mjs')) && existsSync(p.settings)) return p;
+  return materializeMachineSetup({ runtime: process.execPath });
+}
+
+// Rewrites rules.md and its copy in the plugin (the user saved it in Setup).
+export function writeMachineRules(text) {
+  const p = machinePaths();
+  writeIfChanged(p.rules, text);
+  if (existsSync(p.plugin)) writeIfChanged(path.join(p.plugin, 'skills', 'shipline-workflow', 'rules.md'), text);
+}
+
+// ---------- the list of repos using the machine setup ----------
+
+function readJson(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(file, value) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  renameSync(tmp, file);
+}
+
+const isRepoEntry = (r) => r && typeof r === 'object' && typeof r.id === 'string' && typeof r.root === 'string';
+
+// [{ id, root, group, addedAt, lastOpenedAt, worktreeOf?, chatWorktree? }] from repos.json (empty when it is missing or unreadable). Every root is
+// marked as a machine root, so the task store is found under the current key.
+export function readMachineRepos() {
+  const data = readJson(machinePaths().repos);
+  const repos = data && Array.isArray(data.repos) ? data.repos.filter(isRepoEntry) : [];
+  for (const r of repos) markMachineRoot(r.root);
+  return repos;
+}
+
+export const findMachineRepo = (id) => readMachineRepos().find((r) => r.id === id) || null;
+
+function updateRepos(change) {
+  const next = change(readMachineRepos());
+  writeJson(machinePaths().repos, { version: 1, repos: next });
+  return next;
+}
+
+// Adds the repo (or refreshes it) and stamps lastOpenedAt. -> the entry.
+export function addMachineRepo(root) {
+  const real = realRootOf(root);
+  const now = new Date().toISOString();
+  let entry = null;
+  updateRepos((repos) => {
+    const id = projectId(real);
+    const old = repos.find((r) => r.id === id);
+    entry = {
+      id,
+      root: real,
+      group: gitCommonDir(real),
+      addedAt: (old && old.addedAt) || now,
+      lastOpenedAt: now,
+    };
+    return [...repos.filter((r) => r.id !== id), entry].sort((a, b) => a.root.localeCompare(b.root));
+  });
+  markMachineRoot(real);
+  return entry;
+}
+
+// Adds a chat worktree of the app repo `mainId` to the app's own list (never the CLI's registry). `chatWorktree` is
+// { chatId, branch, createdAt, start, copied }. -> the entry.
+export function addMachineWorktree(root, mainId, chatWorktree) {
+  const real = realRootOf(root);
+  const now = new Date().toISOString();
+  let entry = null;
+  updateRepos((repos) => {
+    const id = projectId(real);
+    const old = repos.find((r) => r.id === id);
+    entry = {
+      id,
+      root: real,
+      group: gitCommonDir(real),
+      addedAt: (old && old.addedAt) || now,
+      lastOpenedAt: now,
+      worktreeOf: mainId,
+      chatWorktree,
+    };
+    return [...repos.filter((r) => r.id !== id), entry].sort((a, b) => a.root.localeCompare(b.root));
+  });
+  markMachineRoot(real);
+  return entry;
+}
+
+export function touchMachineRepo(id) {
+  let found = null;
+  updateRepos((repos) =>
+    repos.map((r) => {
+      if (r.id !== id) return r;
+      found = { ...r, lastOpenedAt: new Date().toISOString() };
+      return found;
+    }),
+  );
+  return found;
+}
+
+// Removes the repo from the list only (its store and its machine.json stay).
+export function removeMachineRepo(id) {
+  let removed = false;
+  updateRepos((repos) => {
+    removed = repos.some((r) => r.id === id);
+    return repos.filter((r) => r.id !== id);
+  });
+  return removed;
+}
+
+// ---------- a repo's machine data (<store>/machine.json) ----------
+
+const COMMAND_KEYS = ['test', 'lint', 'build', 'dev'];
+
+// { version: 1, commands, commandsEdited, terminal }; the defaults when the file is missing.
+export function readMachineData(root) {
+  markMachineRoot(root);
+  const v = readJson(machineRepoFile(root));
+  const commands = {};
+  for (const k of COMMAND_KEYS) commands[k] = v && v.commands && typeof v.commands[k] === 'string' ? v.commands[k] : '';
+  return {
+    version: 1,
+    commands,
+    commandsEdited: Boolean(v && v.commandsEdited),
+    terminal: Boolean(v && v.terminal),
+  };
+}
+
+export function writeMachineData(root, data) {
+  markMachineRoot(root);
+  const commands = {};
+  for (const k of COMMAND_KEYS) commands[k] = typeof data.commands[k] === 'string' ? data.commands[k].trim() : '';
+  writeJson(machineRepoFile(root), {
+    version: 1,
+    commands,
+    commandsEdited: Boolean(data.commandsEdited),
+    terminal: Boolean(data.terminal),
+  });
+}
+
+export const detectedCommands = (root) => pickCommands(detectCommands(root));
+
+// First open, and every later one while the commands were never edited: the commands are what detection finds now.
+export function refreshMachineData(root) {
+  const data = readMachineData(root);
+  if (!data.commandsEdited) data.commands = detectedCommands(root);
+  writeMachineData(root, data);
+  return data;
+}
+
+// Sets the commands by hand (commandsEdited stays on), or back to what is detected (`redetect`).
+export function setMachineCommands(root, { commands, redetect = false }) {
+  const data = readMachineData(root);
+  if (redetect) {
+    data.commands = detectedCommands(root);
+    data.commandsEdited = false;
+  } else {
+    for (const k of COMMAND_KEYS) if (typeof commands[k] === 'string') data.commands[k] = commands[k].trim();
+    data.commandsEdited = true;
+  }
+  writeMachineData(root, data);
+  return data;
+}
+
+// What a chat the app starts is given for a machine project: { settings, pluginDir, systemPrompt }. With the terminal toggle on,
+// the hooks already come from the repo's .claude/settings.local.json, so `settings` is null (every hook would run twice).
+export function machineChatFlags(root) {
+  const p = machinePaths();
+  return {
+    settings: readMachineData(root).terminal ? null : p.settings,
+    pluginDir: p.plugin,
+    systemPrompt: p.systemPrompt,
+  };
+}
+
+// ---------- the terminal toggle ----------
+
+function parseLocalSettings(text) {
+  if (text === null || text.trim() === '') return {};
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${LOCAL_SETTINGS} is not valid JSON (${e.message}). Fix it first; nothing was written.`);
+  }
+  if (v === null || typeof v !== 'object' || Array.isArray(v))
+    throw new Error(`${LOCAL_SETTINGS} is not a JSON object; nothing was written.`);
+  return v;
+}
+
+const asObj = (v) => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : null);
+
+// Adds the machine hooks, allow rule, marketplace and plugin to a parsed settings object; other keys are kept.
+export function addMachineToSettings(settings) {
+  const mine = renderSettings();
+  const hooks = asObj(settings.hooks) || {};
+  for (const [event, entries] of Object.entries(mine.hooks)) {
+    const current = Array.isArray(hooks[event]) ? hooks[event] : [];
+    const have = new Set(current.map((e) => JSON.stringify(e)));
+    hooks[event] = [...current, ...entries.filter((e) => !have.has(JSON.stringify(e)))];
+  }
+  settings.hooks = hooks;
+  const perms = asObj(settings.permissions) || {};
+  const allow = Array.isArray(perms.allow) ? perms.allow : [];
+  perms.allow = [...allow, ...mine.permissions.allow.filter((r) => !allow.includes(r))];
+  settings.permissions = perms;
+  settings.extraKnownMarketplaces = {
+    ...(asObj(settings.extraKnownMarketplaces) || {}),
+    [MARKETPLACE_NAME]: { source: { source: 'directory', path: machinePaths().marketplace } },
+  };
+  settings.enabledPlugins = { ...(asObj(settings.enabledPlugins) || {}), [PLUGIN_ID]: true };
+  return settings;
+}
+
+// Removes exactly what addMachineToSettings added, then the containers that are left empty.
+export function removeMachineFromSettings(settings) {
+  const mine = renderSettings();
+  const hooks = asObj(settings.hooks);
+  if (hooks) {
+    for (const event of Object.keys(hooks)) {
+      if (!Array.isArray(hooks[event])) continue;
+      const kept = hooks[event].filter((e) => !isMachineHookEntry(e));
+      if (kept.length) hooks[event] = kept;
+      else delete hooks[event];
+    }
+    if (Object.keys(hooks).length === 0) delete settings.hooks;
+  }
+  const perms = asObj(settings.permissions);
+  if (perms && Array.isArray(perms.allow)) {
+    const drop = new Set(mine.permissions.allow);
+    const kept = perms.allow.filter((r) => !drop.has(r));
+    if (kept.length) perms.allow = kept;
+    else delete perms.allow;
+    if (Object.keys(perms).length === 0) delete settings.permissions;
+  }
+  for (const [key, name] of [
+    ['extraKnownMarketplaces', MARKETPLACE_NAME],
+    ['enabledPlugins', PLUGIN_ID],
+  ]) {
+    const o = asObj(settings[key]);
+    if (!o) continue;
+    delete o[name];
+    if (Object.keys(o).length === 0) delete settings[key];
+  }
+  return settings;
+}
+
+const readIfExists = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
+
+function gitOut(root, args) {
+  try {
+    return execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return null;
+  }
+}
+
+// Is .claude/settings.local.json already ignored by git (`git check-ignore`)?
+function localSettingsIgnored(root) {
+  try {
+    execFileSync('git', ['check-ignore', '-q', LOCAL_SETTINGS], { cwd: root, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The repo's .git/info/exclude (the shared one, also for a linked worktree), or null outside git.
+function excludeFile(root) {
+  const out = gitOut(root, ['rev-parse', '--git-path', 'info/exclude']);
+  return out ? path.resolve(root, out) : null;
+}
+
+// The toggle's plan, reading files and writing nothing:
+// { file, before, after (null = the file is deleted), exclude: { file, line } | null, unchanged }.
+export function planTerminal(root, on) {
+  const file = path.join(root, LOCAL_SETTINGS);
+  const before = readIfExists(file);
+  const settings = parseLocalSettings(before);
+  const next = on ? addMachineToSettings(settings) : removeMachineFromSettings(settings);
+  let after;
+  if (!on && Object.keys(next).length === 0) after = null;
+  else after = JSON.stringify(next, null, 2) + '\n';
+  const exclude = on && !localSettingsIgnored(root) ? { file: excludeFile(root), line: LOCAL_SETTINGS } : null;
+  return {
+    file,
+    before,
+    after,
+    exclude: exclude && exclude.file ? exclude : null,
+    unchanged: after === before || (after === null && before === null),
+  };
+}
+
+export function applyTerminal(root, on) {
+  const plan = planTerminal(root, on);
+  if (plan.after === null) rmSync(plan.file, { force: true });
+  else if (plan.after !== plan.before) {
+    mkdirSync(path.dirname(plan.file), { recursive: true });
+    writeFileSync(plan.file, plan.after);
+  }
+  if (plan.exclude) {
+    const text = readIfExists(plan.exclude.file) ?? '';
+    if (!text.split(/\r?\n/).includes(plan.exclude.line)) {
+      mkdirSync(path.dirname(plan.exclude.file), { recursive: true });
+      appendFileSync(plan.exclude.file, `${text === '' || text.endsWith('\n') ? '' : '\n'}${plan.exclude.line}\n`);
+    }
+  }
+  const data = readMachineData(root);
+  data.terminal = on;
+  writeMachineData(root, data);
+  return plan;
+}
+
+// Is the toggle's work still in the repo? False when the toggle is on but the settings file lost it (deleted by hand).
+export function terminalApplied(root) {
+  try {
+    const s = parseLocalSettings(readIfExists(path.join(root, LOCAL_SETTINGS)));
+    const plugins = asObj(s.enabledPlugins);
+    const hooks = asObj(s.hooks);
+    return Boolean(
+      plugins &&
+        plugins[PLUGIN_ID] === true &&
+        hooks &&
+        Object.values(hooks).some((list) => Array.isArray(list) && list.some(isMachineHookEntry)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ---------- opening a folder ----------
+
+// The git root of a folder (a machine project is always a whole repo), or null.
+export const machineRootFor = (dir) => {
+  const top = gitRootOf(dir);
+  return top ? realRootOf(top) : null;
+};
+
+export function isDirectory(dir) {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}

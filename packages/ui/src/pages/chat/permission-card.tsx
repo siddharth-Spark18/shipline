@@ -11,6 +11,7 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import { LAST_MINUTE_MS } from '@/lib/notifications';
+import { ruleToast } from '@/lib/rule-toast';
 import type { PromptAnswer, PromptEvent } from '@/lib/types';
 import { inputSummary, toMs } from '@/pages/chat/timeline';
 
@@ -29,7 +30,14 @@ function useCountdown(expiresAt: number | string): number | null {
 }
 
 /** "Denied automatically in 12:34"; in the last minute it turns warning-coloured. */
-export function Countdown({ expiresAt }: { expiresAt: number | string }) {
+export function Countdown({
+  expiresAt,
+  outcome = 'Denied automatically',
+}: {
+  expiresAt: number | string;
+  /** What happens when the time runs out (a project card is only declined). */
+  outcome?: string;
+}) {
   const secs = useCountdown(expiresAt);
   if (secs === null) return null;
   if (secs === 0) return <span className="text-xs text-muted-foreground">Timing out...</span>;
@@ -41,9 +49,9 @@ export function Countdown({ expiresAt }: { expiresAt: number | string }) {
         'text-xs tabular-nums',
         secs * 1000 <= LAST_MINUTE_MS ? 'font-medium text-enf-warn' : 'text-muted-foreground',
       )}
-      title="Denied automatically when the time runs out"
+      title={`${outcome} when the time runs out`}
     >
-      Denied automatically in {m}:{s}
+      {outcome} in {m}:{s}
     </span>
   );
 }
@@ -62,8 +70,7 @@ export function useAnswerPrompt(prompt: PromptEvent) {
     setPending(true);
     try {
       await api.answerPrompt(prompt.id, body);
-      if (body.decision === 'allow_repo' && prompt.rule)
-        toast.success(`Always allowed in this repo: ${prompt.rule}`);
+      if (body.decision === 'allow_repo' && prompt.rule) ruleToast(prompt.rule, prompt.repoId);
       remove();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'not-found') {

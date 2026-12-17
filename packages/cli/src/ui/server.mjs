@@ -5,6 +5,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectId, readRegistry, registerQuietly } from '../registry.mjs';
+import { routes as accountsRoutes, prepareTools } from './accounts.mjs';
 import { createAuth } from './auth.mjs';
 import { createDevices } from './devices.mjs';
 import { HttpError, parseJsonBody, readBody, sendError, sendJson } from './http.mjs';
@@ -12,6 +13,7 @@ import { createLogger, serverLogFile, setDefaultLogger, withLogger } from './log
 import { openBrowser } from './open-browser.mjs';
 import { createProjects } from './projects.mjs';
 import { notInstalled } from './install-routes.mjs';
+import { routes as machineRoutes } from './machine-routes.mjs';
 import { createRemote } from './remote.mjs';
 import { routes as remoteRoutes } from './remote-routes.mjs';
 import { resolveRepo } from './repo.mjs';
@@ -157,10 +159,22 @@ function splitRepoPath(pathname) {
 
 // Returns { port, url, repoId, close }. Always starts a server: finding a running one and handing over to it is
 // `launchUi` (server-record.mjs), which the CLI calls.
-export async function startServer({ dir, port = 0, open = true, remote = false } = {}) {
+// `dir: false` is "no start folder" (the desktop app): nothing is resolved, no install context is made, `cwd` is never
+// used, and the URL opens the overview. `dir: undefined` or null is the current folder, as for the CLI.
+// `desktop: true` (the desktop app's server host only) adds the accounts routes and git-init, appends <home>/tools/bin to PATH,
+// writes the node shim when there is no node, and reports committed repos as `managedByCli`.
+export async function startServer({
+  dir,
+  port = 0,
+  open = true,
+  remote = false,
+  desktop = false,
+} = {}) {
+  const noStartFolder = dir === false;
+  if (!noStartFolder && (dir === undefined || dir === null)) dir = process.cwd();
   let repo = null;
   try {
-    repo = await resolveRepo(dir);
+    if (!noStartFolder) repo = await resolveRepo(dir);
   } catch (e) {
     // No Shipline setup here: serve the install wizard, which writes nothing until Install.
     if (e.code !== 'NO_REPO') fail(`Could not load the repo's .shipline/bin/lib.mjs: ${e.message}`);
@@ -183,10 +197,12 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   });
   const serverLogger = createLogger(serverLogFile());
   setDefaultLogger(serverLogger);
+  if (desktop) prepareTools();
   const recordFile = serverFile();
   const app = {
     hub,
     uiVersion: UI_VERSION,
+    desktop: Boolean(desktop),
     port: null,
     auth: null,
     remote: null,
@@ -302,8 +318,10 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
   app.projects = createProjects(app);
   app.table = [
     ...app.projects.routes(),
+    ...machineRoutes(app),
     ...worktreeRoutes(app),
     ...remoteRoutes(app),
+    ...(desktop ? accountsRoutes(app) : []),
     {
       method: 'GET',
       path: '/api/events',
@@ -316,8 +334,10 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
 
   // The start folder: registered when it has Shipline, an install context when it doesn't. Its repo context is
   // created on its first request, like every other.
-  let repoId;
-  if (repo) {
+  let repoId = null;
+  if (noStartFolder) {
+    // Nothing to open: the UI shows the overview, or its welcome screen when a prerequisite is missing.
+  } else if (repo) {
     repoId = projectId(repo.root);
     if (!registerQuietly(repo.root, (m) => console.error(m))) app.projects.adopt(repoId, repo.root);
   } else repoId = app.projects.openInstall(dir).id;
@@ -335,7 +355,12 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
       `shipline: could not write ${recordFile} (${e.message}); other terminals will start their own UI.`,
     );
   }
-  serverLogger.log('start', { port: app.port, version: UI_VERSION, node: process.version, dir });
+  serverLogger.log('start', {
+    port: app.port,
+    version: UI_VERSION,
+    node: process.version,
+    dir: noStartFolder ? null : dir,
+  });
 
   // Started modules, closed in reverse order. The first one pushed runs last: server.json goes only after
   // everything else has stopped (and only if it is still ours).
@@ -343,6 +368,8 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
     { name: 'server-record', close: () => removeServerRecord(recordFile, app.port) },
   ];
   closers.push({ name: 'hub', close: () => hub.close() });
+  // The running accounts job (a download, an installer, a sign-in) is stopped with the server.
+  closers.push({ name: 'accounts', close: () => app.accounts && app.accounts.stop() });
   closers.push({ name: 'watch', close: () => app.projects.closeWatches() });
   closers.push({
     name: 'http',
@@ -398,8 +425,10 @@ export async function startServer({ dir, port = 0, open = true, remote = false }
 
   // The URL carries the token on purpose: it is printed and opened, and never logged. The fragment opens the
   // start folder's project: the new-chat screen preset to it, or its Setup wizard when it has no Shipline yet.
-  const url = `http://127.0.0.1:${app.port}/?t=${app.auth.token}#/${repo ? 'new' : 'setup'}/${repoId}`;
-  if (!repo) {
+  const fragment = noStartFolder ? '' : `${repo ? 'new' : 'setup'}/${repoId}`;
+  const url = `http://127.0.0.1:${app.port}/?t=${app.auth.token}#/${fragment}`;
+  if (noStartFolder) console.log('Shipline UI');
+  else if (!repo) {
     console.log(`Shipline setup for ${app.projects.peek(repoId).install.root}`);
     console.log('Nothing is written until you press Install in the browser.');
   } else console.log(`Shipline UI for ${repo.root}`);

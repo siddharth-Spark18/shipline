@@ -19,9 +19,16 @@ import {
   sameRoot,
   detectEol,
   toEol,
+  markMachineRoot,
+  machineDir,
+  machineConfigFile,
+  machineRulesFile,
+  machineRepoFile,
+  readMachineRepo,
+  loadMachineConfig,
 } from '../templates/shipline/bin/lib.mjs';
 
-export { encodePath, mainRoot, storeDirFor, storeKey, storeScheme, shiplineHome, storeDir, tasksDir, stateDir, safeId, isInside, sameRoot, detectEol, toEol };
+export { encodePath, mainRoot, storeDirFor, storeKey, storeScheme, shiplineHome, storeDir, tasksDir, stateDir, safeId, isInside, sameRoot, detectEol, toEol, markMachineRoot, machineDir, machineConfigFile, machineRulesFile, machineRepoFile, readMachineRepo, loadMachineConfig };
 
 // <store>/ui/: sessions.json, lock.json, mcp-<id>.json, ui.log and tmp/.
 export const uiDir = (root) => path.join(storeDir(root), 'ui');

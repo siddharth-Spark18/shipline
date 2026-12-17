@@ -154,9 +154,10 @@ function BannerItem({
 
 /**
  * SSE `banner` events (version, fail-open, lost-task, usage-limit) plus the version banner built
- * from /api/status. They stay until dismissed. `all` ignores dismissal.
+ * from /api/status. They stay until dismissed. `all` ignores dismissal. `hideVersion` drops the version banners (the desktop app
+ * on a repo with Shipline committed: the CLI owns its upgrades).
  */
-export function useBanners(status: Status | undefined) {
+export function useBanners(status: Status | undefined, hideVersion = false) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
   const { data: pushed = [] } = useQuery<BannerEvent[]>({
     queryKey: queryKeys.banners,
@@ -167,8 +168,9 @@ export function useBanners(status: Status | undefined) {
     initialData: [],
   });
 
-  const all = [...pushed];
-  const derived = versionBanner(status);
+  // `hideVersion`: the desktop app on a repo the CLI manages. Its upgrade and reinstall commands are the CLI's business.
+  const all = pushed.filter((b) => !(hideVersion && b.kind === 'version'));
+  const derived = hideVersion ? null : versionBanner(status);
   if (derived && !all.some((b) => b.kind === 'version')) all.unshift(derived);
 
   const isDestructive = (b: BannerEvent) =>

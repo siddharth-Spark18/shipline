@@ -1,0 +1,10 @@
+{
+  "_fixture": "Hand-made, shape of Claude Code 2.1.347 (not a real capture)",
+  "agentType": "runner",
+  "description": "Run the broken script",
+  "toolUseId": "toolu_fail01",
+  "spawnDepth": 1,
+  "requestShape": "foreground",
+  "model": "claude-sonnet-5-5",
+  "finished": true
+}

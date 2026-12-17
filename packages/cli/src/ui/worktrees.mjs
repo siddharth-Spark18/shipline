@@ -14,9 +14,10 @@ import {
   rmdirSync,
 } from 'node:fs';
 import path from 'node:path';
-import { registerWorktree, unregisterProject } from '../registry.mjs';
+import { projectId, registerWorktree, unregisterProject } from '../registry.mjs';
+import { addMachineWorktree, removeMachineRepo } from '../machine.mjs';
 import { HttpError } from './http.mjs';
-import { loadRepoLib } from './repo.mjs';
+import { MACHINE, loadRepoLib } from './repo.mjs';
 
 const FETCH_TIMEOUT_MS = 10_000;
 const DISK_TTL_MS = 60_000;
@@ -46,9 +47,9 @@ const firstLine = (s) =>
     .split(/\r?\n/)
     .find((l) => l.trim()) || 'git failed';
 
-async function defaultNames(root) {
+async function defaultNames(root, machine = false) {
   try {
-    const lib = await loadRepoLib(root);
+    const lib = await loadRepoLib(root, machine ? MACHINE : undefined);
     const names = lib.defaultBranches(root);
     if (Array.isArray(names) && names.length) return names;
   } catch {
@@ -59,8 +60,8 @@ async function defaultNames(root) {
 
 // The ref a new worktree starts from: origin/<default> when it exists, else the local <default>, else the checkout's
 // HEAD. { ref, name, remote, headFallback }. `fetch` runs `git fetch origin <default>` first (10 s, best effort).
-export async function baseRef(root, { fetch = false } = {}) {
-  const names = await defaultNames(root);
+export async function baseRef(root, { fetch = false, machine = false } = {}) {
+  const names = await defaultNames(root, machine);
   const hasRemote = (await tryGit(root, ['remote', 'get-url', 'origin'])).ok;
   if (fetch && hasRemote) await tryGit(root, ['fetch', 'origin', names[0]], FETCH_TIMEOUT_MS);
   for (const name of names) {
@@ -108,12 +109,14 @@ export async function hasUncommitted(root) {
 }
 
 // Whether a worktree can be made from `root`: { ok, reason: 'no-git' | 'bare' | 'no-shipline', base }. Shipline's
-// config must be committed on the very ref the worktree is created from, or the chat would run without its hooks.
-export async function canCreate(root, { fetch = false } = {}) {
+// config must be committed on the very ref the worktree is created from, or the chat would run without its hooks. An
+// app repo (`machine`) needs nothing committed: the app's setup reaches the worktree through --settings.
+export async function canCreate(root, { fetch = false, machine = false } = {}) {
   const bare = await tryGit(root, ['rev-parse', '--is-bare-repository']);
   if (!bare.ok) return { ok: false, reason: 'no-git', base: null };
   if (bare.out === 'true') return { ok: false, reason: 'bare', base: null };
-  const base = await baseRef(root, { fetch });
+  const base = await baseRef(root, { fetch, machine });
+  if (machine) return { ok: true, reason: null, base };
   const has = await tryGit(root, ['cat-file', '-e', `${base.ref}:.shipline/config.yml`]);
   return has.ok ? { ok: true, reason: null, base } : { ok: false, reason: 'no-shipline', base };
 }
@@ -123,8 +126,8 @@ const newHex = () => crypto.randomBytes(3).toString('hex');
 // Makes the worktree and registers it. `root` is the main checkout, `mainId` its project id. Returns
 // { root, id, branch, ref, copied, headFallback }. 409 worktree-no-shipline, 409 worktree-unavailable (no git, bare
 // repo), 500 worktree-failed (anything else; the half-made worktree is removed again).
-export async function createChatWorktree({ root, mainId, chatId }) {
-  const check = await canCreate(root, { fetch: true });
+export async function createChatWorktree({ root, mainId, chatId, machine = false }) {
+  const check = await canCreate(root, { fetch: true, machine });
   if (!check.ok) {
     if (check.reason === 'no-shipline')
       throw new HttpError(
@@ -161,7 +164,8 @@ export async function createChatWorktree({ root, mainId, chatId }) {
       }
       copied.push(name);
     }
-    const entry = registerWorktree(wtRoot, mainId, {
+    const register = machine ? addMachineWorktree : registerWorktree;
+    const entry = register(wtRoot, mainId, {
       chatId,
       branch,
       createdAt: new Date().toISOString(),
@@ -177,7 +181,7 @@ export async function createChatWorktree({ root, mainId, chatId }) {
       headFallback: check.base.headFallback,
     };
   } catch (e) {
-    await rollback({ root, wtRoot, branch, added, container, madeContainer });
+    await rollback({ root, wtRoot, branch, added, container, madeContainer, machine });
     if (e instanceof HttpError) throw e;
     throw new HttpError(
       500,
@@ -189,9 +193,10 @@ export async function createChatWorktree({ root, mainId, chatId }) {
 
 // Undoes a half-made worktree: removed, then the branch (only with -d, which keeps an unmerged one), then the folders
 // this attempt created.
-async function rollback({ root, wtRoot, branch, added, container, madeContainer }) {
+async function rollback({ root, wtRoot, branch, added, container, madeContainer, machine }) {
   try {
-    unregisterProject(wtRoot);
+    if (machine) removeMachineRepo(projectId(wtRoot));
+    else unregisterProject(wtRoot);
   } catch {
     // Not registered.
   }
@@ -239,7 +244,7 @@ export async function safetyOf(entry, mainRootPath) {
   const head = await tryGit(entry.root, ['rev-parse', '--verify', 'HEAD']);
   if (head.ok && wt.start && head.out === wt.start) return { safe: true, dirty: 0, copiedOnly };
 
-  const base = await baseRef(mainRootPath);
+  const base = await baseRef(mainRootPath, { machine: entry.mode === MACHINE });
   let ahead = null;
   if (!base.headFallback) {
     const merged = await tryGit(entry.root, ['merge-base', '--is-ancestor', 'HEAD', base.ref]);
@@ -276,9 +281,15 @@ export async function safetyOf(entry, mainRootPath) {
 // ---------- removal ----------
 
 // Removes one chat worktree: the safety check (unless `force`), `git worktree remove`, the chat/<id> branch with -d
-// when no other worktree has it, the registry entry and the empty .worktrees folder. Only a registered chat
-// worktree is ever touched. -> { removed, reason? }: `reason` explains a refusal, or (removed) a branch that was kept.
-export async function removeChatWorktree(entry, mainRootPath, { force = false } = {}) {
+// when no other worktree has it, the list entry and the empty .worktrees folder. Only a registered chat worktree is
+// ever touched. `unregister(id)` drops the entry from the list it came from (`removeMachineRepo` for an app repo's
+// worktree, else `unregisterProject`). -> { removed, reason? }: `reason` explains a refusal, or (removed) a branch that
+// was kept.
+export async function removeChatWorktree(
+  entry,
+  mainRootPath,
+  { force = false, unregister = unregisterProject } = {},
+) {
   const wt = entry && entry.chatWorktree;
   if (!wt) throw new HttpError(400, 'not-a-worktree', 'This project is not a chat worktree');
   const container = path.dirname(entry.root);
@@ -303,7 +314,7 @@ export async function removeChatWorktree(entry, mainRootPath, { force = false } 
     }
   }
   try {
-    unregisterProject(entry.id);
+    unregister(entry.id);
   } catch (e) {
     throw new HttpError(500, 'registry-failed', `Could not update the project list (${e.message})`);
   }
@@ -357,8 +368,8 @@ export async function diskBytes(root) {
   return bytes;
 }
 
-// The registered chat worktrees whose folder was deleted by hand are pruned from git and from the registry.
-// `entries` is the registry list; returns the ids pruned.
+// The registered chat worktrees whose folder was deleted by hand are pruned from git and from the list they came from.
+// `entries` is the registry's list plus the app's worktree entries (marked mode: 'machine'); returns the ids pruned.
 export async function pruneMissing(entries) {
   const pruned = [];
   for (const e of entries) {
@@ -366,7 +377,8 @@ export async function pruneMissing(entries) {
     const main = entries.find((m) => m.id === e.worktreeOf);
     if (main && existsSync(main.root)) await tryGit(main.root, ['worktree', 'prune']);
     try {
-      unregisterProject(e.id);
+      if (e.mode === MACHINE) removeMachineRepo(e.id);
+      else unregisterProject(e.id);
       pruned.push(e.id);
     } catch {
       // Registry not writable: tried again on the next listing.

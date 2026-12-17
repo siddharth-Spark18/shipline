@@ -25,6 +25,11 @@ export const PERMISSION_TOOL = 'mcp__shipline_ui__approve';
 // tickets.mjs): it lists only the Jira read/search tools and it never reaches a chat. buildArgs, the chat's argv,
 // still refuses it. The Live review (reviewArgs below) restricts its tools with --tools and adds its own system
 // prompt; neither reaches a chat either.
+//
+// The second documented exception is the machine setup (the desktop app's "Use without installing"): for a project
+// that has no Shipline in its repo, buildArgs itself adds --settings, --plugin-dir and --append-system-prompt-file from
+// its `machine` argument, which only projects.mjs sets (never anything the user typed or picked). They are added after
+// the check below, so a picker control can still never smuggle one in. Committed repos get none of them.
 export const FORBIDDEN_FLAGS = [
   '--bare',
   '--settings',
@@ -100,6 +105,7 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
       loggedIn: false,
       meetsMinVersion: false,
       minVersion,
+      account: null,
       guidance: INSTALL_GUIDE,
     };
   }
@@ -112,6 +118,7 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
       loggedIn: false,
       meetsMinVersion: false,
       minVersion,
+      account: null,
       guidance: INSTALL_GUIDE,
     };
   }
@@ -120,9 +127,13 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
 
   const auth = await run(bin, ['auth', 'status']);
   let loggedIn = auth.ok;
+  let account = null;
   try {
     const json = JSON.parse(auth.stdout);
     if (typeof json.loggedIn === 'boolean') loggedIn = json.loggedIn;
+    // The signed-in shape is unconfirmed (a signed-out status has no email): take the first email-looking field.
+    const email = json.email ?? json.emailAddress ?? (json.account && json.account.email);
+    if (loggedIn && typeof email === 'string' && email) account = email;
   } catch {
     if (/not (logged|signed) in/i.test(auth.stdout + auth.stderr)) loggedIn = false;
   }
@@ -133,12 +144,23 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
     : !loggedIn
       ? LOGIN_GUIDE
       : null;
-  return { installed: true, bin, version, loggedIn, meetsMinVersion: meets, minVersion, guidance };
+  return {
+    installed: true,
+    bin,
+    version,
+    loggedIn,
+    meetsMinVersion: meets,
+    minVersion,
+    account,
+    guidance,
+  };
 }
 
 // The exact argv from the plan. A new chat passes --session-id, a continued one --resume (never
 // --fork-session). Throws if a forbidden flag is ever included.
-export function buildArgs({ sessionId, resume = false, mcpConfig, controls }) {
+// `machine` ({ settings, pluginDir, systemPrompt }, settings may be null) is the machine setup of a project that has none
+// in its repo, else null.
+export function buildArgs({ sessionId, resume = false, mcpConfig, controls, machine = null }) {
   const argv = [
     '-p',
     '--input-format',
@@ -161,6 +183,15 @@ export function buildArgs({ sessionId, resume = false, mcpConfig, controls }) {
   for (const a of argv) {
     if (FORBIDDEN_FLAGS.includes(a) || a === '--fork-session')
       throw new Error(`Refusing to pass ${a} to claude`);
+  }
+  if (machine) {
+    if (machine.settings) argv.push('--settings', machine.settings);
+    argv.push(
+      '--plugin-dir',
+      machine.pluginDir,
+      '--append-system-prompt-file',
+      machine.systemPrompt,
+    );
   }
   return argv;
 }

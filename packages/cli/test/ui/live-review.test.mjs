@@ -8,7 +8,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFi
 import path from 'node:path';
 import { tmpDir, removeDir } from '../helpers.mjs';
 import { REVIEW_MODELS, reviewArgs } from '../../src/ui/claude.mjs';
-import { NOTICE_NEW_SESSION, NOTICE_STOPPED, NOTICE_TIMEOUT, keyOf } from '../../src/ui/live-review.mjs';
+import {
+  NOTICE_NEW_SESSION,
+  NOTICE_STOPPED,
+  NOTICE_TIMEOUT,
+  keyOf,
+  transcriptFolderName,
+} from '../../src/ui/live-review.mjs';
 import { registerWorktree } from '../../src/registry.mjs';
 import { addChat } from '../../src/ui/sessions.mjs';
 import { loadAll } from '../../src/ui/usage/index.mjs';
@@ -30,7 +36,7 @@ let ev;
 let checkout; // a directory a task's step log says it ran in
 
 const transcriptsDir = () => path.join(env.home, 'live-review', 'transcripts');
-const transcriptFolder = (key) => path.join(transcriptsDir(), key);
+const transcriptFolder = (key) => path.join(transcriptsDir(), key.replaceAll('~', '_'));
 const transcriptPath = (key) => path.join(transcriptFolder(key), 'transcript.md');
 const reviewCwd = () => path.join(env.home, 'live-review', 'cwd');
 const recordFile = (key) => path.join(env.home, 'live-review', `${key}.json`);
@@ -99,6 +105,18 @@ after(async () => {
   fake.cleanup();
   removeDir(checkout);
   env.cleanup();
+});
+
+describe('transcriptFolderName', () => {
+  // Claude Code refuses a path with '~' and a digit ("suspicious Windows path pattern"): a repo id starting with a digit
+  // used to block the reviewer's readable transcript.
+  test('has no ~ even when the repo id starts with a digit', () => {
+    const key = keyOf({ kind: 'task', repoId: '2dfaba6b2642', slug: 'habit-grid-web-app' });
+    assert.equal(key, 'task~2dfaba6b2642~habit-grid-web-app');
+    assert.equal(transcriptFolderName(key), 'task_2dfaba6b2642_habit-grid-web-app');
+    const chat = keyOf({ kind: 'chat', repoId: '9abc', chatId: '1b2c3d4e-0000-4000-8000-000000000000' });
+    assert.doesNotMatch(transcriptFolderName(chat), /~/);
+  });
 });
 
 describe('reviewArgs', () => {

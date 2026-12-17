@@ -45,6 +45,8 @@ export type Item =
       streaming?: boolean;
     }
   | ToolItem
+  /** The agents a turn started: one card for the whole turn, at its first Task/Agent call (see `agentsItem`). */
+  | AgentsItem
   /** Consecutive tool calls with no assistant text between them, shown as one quiet line that expands to its calls. */
   | ActivityItem
   /** "Worked for 32s": the end of a finished turn that ran tools. `groupIds` are that turn's activity groups. */
@@ -52,6 +54,23 @@ export type Item =
   | { kind: 'notice'; id: string; level: NoticeLevel; text: string }
   /** A compact summary: shown as a collapsed "Conversation compacted" notice. */
   | { kind: 'compact'; id: string; text: string };
+
+/**
+ * One per turn (the span between two user messages) that started agents: `toolUseIds` are the Task/Agent calls it
+ * covers, `calls` the calls themselves (their input and result stand in for an agent Claude Code has no files for).
+ * `id` is the first call's id.
+ */
+export interface AgentsItem {
+  kind: 'agents';
+  id: string;
+  /** The user message the turn began with (`start` before the first one). */
+  turnId: string;
+  toolUseIds: string[];
+  calls: ToolItem[];
+}
+
+/** The tool names that start an agent. */
+export const isAgentTool = (name: string): boolean => name === 'Task' || name === 'Agent';
 
 /** What a tool call did, for the one-line summary of a group. */
 export type ToolKind = 'command' | 'edit' | 'read' | 'web' | 'agent' | 'mcp' | 'other';
@@ -165,8 +184,9 @@ function makeActivity(tools: ToolItem[]): ActivityItem {
 }
 
 /** A question to the developer is a conversation line of its own, never part of a group. */
-const isGroupable = (it: Item): it is ToolItem =>
-  it.kind === 'tool' && it.name !== 'AskUserQuestion';
+// A plain boolean, not a type guard: a guard would narrow tool items out of the false branch, where agent calls are handled.
+const isGroupable = (it: Item): boolean =>
+  it.kind === 'tool' && it.name !== 'AskUserQuestion' && !isAgentTool(it.name);
 
 /**
  * Folds runs of consecutive tool items into activity items. A `worked` placeholder (one per finished turn, from its
@@ -176,6 +196,8 @@ function groupActivity(items: Item[]): Item[] {
   const out: Item[] = [];
   let run: ToolItem[] = [];
   let turnGroups: string[] = [];
+  let turnId = 'start';
+  let turnAgents: AgentsItem | null = null;
   const flush = () => {
     if (run.length === 0) return;
     const a = makeActivity(run);
@@ -185,16 +207,31 @@ function groupActivity(items: Item[]): Item[] {
   };
   for (const it of items) {
     if (isGroupable(it)) {
-      run.push(it);
+      run.push(it as ToolItem);
       continue;
     }
     flush();
+    if (it.kind === 'tool' && isAgentTool(it.name)) {
+      // The first agent call of a turn makes the card; later ones in the same turn join it.
+      if (turnAgents) {
+        turnAgents.toolUseIds.push(it.id);
+        turnAgents.calls.push(it);
+      } else {
+        turnAgents = { kind: 'agents', id: it.id, turnId, toolUseIds: [it.id], calls: [it] };
+        out.push(turnAgents);
+      }
+      continue;
+    }
     if (it.kind === 'worked') {
       if (turnGroups.length > 0) out.push({ ...it, groupIds: turnGroups });
       turnGroups = [];
       continue;
     }
-    if (it.kind === 'user') turnGroups = [];
+    if (it.kind === 'user') {
+      turnGroups = [];
+      turnId = it.id;
+      turnAgents = null;
+    }
     out.push(it);
   }
   flush();

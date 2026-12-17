@@ -23,12 +23,12 @@ import {
   useNotifyState,
 } from '@/lib/notifications';
 import type { PrFollowup, QueuedMessage } from '@/lib/types';
-import { useChatUsage } from '@/lib/queries';
-import { usageSessionHash } from '@/lib/routes';
-import { cacheWrite, fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
+import { claudeIssueStore } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
+import { useAccounts } from '@/lib/queries';
 import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import type { ChatResult, NoticeLevel } from '@/pages/chat/timeline';
+import type { NoticeLevel } from '@/pages/chat/timeline';
 
 // Notices are quiet inline lines: an icon, a title and the text. A level with a tone colours its icon and title
 // (--notice-* tokens). Errors (a stopped chat, a missing Claude) stay full red alerts, below.
@@ -100,6 +100,52 @@ export function FatalNotice({
   onNewChat: () => void;
 }) {
   const command = fatal.resumeCommand ?? `claude --resume ${chatId}`;
+  const desk = isDesktop();
+  const accounts = useAccounts(desk);
+  if (desk) {
+    // The app never sends people to a terminal: the way on is a new chat (or Sign in, when that is what broke it), and the
+    // detail, with the command, sits behind "Show details".
+    const signedOut = accounts.data?.claude.state === 'signed-out';
+    return (
+      <Alert variant="destructive">
+        <OctagonAlertIcon />
+        <AlertTitle>Chat stopped</AlertTitle>
+        <AlertDescription className="flex flex-col gap-2">
+          <p>{signedOut ? 'Claude Code is signed out.' : 'This chat stopped unexpectedly.'}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {signedOut ? (
+              <Button size="sm" onClick={() => claudeIssueStore.set('claude-signed-out')}>
+                Sign in to Claude
+              </Button>
+            ) : (
+              <Button size="sm" onClick={onNewChat}>
+                Start a new chat
+              </Button>
+            )}
+            <Collapsible>
+              <CollapsibleTrigger asChild>
+                <Button size="sm" variant="ghost">
+                  Show details
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-2 flex flex-col gap-2">
+                <p>
+                  {FATAL_TEXT[fatal.reason ?? 'exit']}
+                  {fatal.code != null && ` Exit code ${fatal.code}.`}
+                </p>
+                {fatal.stderrTail && (
+                  <pre className="max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-xs whitespace-pre-wrap text-foreground">
+                    {fatal.stderrTail}
+                  </pre>
+                )}
+                <ResumeCommand command={command} />
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
+        </AlertDescription>
+      </Alert>
+    );
+  }
   return (
     <Alert variant="destructive">
       <OctagonAlertIcon />
@@ -180,68 +226,6 @@ export function LockHeldNotice({ heldBy, message }: { heldBy: unknown; message: 
         {port ? `A chat is active in another Shipline UI on port ${port}; stop it there.` : message}
       </AlertDescription>
     </Alert>
-  );
-}
-
-/**
- * The usage line under the chat: the whole chat's tokens and API-equivalent cost from the usage index, refreshed when a
- * turn ends, then the last turn's duration and turns. Until the index has the session, the cost is the last `result`'s
- * (Claude's running total for the session) and the token counts are left out: a result's own counts are one turn's,
- * without the cache.
- */
-export function ChatUsageLine({
-  chatId,
-  repoId,
-  result,
-  busy = false,
-}: {
-  chatId: string;
-  repoId: string | null;
-  result: ChatResult | null;
-  busy?: boolean;
-}) {
-  const usage = useChatUsage(repoId, chatId, busy);
-  const { refetch } = usage;
-  useEffect(() => {
-    if (result) void refetch();
-  }, [result, refetch]);
-
-  const t = usage.data?.totals;
-  const chat: string[] = [];
-  if (t && t.requests > 0) {
-    chat.push(fmtCost(t.costUsd));
-    chat.push(
-      `${fmtTokens(totalTokens(t))} tokens (${fmtTokens(t.output)} out · ${fmtTokens(t.cacheRead)} cache read · ${fmtTokens(cacheWrite(t))} cache write · ${fmtTokens(t.input)} in)`,
-    );
-  } else if (result?.costUsd !== undefined) {
-    chat.push(`$${result.costUsd.toFixed(2)}`);
-  }
-  const turn: string[] = [];
-  if (result?.durationMs !== undefined) turn.push(`${(result.durationMs / 1000).toFixed(1)} s`);
-  if (result?.turns !== undefined)
-    turn.push(`${result.turns} ${result.turns === 1 ? 'turn' : 'turns'}`);
-  if (chat.length === 0 && turn.length === 0) return null;
-  const href = t && t.requests > 0 && repoId ? usageSessionHash(repoId, chatId) : null;
-  return (
-    <p className="text-xs text-muted-foreground">
-      {chat.length > 0 && (
-        <>
-          <span title="API-equivalent cost of every request in this chat, subagents included">
-            This chat: {chat.join(' · ')}
-          </span>
-          {href && (
-            <>
-              {' · '}
-              <a href={href} className="underline underline-offset-2 hover:text-foreground">
-                Open usage
-              </a>
-            </>
-          )}
-        </>
-      )}
-      {chat.length > 0 && turn.length > 0 && ' · '}
-      {turn.length > 0 && `Last turn: ${turn.join(', ')}`}
-    </p>
   );
 }
 
@@ -413,7 +397,12 @@ const NOTIFY_TOAST = 'notify-banner';
 async function turnOnNotifications() {
   const result = await enableNotifications();
   dismissBanner();
-  if (result === 'granted') toast.success('Notifications are on. Change them any time in Setup.');
+  if (result === 'granted')
+    toast.success(
+      isDesktop()
+        ? 'Notifications are on.'
+        : 'Notifications are on. Change them any time in Setup.',
+    );
   else if (result === 'denied')
     toast.warning(
       "This browser blocks notifications for this page. Allow them in the browser's site settings.",

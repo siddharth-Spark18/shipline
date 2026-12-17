@@ -1,0 +1,246 @@
+import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { DiffView } from '@/components/diff-view';
+import { Field, FormCard } from '@/components/field';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
+import { ApiError, api } from '@/lib/api';
+import { queryKeys } from '@/lib/events';
+import { useMachineRepo } from '@/lib/queries';
+import type { MachineCommands, TerminalPreview } from '@/lib/types';
+
+/** Above every Setup page of a machine project: the config shown is shared by all of them. */
+export function MachineBanner() {
+  return (
+    <Alert>
+      <AlertTitle>This is your machine setup</AlertTitle>
+      <AlertDescription>
+        Changes apply to every repo opened without installing. Nothing here is written to a repo.
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+const COMMANDS = [
+  { key: 'test', label: 'test', help: 'Runs the tests, for example npm test.' },
+  { key: 'lint', label: 'lint', help: 'Runs the linter, for example npm run lint.' },
+  { key: 'build', label: 'build', help: 'Builds the project, for example npm run build.' },
+  {
+    key: 'dev',
+    label: 'Dev server',
+    help: "Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it.",
+  },
+] as const;
+
+/**
+ * "Commands for this repo" (a machine project): what detection found, editable. The commands belong to this repo alone (they
+ * are kept in its task data, not in the repo); the rest of the config is shared. Re-detect puts the detected ones back and
+ * keeps them current at every open.
+ */
+export function MachineCommandsCard({ repoId }: { repoId: string }) {
+  const queryClient = useQueryClient();
+  const repo = useMachineRepo(repoId);
+  const [draft, setDraft] = useState<MachineCommands | null>(null);
+
+  useEffect(() => {
+    if (repo.data) setDraft({ ...repo.data.commands });
+  }, [repo.data]);
+
+  const saved = (data: unknown) => {
+    queryClient.setQueryData(['machine-repo', repoId], data);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.setup });
+  };
+  const save = useMutation({
+    mutationFn: () => api.setMachineCommands(repoId, { commands: draft ?? {} }),
+    onSuccess: (data) => {
+      saved(data);
+      toast.success('Commands saved for this repo.');
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't save the commands"),
+  });
+  const redetect = useMutation({
+    mutationFn: () => api.setMachineCommands(repoId, { redetect: true }),
+    onSuccess: (data) => {
+      saved(data);
+      toast.success('Commands detected again.');
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't detect the commands"),
+  });
+
+  if (repo.error) {
+    return (
+      <p className="text-sm text-destructive" role="alert">
+        {repo.error.message}
+      </p>
+    );
+  }
+  if (!repo.data || !draft) return <p className="text-sm text-muted-foreground">Loading...</p>;
+  const dirty = COMMANDS.some((c) => draft[c.key] !== repo.data.commands[c.key]);
+
+  return (
+    <FormCard
+      title="Commands for this repo"
+      description={
+        <>
+          <span className="font-mono">stage.mjs check</span> (the Test step) runs only these.{' '}
+          {repo.data.commandsEdited
+            ? 'You edited them, so they are not detected again.'
+            : 'They are detected from the repo each time you open it.'}
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-3">
+        {COMMANDS.filter((c) => c.key !== 'dev').map((c) => (
+          <Field key={c.key} id={`machine-cmd-${c.key}`} label={c.label} help={c.help}>
+            {(p) => (
+              <Input
+                {...p}
+                className="font-mono"
+                value={draft[c.key]}
+                onChange={(e) => setDraft({ ...draft, [c.key]: e.target.value })}
+              />
+            )}
+          </Field>
+        ))}
+      </div>
+      <Field id="machine-cmd-dev" label="Dev server" help={COMMANDS[3].help}>
+        {(p) => (
+          <Input
+            {...p}
+            className="font-mono"
+            value={draft.dev}
+            onChange={(e) => setDraft({ ...draft, dev: e.target.value })}
+          />
+        )}
+      </Field>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? 'Saving...' : 'Save commands'}
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={redetect.isPending}
+          onClick={() => redetect.mutate()}
+        >
+          Re-detect
+        </Button>
+      </div>
+    </FormCard>
+  );
+}
+
+/**
+ * Setup > Maintenance, for a machine project: the terminal toggle. Off by default. On, plain `claude` in a terminal in this
+ * repo is guarded the same way, through .claude/settings.local.json (git-ignored). Every change shows what will be written first.
+ */
+export function TerminalToggle({ repoId }: { repoId: string }) {
+  const queryClient = useQueryClient();
+  const repo = useMachineRepo(repoId);
+  const [target, setTarget] = useState<{ on: boolean; preview: TerminalPreview } | null>(null);
+
+  const ask = useMutation({
+    mutationFn: (on: boolean) => api.previewMachineTerminal(repoId, on),
+    onSuccess: (preview, on) => setTarget({ on, preview }),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't prepare the change"),
+  });
+  const apply = useMutation({
+    mutationFn: (on: boolean) => api.setMachineTerminal(repoId, on),
+    onSuccess: (data, on) => {
+      queryClient.setQueryData(['machine-repo', repoId], data);
+      setTarget(null);
+      toast.success(
+        on ? 'Terminal sessions in this repo now use Shipline.' : 'Terminal setting removed.',
+      );
+    },
+  });
+
+  const data = repo.data;
+  const on = data?.terminal ?? false;
+  const notApplied = on && data && !data.terminalApplied;
+  return (
+    <section className="flex flex-col gap-2">
+      <h2 className="text-sm font-semibold">Terminal</h2>
+      <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 text-sm">
+        <div className="flex items-center gap-3">
+          <Switch
+            id="machine-terminal"
+            checked={on}
+            disabled={!data || ask.isPending || apply.isPending}
+            onCheckedChange={(next) => ask.mutate(next)}
+          />
+          <Label htmlFor="machine-terminal">Use Shipline in a terminal in this repo too</Label>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Plain <code>claude</code> in a terminal here gets the same guardrails and workflow. It
+          adds the hooks to <code>.claude/settings.local.json</code> in the repo, a file git
+          ignores; nothing else in the repo changes.
+        </p>
+        {notApplied && (
+          <Alert>
+            <AlertTitle>Not applied</AlertTitle>
+            <AlertDescription className="flex flex-wrap items-center gap-2">
+              The setting is on, but <code>.claude/settings.local.json</code> no longer has it.
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ask.isPending}
+                onClick={() => ask.mutate(true)}
+              >
+                Re-apply
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+      </div>
+
+      <Dialog open={target !== null} onOpenChange={(open) => !open && setTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {target?.on
+                ? 'Turn on Shipline in the terminal?'
+                : 'Turn off Shipline in the terminal?'}
+            </DialogTitle>
+            <DialogDescription>
+              This changes a file in the repo folder: <code>{target?.preview.file}</code>
+              {target?.preview.deleted ? ' (it is removed, nothing else was in it)' : ''}.
+              {target?.preview.exclude
+                ? ` ${target.preview.exclude.line} is also added to .git/info/exclude, so git ignores it.`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          {target && <DiffView hunks={target.preview.diff} className="max-h-72 overflow-auto" />}
+          {target?.preview.note && (
+            <p className="text-xs text-muted-foreground">{target.preview.note}</p>
+          )}
+          {apply.error && (
+            <p className="text-sm text-destructive" role="alert">
+              {apply.error instanceof ApiError ? apply.error.message : 'Could not save the change.'}
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTarget(null)}>
+              Cancel
+            </Button>
+            <Button disabled={apply.isPending} onClick={() => target && apply.mutate(target.on)}>
+              {apply.isPending ? 'Saving...' : 'Write the change'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}

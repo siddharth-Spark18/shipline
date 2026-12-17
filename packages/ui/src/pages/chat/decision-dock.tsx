@@ -8,7 +8,8 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { useIsMobile } from '@/hooks/use-mobile';
-import type { PromptEvent } from '@/lib/types';
+import type { DevCommandNeeded, PromptEvent } from '@/lib/types';
+import { DevCommandCard } from '@/pages/chat/dev-command-card';
 import {
   Countdown,
   InputPreview,
@@ -16,6 +17,7 @@ import {
   PermissionSummary,
   useAnswerPrompt,
 } from '@/pages/chat/permission-card';
+import { ProjectCard } from '@/pages/chat/project-card';
 import { QuestionCard, parseQuestions, type QuestionItem } from '@/pages/chat/question-card';
 import { inputSummary } from '@/pages/chat/timeline';
 
@@ -107,7 +109,19 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
  * Shows the oldest one (the cache keeps arrival order) with "1 of N" when more wait. Keyed by prompt, so the
  * sheet it opened (phone) goes away with the prompt (answered elsewhere, timed out) and the next one takes over.
  */
-export function DecisionDock({ prompts }: { prompts: PromptEvent[] }) {
+export function DecisionDock({
+  prompts,
+  chatId,
+  chatTitle = 'Chat',
+  devCommand,
+}: {
+  prompts: PromptEvent[];
+  chatId: string;
+  /** The chat's title: the project card's name suggestion when Claude gave none. */
+  chatTitle?: string;
+  /** Claude tried to start the dev server and none is set: a card asks for the command (above the prompts). */
+  devCommand?: DevCommandNeeded | null;
+}) {
   const dock = useRef<HTMLDivElement>(null);
   const current = prompts[0];
   const currentId = current?.id;
@@ -119,30 +133,39 @@ export function DecisionDock({ prompts }: { prompts: PromptEvent[] }) {
     if (el && el !== document.body && !el.closest('[data-composer]')) return;
     dock.current
       ?.querySelector<HTMLElement>(
-        '[data-permission-actions] [role="radio"][tabindex="0"], [data-question-card]',
+        '[data-permission-actions] [role="radio"][tabindex="0"], [data-question-card], [data-project-card] input',
       )
       ?.focus({ preventScroll: true });
   }, [currentId]);
-  if (!current) return null;
+  const devCard = devCommand ? <DevCommandCard chatId={chatId} need={devCommand} /> : null;
+  if (!current) return devCard;
   const counter = prompts.length > 1 ? `1 of ${prompts.length}` : null;
   const questions = current.tool === 'AskUserQuestion' ? parseQuestions(current.input) : null;
+  const isProject = current.kind === 'project';
   return (
-    <div
-      ref={dock}
-      role="region"
-      aria-label="Waiting for your answer"
-      className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
-    >
-      <div key={`alert-${current.id}`} role="status" aria-live="polite" className="sr-only">
-        {questions
-          ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
-          : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
+    <>
+      {devCard}
+      <div
+        ref={dock}
+        role="region"
+        aria-label="Waiting for your answer"
+        className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
+      >
+        <div key={`alert-${current.id}`} role="status" aria-live="polite" className="sr-only">
+          {isProject
+            ? 'Create a project: this chat needs a folder to work with files.'
+            : questions
+              ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
+              : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
+        </div>
+        {isProject ? (
+          <ProjectCard key={current.id} prompt={current} chatTitle={chatTitle} counter={counter} />
+        ) : questions ? (
+          <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />
+        ) : (
+          <ApprovalDock key={current.id} prompt={current} counter={counter} />
+        )}
       </div>
-      {questions ? (
-        <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />
-      ) : (
-        <ApprovalDock key={current.id} prompt={current} counter={counter} />
-      )}
-    </div>
+    </>
   );
 }

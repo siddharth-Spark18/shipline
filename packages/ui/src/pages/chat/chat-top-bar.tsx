@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { cn } from 'cn';
 import {
   ArrowLeftIcon,
   BellIcon,
   CodeIcon,
+  FolderPlusIcon,
   GitBranchIcon,
   GitPullRequestIcon,
   MessagesSquareIcon,
@@ -24,6 +25,13 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { useSidebar } from '@/components/ui/sidebar';
 import { editorUrl, isLocalBrowser } from '@/lib/queries';
 import type { EditorId, Project, PullRequest, Task } from '@/lib/types';
@@ -57,11 +65,14 @@ export function MobileHeader({
   subtitle,
   projectLine,
   onProject,
+  onTitle,
   trail,
   children,
 }: {
   onBack?: () => void;
   title: string;
+  /** Makes the title a button (the chat's details sheet). */
+  onTitle?: () => void;
   subtitle?: string;
   /** The chat's project and branch; tapping it opens that project's Setup. */
   projectLine?: string;
@@ -81,7 +92,20 @@ export function MobileHeader({
         <ArrowLeftIcon />
       </Button>
       <div className="min-w-0 flex-1 leading-tight">
-        <h2 className="truncate text-sm font-semibold">{title}</h2>
+        <h2 className="truncate text-sm font-semibold">
+          {onTitle ? (
+            <button
+              type="button"
+              className="block max-w-full truncate text-left"
+              aria-haspopup="dialog"
+              onClick={onTitle}
+            >
+              {title}
+            </button>
+          ) : (
+            title
+          )}
+        </h2>
         {(subtitle || projectLine) && (
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             {projectLine && (
@@ -123,8 +147,56 @@ interface TopBarProps {
   onEndChat: () => void;
   /** The Live review of the chat's task, or of the chat when it has no task. */
   reviewHref: string | null;
+  /**
+   * The session's details (running time, cost, tokens, agents): `row` is the header's second row, `list` the phone's
+   * sheet; `onDone` runs after an action in the sheet (it closes it).
+   */
+  details?: (o: { layout: 'row' | 'list'; onDone?: () => void }) => ReactNode;
   /** Phone only. */
   onBack?: () => void;
+  /**
+   * A chat without a folder: no project, branch, editor, task card or review; "Make this a project" takes their place.
+   * `onMakeProject` opens the "Create a project" card; it is disabled while Claude works or the chat has not started.
+   */
+  scratch?: boolean;
+  onMakeProject?: () => void;
+  makeProjectDisabled?: boolean;
+}
+
+/** The header's "Make this a project" button (a chat without a folder). */
+function MakeProjectButton({
+  onClick,
+  disabled,
+  mobile,
+}: {
+  onClick?: () => void;
+  disabled?: boolean;
+  mobile?: boolean;
+}) {
+  return mobile ? (
+    <Button
+      variant="ghost"
+      size="icon"
+      className="size-11 shrink-0"
+      aria-label="Make this a project"
+      title="Make this a project"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <FolderPlusIcon />
+    </Button>
+  ) : (
+    <Button
+      variant="outline"
+      size="sm"
+      title={disabled ? 'Available when Claude is not working' : 'Make this a project'}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <FolderPlusIcon />
+      Make this a project
+    </Button>
+  );
 }
 
 /** The … menu: Live review (on a phone, where the top bar has no room for it), End chat and the notification settings. */
@@ -206,42 +278,73 @@ function CardToggle({
  * in the … menu.
  */
 export function ChatTopBarMobile(props: TopBarProps) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const label = stepLabel(props.task);
-  const projectLine = props.project
-    ? props.project.branch
-      ? `${props.project.name} · ${props.project.branch}`
-      : props.project.name
-    : undefined;
+  const projectLine =
+    props.project && !props.scratch
+      ? props.project.branch
+        ? `${props.project.name} · ${props.project.branch}`
+        : props.project.name
+      : undefined;
   return (
-    <MobileHeader
-      onBack={props.onBack}
-      title={props.title || 'Chat'}
-      projectLine={projectLine}
-      onProject={props.project ? () => props.onOpenProject?.(props.project!.id) : undefined}
-    >
-      {label && (
-        <button
-          type="button"
-          className="inline-flex h-7 shrink-0 items-center rounded-md bg-accent px-2 text-xs text-accent-foreground"
-          onClick={props.onOpenTask}
-        >
-          {label}
-        </button>
+    <>
+      <MobileHeader
+        onBack={props.onBack}
+        title={props.title || 'Chat'}
+        onTitle={props.details ? () => setDetailsOpen(true) : undefined}
+        projectLine={projectLine}
+        onProject={
+          props.project && !props.scratch
+            ? () => props.onOpenProject?.(props.project!.id)
+            : undefined
+        }
+      >
+        {label && (
+          <button
+            type="button"
+            className="inline-flex h-7 shrink-0 items-center rounded-md bg-accent px-2 text-xs text-accent-foreground"
+            onClick={props.onOpenTask}
+          >
+            {label}
+          </button>
+        )}
+        {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
+        <MoreMenu
+          ended={props.ended}
+          onEndChat={props.onEndChat}
+          reviewHref={props.reviewHref}
+          mobile
+        />
+        {props.scratch ? (
+          <MakeProjectButton
+            mobile
+            onClick={props.onMakeProject}
+            disabled={props.makeProjectDisabled}
+          />
+        ) : (
+          <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} mobile />
+        )}
+      </MobileHeader>
+      {props.details && (
+        <Sheet open={detailsOpen} onOpenChange={setDetailsOpen}>
+          <SheetContent side="bottom" className="gap-0">
+            <SheetHeader>
+              <SheetTitle>Session details</SheetTitle>
+              <SheetDescription>{props.title || 'Chat'}</SheetDescription>
+            </SheetHeader>
+            <div className="px-4 pb-4">
+              {props.details({ layout: 'list', onDone: () => setDetailsOpen(false) })}
+            </div>
+          </SheetContent>
+        </Sheet>
       )}
-      {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
-      <MoreMenu
-        ended={props.ended}
-        onEndChat={props.onEndChat}
-        reviewHref={props.reviewHref}
-        mobile
-      />
-      <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} mobile />
-    </MobileHeader>
+    </>
   );
 }
 
 /**
- * The chat's slim top bar, one row. Left, read as one heading: the title, the ticket chip (links to Jira when the
+ * The chat's slim top bar: one row, then a second, smaller row with the session's details (running time, cost, tokens,
+ * agents; absent until there is something to show). Left, read as one heading: the title, the ticket chip (links to Jira when the
  * site is known), the step chip, "Ended" and the project link. Right: the branch, the pull request, "Open in editor"
  * (not on a paired phone), the … menu, the card toggle and the sidebar toggle.
  */
@@ -270,89 +373,98 @@ export function ChatTopBar(props: TopBarProps) {
     )
   ) : null;
   const projectLine = project?.name;
+  const scratch = Boolean(props.scratch);
+  const row2 = props.details?.({ layout: 'row' });
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-      <div className="flex min-w-0 shrink items-center gap-2">
-        <h2 className="min-w-0 truncate text-sm font-semibold" title={props.title}>
-          {props.title || 'Chat'}
-        </h2>
-        {ticket}
-        {label && (
-          <button
-            type="button"
-            className={cn(
-              CHIP,
-              'border-transparent bg-accent text-accent-foreground hover:bg-accent/80',
-            )}
-            title="Show the task"
-            onClick={props.onOpenTask}
-          >
-            {label}
-          </button>
+    <header className="desktop-drag shrink-0 border-b">
+      <div className="flex h-12 items-center gap-2 px-3">
+        <div className="flex min-w-0 shrink items-center gap-2">
+          <h2 className="min-w-0 truncate text-sm font-semibold" title={props.title}>
+            {props.title || 'Chat'}
+          </h2>
+          {ticket}
+          {label && (
+            <button
+              type="button"
+              className={cn(
+                CHIP,
+                'border-transparent bg-accent text-accent-foreground hover:bg-accent/80',
+              )}
+              title="Show the task"
+              onClick={props.onOpenTask}
+            >
+              {label}
+            </button>
+          )}
+          {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
+          {project && !scratch && (
+            <button
+              type="button"
+              className="min-w-0 shrink-[2] truncate text-xs text-muted-foreground underline-offset-2 hover:underline"
+              title={`Open Setup for ${project.name}`}
+              onClick={() => props.onOpenProject?.(project.id)}
+            >
+              {projectLine}
+            </button>
+          )}
+        </div>
+        <span className="flex-1" />
+        {props.branch && (
+          <span className={cn(CHIP, 'max-w-44')} title={props.branch}>
+            <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="min-w-0 truncate">{props.branch}</span>
+          </span>
         )}
-        {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
-        {project && (
-          <button
-            type="button"
-            className="min-w-0 shrink-[2] truncate text-xs text-muted-foreground underline-offset-2 hover:underline"
-            title={`Open Setup for ${project.name}`}
-            onClick={() => props.onOpenProject?.(project.id)}
-          >
-            {projectLine}
-          </button>
-        )}
-      </div>
-      <span className="flex-1" />
-      {props.branch && (
-        <span className={cn(CHIP, 'max-w-44')} title={props.branch}>
-          <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="min-w-0 truncate">{props.branch}</span>
-        </span>
-      )}
-      {props.pr && (
-        <a
-          href={props.pr.url}
-          target="_blank"
-          rel="noreferrer"
-          className={cn(CHIP, 'hover:bg-muted')}
-          title="Open the pull request"
-        >
-          <GitPullRequestIcon className="size-3 text-muted-foreground" aria-hidden />
-          PR #{props.pr.number}
-        </a>
-      )}
-      {project && isLocalBrowser() && (
-        <Button variant="ghost" size="icon-sm" asChild>
+        {props.pr && (
           <a
-            href={editorUrl(props.editor, project.root)}
-            aria-label={`Open in ${EDITOR_NAMES[props.editor]}`}
-            title={`Open in ${EDITOR_NAMES[props.editor]}`}
+            href={props.pr.url}
+            target="_blank"
+            rel="noreferrer"
+            className={cn(CHIP, 'hover:bg-muted')}
+            title="Open the pull request"
           >
-            <CodeIcon />
+            <GitPullRequestIcon className="size-3 text-muted-foreground" aria-hidden />
+            PR #{props.pr.number}
           </a>
-        </Button>
-      )}
-      {props.reviewHref && (
-        <a
-          href={props.reviewHref}
-          className={cn(CHIP, 'hover:bg-muted')}
-          title="Ask Claude what happened in this task or chat"
+        )}
+        {project && !scratch && isLocalBrowser() && (
+          <Button variant="ghost" size="icon-sm" asChild>
+            <a
+              href={editorUrl(props.editor, project.root)}
+              aria-label={`Open in ${EDITOR_NAMES[props.editor]}`}
+              title={`Open in ${EDITOR_NAMES[props.editor]}`}
+            >
+              <CodeIcon />
+            </a>
+          </Button>
+        )}
+        {props.reviewHref && (
+          <a
+            href={props.reviewHref}
+            className={cn(CHIP, 'hover:bg-muted')}
+            title="Ask Claude what happened in this task or chat"
+          >
+            <MessagesSquareIcon className="size-3 text-muted-foreground" aria-hidden />
+            Live review
+          </a>
+        )}
+        <MoreMenu ended={props.ended} onEndChat={props.onEndChat} reviewHref={props.reviewHref} />
+        {scratch ? (
+          <MakeProjectButton onClick={props.onMakeProject} disabled={props.makeProjectDisabled} />
+        ) : (
+          <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} />
+        )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Toggle the sidebar"
+          title="Toggle the sidebar"
+          onClick={toggleSidebar}
         >
-          <MessagesSquareIcon className="size-3 text-muted-foreground" aria-hidden />
-          Live review
-        </a>
-      )}
-      <MoreMenu ended={props.ended} onEndChat={props.onEndChat} reviewHref={props.reviewHref} />
-      <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} />
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label="Toggle the sidebar"
-        title="Toggle the sidebar"
-        onClick={toggleSidebar}
-      >
-        <PanelLeftIcon />
-      </Button>
+          <PanelLeftIcon />
+        </Button>
+      </div>
+      {row2}
     </header>
   );
 }

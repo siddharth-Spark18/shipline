@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { findProject, readRegistry } from '../registry.mjs';
+import { findAnyProject } from './find-project.mjs';
 import { shiplineHome, tasksDir } from '../store.mjs';
 import { killProcessTree } from './chat.mjs';
 import { createChatLog, createFolder, taskNotificationText } from './chat-log.mjs';
@@ -35,7 +35,7 @@ import {
   summarize,
   transcriptSignature,
 } from './transcript.mjs';
-import { listRepos, loadAll, usageRow } from './usage/index.mjs';
+import { knownProjects, listRepos, loadAll, usageRow } from './usage/index.mjs';
 import { costOf } from './usage/prices.mjs';
 import { prepare, sessionSummary, taskSummary } from './usage/report.mjs';
 
@@ -62,7 +62,11 @@ const validId = (v) => typeof v === 'string' && ID.test(v) && !/^\.+$/.test(v);
 
 export const liveReviewDir = () => path.join(shiplineHome(), 'live-review');
 export const transcriptsDir = () => path.join(liveReviewDir(), 'transcripts');
-export const transcriptFolder = (key) => path.join(transcriptsDir(), key);
+// The folder is named after the key with '_' for '~': Claude Code refuses to read a path where '~' is followed by a digit (it
+// looks like a Windows 8.3 short name, `task~2dfa...`), so a hex repo id starting with a digit blocked the reviewer's
+// readable transcript. The key itself (records, prompts, the API) keeps its '~'.
+export const transcriptFolderName = (key) => key.replaceAll('~', '_');
+export const transcriptFolder = (key) => path.join(transcriptsDir(), transcriptFolderName(key));
 export const transcriptFile = (key) => path.join(transcriptFolder(key), 'transcript.md');
 // The reviewer's system prompt, passed as --append-system-prompt-file (written before every run).
 export const promptFile = (key) => path.join(liveReviewDir(), 'prompts', `${key}.md`);
@@ -74,7 +78,7 @@ export const keyOf = (t) => `${t.kind}~${t.repoId}~${t.kind === 'task' ? t.slug 
 
 // A worktree's project id means its main project: usage and tasks are kept per repo.
 const mainIdOf = (id) => {
-  const p = findProject(id);
+  const p = findAnyProject(id);
   return (p && p.worktreeOf) || id;
 };
 
@@ -155,7 +159,7 @@ function taskCheckout(repo, task) {
 
 // The chat's worktree when it has one (and it still exists), else the repo root.
 function chatCheckout(repo, chat) {
-  const wt = chat.worktree_id ? findProject(chat.worktree_id) : null;
+  const wt = chat.worktree_id ? findAnyProject(chat.worktree_id) : null;
   return wt && isDir(wt.root) ? wt.root : repo.root;
 }
 
@@ -485,10 +489,12 @@ export function createLiveReview(app, opts = {}) {
   const costs = new Map(); // key -> { sig, cost }
   const hooks = { onRunEnd: null, onReset: null, onSeen: null };
 
-  // Transcripts used to be flat files, transcripts/<key>.md; they are not read any more, so they go on server start.
+  // Transcripts used to be flat files, transcripts/<key>.md, and then folders named with the key's '~'; neither is read any
+  // more (each question rewrites the transcript), so they go on server start.
   try {
     for (const name of readdirSync(transcriptsDir()))
-      if (name.endsWith('.md')) rmSync(path.join(transcriptsDir(), name), { force: true });
+      if (name.endsWith('.md') || name.includes('~'))
+        rmSync(path.join(transcriptsDir(), name), { recursive: true, force: true });
   } catch {
     // No transcripts folder yet.
   }
@@ -659,7 +665,7 @@ export function createLiveReview(app, opts = {}) {
     await refreshIndex();
     const repos = listRepos();
     const prep = prepare({ repos, sessions: loadAll() });
-    const { projects } = readRegistry();
+    const projects = knownProjects();
 
     // Tokens and cost per task (repoId~slug) and per session, summed in one pass over the prepared requests.
     const taskUse = new Map();

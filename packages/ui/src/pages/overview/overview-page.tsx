@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dialog';
 import { StepTrail } from '@/components/stage-dots';
 import { api } from '@/lib/api';
+import { pageWide } from '@/lib/layout';
 import { queryKeys } from '@/lib/events';
 import { useOverview } from '@/lib/queries';
 import type { Overview } from '@/lib/types';
@@ -91,7 +92,7 @@ function ProjectCard({
 }) {
   const state = STATE_LABEL[p.state];
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-sm">
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-lg border bg-card px-3 py-[9px] text-sm">
       <div className="flex min-w-0 items-center gap-2">
         <span
           role="img"
@@ -100,6 +101,11 @@ function ProjectCard({
           className={cn('size-2.5 shrink-0 rounded-full', DOT_CLASS[p.dot])}
         />
         <span className="min-w-0 truncate font-medium">{p.name}</span>
+        {p.mode === 'machine' && (
+          <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+            machine
+          </Badge>
+        )}
         {p.branch && (
           <span className="min-w-0 truncate text-xs text-muted-foreground">{p.branch}</span>
         )}
@@ -112,17 +118,20 @@ function ProjectCard({
           </Badge>
         )}
       </div>
-      <div className="truncate text-xs text-muted-foreground" title={p.root}>
-        {p.root}
-      </div>
+      {/* The path and the counts share a line where they fit, and wrap under each other where they don't. */}
       <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+        <div className="min-w-[8rem] flex-1 truncate" title={p.root}>
+          {p.root}
+        </div>
         {state && <span className={cn(p.state !== 'install' && 'text-destructive')}>{state}</span>}
         {p.state === 'ok' && (
           <span>
             {p.unfinished} unfinished {p.unfinished === 1 ? 'task' : 'tasks'}
           </span>
         )}
-        {p.upgradeAvailable && <span className="text-notice-reminder">Upgrade available</span>}
+        {p.upgradeAvailable && !p.managedByCli && (
+          <span className="text-notice-reminder">Upgrade available</span>
+        )}
       </div>
       {p.note && <div className="text-xs text-muted-foreground">{p.note}</div>}
       <div className="mt-auto flex flex-wrap gap-2">
@@ -149,10 +158,13 @@ function ProjectCard({
  * tasks, and a one-line health summary. It reads GET /api/overview, which never opens a repo.
  */
 export function OverviewPage({
+  onOpenFolder,
   onOpenChat,
   onNewChat,
   onSetup,
 }: {
+  /** The desktop app's native "Open Folder…" (absent in a browser). */
+  onOpenFolder?: () => void;
   onOpenChat: (chatId: string) => void;
   onNewChat: (repoId: string) => void;
   onSetup: (repoId: string) => void;
@@ -174,7 +186,7 @@ export function OverviewPage({
   const groups = useMemo(() => groupProjects(overview.data?.projects ?? []), [overview.data]);
   const solos = groups.filter((g) => g.items.length === 1).flatMap((g) => g.items);
   const multis = groups.filter((g) => g.items.length > 1);
-  const gridClass = 'grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3';
+  const gridClass = 'grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4';
 
   if (overview.isPending) return <p className="p-4 text-sm text-muted-foreground">Loading...</p>;
   if (overview.error || !overview.data) {
@@ -189,7 +201,7 @@ export function OverviewPage({
   for (const t of tasks) tasksByProject.set(t.repoId, [...(tasksByProject.get(t.repoId) ?? []), t]);
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-6 p-4">
+    <div className={cn('mx-auto flex flex-col gap-6 p-4', pageWide)}>
       <Section title="Needs you" count={needsYou.length}>
         {needsYou.length === 0 ? (
           <Empty>Nothing is waiting for you.</Empty>
@@ -214,7 +226,18 @@ export function OverviewPage({
 
       <Section title="Projects" count={projects.length}>
         {projects.length === 0 ? (
-          <Empty>No projects yet. Run `shipline init` or `shipline ui` in a repo.</Empty>
+          <div className="flex flex-col items-start gap-2">
+            <Empty>
+              {onOpenFolder
+                ? 'No projects yet.'
+                : 'No projects yet. Run `shipline init` or `shipline ui` in a repo.'}
+            </Empty>
+            {onOpenFolder && (
+              <Button size="sm" onClick={onOpenFolder}>
+                Open Folder…
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="flex flex-col gap-3">
             {/* Projects without worktrees share one grid; a repo with worktrees gets its own labelled grid. */}
@@ -311,8 +334,9 @@ export function OverviewPage({
           <DialogHeader>
             <DialogTitle>Remove {removing?.name} from the list?</DialogTitle>
             <DialogDescription>
-              This only forgets the project here. The folder, its Shipline files and its task data
-              stay where they are, and `shipline init`, `ui` or `upgrade` in it adds it back.
+              {onOpenFolder
+                ? 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are. Open the folder again to add it back.'
+                : 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are, and `shipline init`, `ui` or `upgrade` in it adds it back.'}
             </DialogDescription>
           </DialogHeader>
           <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all">

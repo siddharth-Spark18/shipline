@@ -12,8 +12,10 @@ export function safeEqual(a, b) {
 }
 
 // The permission relay (a Node process spawned by claude) and the CLI's handoff calls: no cookie, never an Origin.
-// Both are per repo or per machine, and laptop-only.
-export const isRelayPath = (pathname) => /^\/api\/repos\/[^/]+\/relay$/.test(pathname);
+// Both are per repo or per machine, and laptop-only. A folderless chat's relay also posts request_project calls to
+// /api/repos/chat-<id>/project/request, with the same per-spawn secret (checked by its handler in prompts.mjs).
+export const isRelayPath = (pathname) =>
+  /^\/api\/repos\/[^/]+\/(relay|project\/request)$/.test(pathname);
 export const isHandoffPath = (pathname) =>
   pathname === '/api/handoff' || pathname === '/api/handoff/ping';
 

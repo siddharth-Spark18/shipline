@@ -3,7 +3,9 @@ import { cn } from 'cn';
 import { ExternalLinkIcon, RefreshCwIcon, SearchIcon, TicketIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useRefreshTickets, useTickets } from '@/lib/queries';
+import { claudeIssueStore } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
+import { useAccountAction, useRefreshTickets, useTickets } from '@/lib/queries';
 import type { Ticket, TicketStatusCategory } from '@/lib/types';
 
 const DOCS_URL = 'https://docs.claude.com/en/docs/claude-code/mcp';
@@ -76,7 +78,7 @@ function Tile({
       type="button"
       aria-pressed={selected}
       className={cn(
-        'flex min-h-[84px] min-w-0 flex-col gap-1.5 rounded-xl border p-2.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50',
+        'flex h-full min-h-[84px] w-full min-w-0 flex-col gap-1.5 rounded-xl border p-2.5 text-left outline-none transition-colors hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50',
         selected && 'border-primary/50 bg-accent',
       )}
       onClick={onPick}
@@ -168,6 +170,18 @@ export function TicketPicker({
   const refreshing = Boolean(data?.refreshing) || refresh.isPending;
   const hasList = (data?.tickets.length ?? 0) > 0;
   const retry = () => refresh.mutate();
+  // The desktop app fixes Jira in the app: Connect runs the accounts job, and Claude Code problems open the sign-in sheet.
+  const desk = isDesktop();
+  const connect = useAccountAction();
+  const connectJira = (
+    <Button
+      size="sm"
+      disabled={connect.isPending}
+      onClick={() => connect.mutate({ tool: 'jira', action: 'connect' })}
+    >
+      {connect.isPending ? 'Connecting…' : 'Connect Jira'}
+    </Button>
+  );
 
   let body: React.ReactNode;
   if (query.isPending || (!data && !query.error)) {
@@ -177,6 +191,44 @@ export function TicketPicker({
       <Message title="Couldn't load your tickets" tone="error">
         <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
           Retry
+        </Button>
+      </Message>
+    );
+  } else if (desk && data && data.status === 'missing') {
+    body = (
+      <Message title="Connect Jira to pick tickets here">
+        <p className="max-w-md text-xs text-muted-foreground">
+          Shipline connects through Claude Code and opens your browser to sign in.
+        </p>
+        {connectJira}
+      </Message>
+    );
+  } else if (desk && data && data.status === 'needs-auth') {
+    body = (
+      <Message title="Jira needs you to sign in again">
+        {connectJira}
+        <Button variant="outline" size="sm" disabled={refreshing} onClick={retry}>
+          Check again
+        </Button>
+      </Message>
+    );
+  } else if (desk && data && !hasList && data.error && /Claude Code not found/.test(data.error)) {
+    body = (
+      <Message title="Claude Code isn't set up" tone="error">
+        <Button size="sm" onClick={() => claudeIssueStore.set('claude-missing')}>
+          Set up Claude Code
+        </Button>
+      </Message>
+    );
+  } else if (desk && data && !hasList && data.error && /trust it/.test(data.error)) {
+    body = (
+      <Message title="Jira can't be checked yet" tone="error">
+        <p className="max-w-md text-xs text-muted-foreground">
+          Claude Code has not been opened in this folder yet. Start a chat here once, then check
+          again.
+        </p>
+        <Button variant="outline" size="sm" disabled={refreshing} onClick={retry}>
+          Check again
         </Button>
       </Message>
     );

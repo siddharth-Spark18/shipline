@@ -1,0 +1,4 @@
+{"type": "fixture-note", "note": "Hand-made stand-in in the shape of Claude Code 2.1.347 subagent transcripts; not a real capture."}
+{"parentUuid": null, "isSidechain": true, "type": "user", "message": {"role": "user", "content": "Run the broken script."}, "uuid": "u-fail", "timestamp": "2026-12-15T10:00:00Z"}
+{"isSidechain": true, "type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_x1", "name": "Bash", "input": {"command": "node broken.js"}}]}, "uuid": "a-x1", "timestamp": "2026-12-15T10:00:02Z"}
+{"isSidechain": true, "type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_x1", "content": "Error: broken.js crashed", "is_error": true}]}, "uuid": "r-x1", "timestamp": "2026-12-15T10:00:03Z"}

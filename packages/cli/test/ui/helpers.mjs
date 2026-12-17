@@ -10,14 +10,14 @@ import { homeFor } from '../helpers.mjs';
 // left there: the server reads it on every request, and the fake claude inherits it).
 // Server-wide routes keep their /api/<x> paths; every other /api path is a per-repo route, served at
 // /api/repos/<repoId>/<x>. api(), openEvents() and repoPath() add the prefix for the server's start folder.
-const SERVER_WIDE = /^\/api\/(repos\/|remote(\/|\?|$)|events|projects|overview|preferences|handoff|worktrees|health$|usage(\/|\?|$)|live-review(\/|\?|$))/;
+const SERVER_WIDE = /^\/api\/(repos\/|remote(\/|\?|$)|events|projects|accounts|machine|chats-folderless|overview|preferences|handoff|worktrees|health$|usage(\/|\?|$)|live-review(\/|\?|$))/;
 export function repoPath(ui, pathname) {
   return pathname.startsWith('/api/') && !SERVER_WIDE.test(pathname)
     ? `/api/repos/${ui.repoId}${pathname.slice('/api'.length)}`
     : pathname;
 }
 
-export async function startUi(dir, { env = {} } = {}) {
+export async function startUi(dir, { env = {}, desktop = false } = {}) {
   process.env.SHIPLINE_HOME = homeFor(dir);
   const saved = {};
   for (const [k, v] of Object.entries(env)) {
@@ -29,7 +29,7 @@ export async function startUi(dir, { env = {} } = {}) {
   console.log = () => {};
   let handle;
   try {
-    handle = await startServer({ dir, port: 0, open: false });
+    handle = await startServer({ dir, port: 0, open: false, ...(desktop ? { desktop: true } : {}) });
   } finally {
     console.log = log;
     for (const [k, v] of Object.entries(saved)) {

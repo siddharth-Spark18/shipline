@@ -8,10 +8,25 @@
 //                 With FAKE_CLAUDE_DELETE_SELF=1 it deletes its own file after answering, so the spawn that
 //                 follows fails with ENOENT.
 //
+// The accounts commands (src/ui/accounts.mjs), driven by FAKE_CLAUDE_* env vars; state that outlives one call (signed in after a
+// login, the version after an update, the MCP servers) lives in the JSON file $FAKE_CLAUDE_STATE when it is set:
+//   auth status   {"loggedIn", "email"?}: the state file's loggedIn, else FAKE_CLAUDE_LOGGED_OUT; the email is $FAKE_CLAUDE_ACCOUNT
+//   auth login    prints the browser URL (OSC-8 linked, as claude does) and "Paste code here if prompted >". $FAKE_CLAUDE_LOGIN:
+//                 ok (default: signs in, exit 0) | fail (exit 1) | nosignin (exit 0 but stays signed out) | hang;
+//                 $FAKE_CLAUDE_LOGIN_DELAY_MS waits first
+//   update        $FAKE_CLAUDE_UPDATE: ok (default; the version becomes $FAKE_CLAUDE_UPDATED_VERSION, default 99.0.0) | fail
+//   mcp list      "Checking MCP server health…", then $FAKE_CLAUDE_MCP_LIST (raw lines) when set, else the state file's servers
+//   mcp add       `mcp add --scope user --transport http <name> <url>`: adds the server at needs-auth
+//   mcp login     exits 1 with claude's "isn't an interactive terminal" message unless stdout is a terminal (run it under
+//                 `script`); else prints the Atlassian URL, waits for $FAKE_CLAUDE_MCP_LOGIN_DELAY_MS, and with
+//                 $FAKE_CLAUDE_MCP_LOGIN=ok (default) marks the server connected (fail: exit 1; hang)
+//   mcp remove    `mcp remove --scope user <name>`
+//
 // Chat mode (any other argv):
 //   Records { argv, pid, pgid?, cwd, shiplineEnv, envKeys, mcpConfig, secretInEnv } as JSON to
 //   $FAKE_CLAUDE_ARGV_OUT (one JSON line appended per run).
-//   Replays test/fixtures/streams/$FAKE_CLAUDE_SCRIPT.jsonl line by line. Template values in emitted lines:
+//   Replays test/fixtures/streams/$FAKE_CLAUDE_SCRIPT.jsonl line by line (when the file $FAKE_CLAUDE_SCRIPT_FILE exists, the script
+//   name in it wins: a run that can't change its environment, like the packaged-app smoke check, switches scripts through it). Template values in emitted lines:
 //   {{SESSION_ID}} (the --session-id / --resume value), {{OTHER_SESSION_ID}} (a fixed different uuid),
 //   {{CWD}}, {{REPLY}} ($FAKE_CLAUDE_REPLY, default "Done.": the text of a reply, e.g. a Live review verdict line).
 //   Lines starting with '#' are comments. Lines starting with '@' are directives:
@@ -33,6 +48,9 @@
 //                              notifications/initialized / tools/list, then tools/call approve with <json> as the
 //                              arguments. The parsed answer is appended to $FAKE_CLAUDE_RELAY_OUT and a stream-json
 //                              tool_result for arguments.tool_use_id is emitted (is_error for a deny).
+//     @request-project <json>  the same handshake, then tools/call request_project (the folderless chat's tool) with <json>
+//                              ({ name, reason, tool_use_id? }). The parsed answer ({ result, root? }) is appended to
+//                              $FAKE_CLAUDE_RELAY_OUT and a tool_result for tool_use_id is emitted (is_error unless created).
 //   An `interrupt` control_request (chat reliability, C1.5) is answered with success; the fake then writes the
 //   `[Request interrupted by user]` user event and an error_during_execution result, ends the turn at once (a
 //   @wait-release stops waiting) and skips the rest of the script up to the next @wait-user.
@@ -73,7 +91,8 @@
 //          the envelope carries total_cost_usd ($FAKE_CLAUDE_FETCH_COST, default 0.002).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -87,13 +106,94 @@ const CAPTURED_MCP_SERVERS = JSON.stringify([
   { name: 'claude.ai Atlassian', status: 'needs-auth', source: 'claudeai' },
 ]);
 
+const readState = () => {
+  try {
+    return JSON.parse(readFileSync(process.env.FAKE_CLAUDE_STATE, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+const writeState = (patch) => {
+  if (process.env.FAKE_CLAUDE_STATE) writeFileSync(process.env.FAKE_CLAUDE_STATE, JSON.stringify({ ...readState(), ...patch }));
+};
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const recordCall = () => {
+  if (process.env.FAKE_CLAUDE_ARGV_OUT) appendFileSync(process.env.FAKE_CLAUDE_ARGV_OUT, JSON.stringify({ accountsCall: argv }) + '\n');
+};
+
 if (argv[0] === '--version') {
-  process.stdout.write(`${process.env.FAKE_CLAUDE_VERSION || '99.0.0'} (Claude Code)\n`);
+  process.stdout.write(`${readState().version || process.env.FAKE_CLAUDE_VERSION || '99.0.0'} (Claude Code)\n`);
   process.exit(0);
 }
+if (argv[0] === 'auth' && argv[1] === 'login') {
+  recordCall();
+  const url = 'https://claude.ai/oauth/authorize?fake=1';
+  process.stdout.write(`Opening browser to sign in…\nIf the browser didn't open, visit:\n\u001b]8;;${url}\u001b\\${url}\u001b]8;;\u001b\\\nPaste code here if prompted > `);
+  const mode = process.env.FAKE_CLAUDE_LOGIN || 'ok';
+  if (mode === 'hang') setInterval(() => {}, 1000);
+  else {
+    await pause(Number(process.env.FAKE_CLAUDE_LOGIN_DELAY_MS) || 0);
+    if (mode === 'fail') process.exit(1);
+    if (mode === 'ok') writeState({ loggedIn: true });
+    process.exit(0);
+  }
+  await new Promise(() => {});
+}
+if (argv[0] === 'update') {
+  recordCall();
+  if ((process.env.FAKE_CLAUDE_UPDATE || 'ok') === 'fail') {
+    process.stderr.write('update failed\n');
+    process.exit(1);
+  }
+  writeState({ version: process.env.FAKE_CLAUDE_UPDATED_VERSION || '99.0.0' });
+  process.stdout.write('Updated\n');
+  process.exit(0);
+}
+if (argv[0] === 'mcp') {
+  recordCall();
+  const state = readState();
+  const servers = state.mcp || [];
+  if (argv[1] === 'list') {
+    process.stdout.write('Checking MCP server health…\n\n');
+    if (process.env.FAKE_CLAUDE_MCP_LIST !== undefined) process.stdout.write(`${process.env.FAKE_CLAUDE_MCP_LIST}\n`);
+    else
+      for (const m of servers)
+        process.stdout.write(`${m.name}: ${m.url} (HTTP) - ${m.status === 'connected' ? '✓ Connected' : '! Needs authentication'}\n`);
+    process.exit(0);
+  }
+  if (argv[1] === 'add') {
+    const rest = argv.slice(2).filter((a, i, all) => !(a === '--scope' || a === '--transport' || all[i - 1] === '--scope' || all[i - 1] === '--transport'));
+    writeState({ mcp: [...servers.filter((m) => m.name !== rest[0]), { name: rest[0], url: rest[1], status: 'needs-auth' }] });
+    process.stdout.write(`Added HTTP MCP server ${rest[0]} with URL: ${rest[1]} to user config\n`);
+    process.exit(0);
+  }
+  if (argv[1] === 'remove') {
+    const name = argv[argv.length - 1];
+    writeState({ mcp: servers.filter((m) => m.name !== name) });
+    process.exit(0);
+  }
+  if (argv[1] === 'login') {
+    const name = argv[argv.length - 1];
+    if (!process.stdout.isTTY) {
+      process.stdout.write(`Starting authentication for "${name}"…\n`);
+      process.stderr.write(`Couldn't complete authentication for "${name}": this isn't an interactive terminal. Re-run in one — e.g. \`ssh -t\` — and paste the redirect URL when prompted.\n`);
+      process.exit(1);
+    }
+    const url = 'https://auth.atlassian.com/authorize?response_type=code&fake=1';
+    process.stdout.write(`Starting authentication for "${name}"…\nIf the browser didn't open, visit:\n  \u001b]8;;${url}\u0007${url}\u001b]8;;\u0007\n`);
+    const mode = process.env.FAKE_CLAUDE_MCP_LOGIN || 'ok';
+    if (mode === 'hang') await new Promise(() => {});
+    await pause(Number(process.env.FAKE_CLAUDE_MCP_LOGIN_DELAY_MS) || 0);
+    if (mode === 'fail') process.exit(1);
+    writeState({ mcp: servers.map((m) => (m.name === name ? { ...m, status: 'connected' } : m)) });
+    process.exit(0);
+  }
+}
 if (argv[0] === 'auth' && argv[1] === 'status') {
-  const loggedIn = process.env.FAKE_CLAUDE_LOGGED_OUT !== '1';
-  process.stdout.write(JSON.stringify({ loggedIn, authMethod: 'fake' }) + '\n');
+  const loggedIn = readState().loggedIn ?? process.env.FAKE_CLAUDE_LOGGED_OUT !== '1';
+  process.stdout.write(
+    JSON.stringify({ loggedIn, authMethod: 'fake', ...(loggedIn && process.env.FAKE_CLAUDE_ACCOUNT ? { email: process.env.FAKE_CLAUDE_ACCOUNT } : {}) }) + '\n',
+  );
   if (process.env.FAKE_CLAUDE_DELETE_SELF === '1') {
     try {
       unlinkSync(process.argv[1]);
@@ -137,6 +237,25 @@ const record = (obj) => {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// With $FAKE_CLAUDE_WRITE_SESSION=1 a chat leaves the session file a real claude writes, at
+// <CLAUDE_CONFIG_DIR or ~/.claude>/projects/<cwd with every non-alphanumeric character as "-">/<session id>.jsonl (one user
+// line, only when there is none yet): a folderless chat's session can then be copied into its new project and resumed.
+if (process.env.FAKE_CLAUDE_WRITE_SESSION === '1' && sessionId) {
+  try {
+    const dir = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects', realpathSync(process.cwd()).replace(/[^a-zA-Z0-9]/g, '-'));
+    const file = path.join(dir, `${sessionId}.jsonl`);
+    if (!existsSync(file)) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        file,
+        JSON.stringify({ type: 'user', uuid: randomUUID(), sessionId, cwd: realpathSync(process.cwd()), timestamp: new Date().toISOString(), message: { role: 'user', content: 'fake session' } }) + '\n',
+      );
+    }
+  } catch {
+    // No session file: the app falls back to a brief.
+  }
+}
 
 // ---------- the Jira ticket picker's probe and fetch ----------
 {
@@ -415,13 +534,42 @@ async function approve(args) {
   });
 }
 
+async function requestProject(args) {
+  if (!mcp) startMcp();
+  const handshake = await mcp.ready;
+  const res = await mcp.call('tools/call', { name: 'request_project', arguments: args });
+  let answer = null;
+  try {
+    answer = JSON.parse(res.result.content[0].text);
+  } catch {
+    // Recorded as null.
+  }
+  if (process.env.FAKE_CLAUDE_RELAY_OUT)
+    appendFileSync(process.env.FAKE_CLAUDE_RELAY_OUT, JSON.stringify({ args, answer, response: res, handshake }) + '\n');
+  out({
+    type: 'user',
+    session_id: sessionId,
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: args.tool_use_id, is_error: !answer || answer.result !== 'created', content: JSON.stringify(answer) }],
+    },
+  });
+}
+
 function finish(code) {
   if (mcp) mcp.child.stdin.end();
   process.exit(code);
 }
 
 async function main() {
-  const file = path.join(HERE, 'streams', `${process.env.FAKE_CLAUDE_SCRIPT || 'normal-turn'}.jsonl`);
+  let scriptName = process.env.FAKE_CLAUDE_SCRIPT || 'normal-turn';
+  try {
+    const named = process.env.FAKE_CLAUDE_SCRIPT_FILE ? readFileSync(process.env.FAKE_CLAUDE_SCRIPT_FILE, 'utf8').trim() : '';
+    if (named) scriptName = named;
+  } catch {
+    // No such file: the environment's script stands.
+  }
+  const file = path.join(HERE, 'streams', `${scriptName}.jsonl`);
   const lines = readFileSync(file, 'utf8').split('\n');
   for (const raw of lines) {
     const line = raw.trim();
@@ -495,6 +643,9 @@ async function main() {
       }
       case '@approve':
         await approve(JSON.parse(rest));
+        break;
+      case '@request-project':
+        await requestProject(JSON.parse(rest));
         break;
       default:
         throw new Error(`fake-claude: unknown directive ${cmd}`);

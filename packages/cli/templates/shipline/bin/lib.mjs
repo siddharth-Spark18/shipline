@@ -164,6 +164,7 @@ function cwdToplevel(start) {
 }
 
 export function findRoot(start) {
+  if (isMachineMode()) return machineRoot(start);
   if (start) {
     try {
       const top = cwdToplevel(start);
@@ -179,6 +180,58 @@ export function findRoot(start) {
     if (up === dir) return null;
     dir = up;
   }
+}
+
+// ---------- machine mode ----------
+// The desktop app's setup lives once on the machine ($SHIPLINE_HOME/machine/), not in the repo. Its hook and stage
+// wrappers set SHIPLINE_MACHINE=1; without it nothing in this file changes. In machine mode the root is the git toplevel
+// of the call's cwd (or CLAUDE_PROJECT_DIR), the config is the machine config.yml with `commands` from the repo's
+// machine.json in its store, and the step rules are the machine rules.md.
+export const isMachineMode = () => process.env.SHIPLINE_MACHINE === '1';
+export const machineDir = () => path.join(shiplineHome(), 'machine');
+export const machineConfigFile = () => path.join(machineDir(), 'config.yml');
+export const machineRulesFile = () => path.join(machineDir(), 'rules.md');
+
+// The git toplevel of `dir`, spelled as `dir` is (the cdup way up), or null outside git.
+function gitTop(dir) {
+  const up = gitOut(dir, ['rev-parse', '--show-cdup']);
+  if (up === '' && !gitOut(dir, ['rev-parse', '--git-dir'])) return null;
+  return path.resolve(dir, up);
+}
+
+export function machineRoot(start) {
+  const proj = process.env.CLAUDE_PROJECT_DIR;
+  for (const dir of [start, proj, start ? null : process.cwd()]) {
+    if (!dir) continue;
+    const top = gitTop(path.resolve(dir));
+    if (top) return top;
+  }
+  return null;
+}
+
+// <store>/machine.json: { version, commands, commandsEdited, terminal }. null when missing or unreadable.
+export function machineRepoFile(root) {
+  return path.join(storeDir(root), 'machine.json');
+}
+
+export function readMachineRepo(root) {
+  try {
+    const v = JSON.parse(readFileSync(machineRepoFile(root), 'utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// The machine config for a repo: the global config.yml, with `commands` taken from the repo's machine.json.
+export function loadMachineConfig(root) {
+  const raw = readYamlFile(machineConfigFile()) || {};
+  const mine = readMachineRepo(root);
+  const commands = {};
+  if (mine && isObj(mine.commands)) {
+    for (const [k, v] of Object.entries(mine.commands)) if (typeof v === 'string' && v.trim()) commands[k] = v.trim();
+  }
+  return normalizeConfig({ ...raw, commands });
 }
 
 export const DEFAULT_PLANS_DIR = 'docs/plans';
@@ -224,6 +277,7 @@ export function readYamlFile(file) {
 }
 
 export function loadConfig(root) {
+  if (isMachineMode()) return loadMachineConfig(root);
   return normalizeConfig(readYamlFile(path.join(root, '.shipline', 'config.yml')) || {});
 }
 
@@ -364,11 +418,17 @@ export function mainRoot(root) {
   return main;
 }
 
+// A machine-mode repo has no VERSION in the repo and always uses the current store key: the UI server (which does not set
+// SHIPLINE_MACHINE) marks each such root with this.
+export function markMachineRoot(root) {
+  NEW_SCHEME_ROOTS.add(realRoot(root));
+}
+
 // 2 when this checkout's .shipline/bin/VERSION names interface >= 2 (the vendored hooks of an upgraded checkout), else 1
 // (missing, unreadable or 1.x: the old key, no migration). Read per call until it is 2, then remembered.
 export function storeScheme(root) {
   const real = realRoot(root);
-  if (NEW_SCHEME_ROOTS.has(real)) return 2;
+  if (isMachineMode() || NEW_SCHEME_ROOTS.has(real)) return 2;
   try {
     const v = JSON.parse(readFileSync(path.join(real, '.shipline', 'bin', 'VERSION'), 'utf8'));
     if (v && Number.isInteger(v.interface) && v.interface >= 2) {
@@ -542,6 +602,119 @@ export function devServerFor(root) {
   } catch {
     return null; // no file, unreadable, or the process is gone
   }
+}
+
+// ---------- dev-server commands ----------
+// Whether a Bash command starts the repo's dev server (the guard, and the UI server's autoDev, share these rules).
+
+// Matches the command a known dev server is started with (program names are case-sensitive).
+const DEV_COMMANDS = [
+  /^npm (?:run dev|start)(?:\s|$)/,
+  /^pnpm (?:run )?(?:dev|start)(?:\s|$)/,
+  /^yarn (?:dev|start)(?:\s|$)/,
+  /^bun (?:run )?dev(?:\s|$)/,
+  /^(?:npx )?vite(?: (?:dev|serve))?(?:\s+-.*)?$/,
+  /^(?:npx )?(?:next|nuxt|astro|remix) dev(?:\s|$)/,
+  /^(?:npx )?ng serve(?:\s|$)/,
+  /^python3? manage\.py runserver(?:\s|$)/,
+  /^(?:python3? -m )?flask\b.*\brun(?:\s|$)/,
+  /^(?:python3? -m )?uvicorn\b.*--reload(?:\s|$)/,
+  /^(?:bundle exec )?rails (?:s|server)(?:\s|$)/,
+  /^(?:\.\/)?bin\/dev(?:\s|$)/,
+];
+
+// The port a framework listens on when none is given, by the command that starts it.
+const DEV_DEFAULT_PORTS = [
+  [/\bvite\b/, [5173]],
+  [/\bnext\b/, [3000]],
+  [/\bnuxt\b/, [3000]],
+  [/\bremix\b/, [3000]],
+  [/\bastro\b/, [4321]],
+  [/\bng serve\b/, [4200]],
+  [/\b(?:runserver|uvicorn)\b/, [8000]],
+  [/\bflask\b/, [5000]],
+  [/\brails\b/, [3000]],
+  [/\bbin\/dev\b/, [3000]],
+  [/^(?:npm|pnpm|yarn|bun)\b/, [5173, 3000]],
+];
+
+// Removes `--port N`, `--port=N` and `-p N` (a `PORT=N` prefix is kept apart by devCommandCore) so two spellings of one command compare equal.
+function withoutPort(text) {
+  return text
+    .replace(/\s(?:--port|-p)(?:=|\s+)\d+(?=\s|$)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// The part of a Bash command that runs the server: leading `cd <dir> &&` segments, `nohup`, env assignments, a trailing `&`
+// and redirections are taken off. `{ rest, env, outside, dir }` (env: the leading assignments): outside is true when a `cd`
+// leaves the checkout (`root`, when given; relative paths resolve from `cwd`); dir is the folder the command runs in (with
+// `root` given; else null).
+function devCommandCore(command, { root, cwd } = {}) {
+  let rest = String(command || '').trim();
+  let outside = false;
+  let at = root ? path.resolve(cwd || root) : null;
+  for (;;) {
+    const m = /^cd\s+("[^"]*"|'[^']*'|[^\s&;|]+)\s*(?:&&|;)\s*/.exec(rest);
+    if (!m) break;
+    rest = rest.slice(m[0].length);
+    if (root) {
+      let dir = m[1].replace(/^["']|["']$/g, '');
+      if (dir === '~' || dir.startsWith('~/')) dir = path.join(os.homedir(), dir.slice(1));
+      const target = path.resolve(at, dir);
+      if (!isInside(nativeReal(root), nativeReal(target)) && !isInside(path.resolve(root), target)) outside = true;
+      at = target;
+    }
+  }
+  rest = rest
+    .replace(/\s+(?:\d*>>?\s*\S+|2>&1)(?=\s|$)/g, '')
+    .replace(/\s*&\s*$/, '')
+    .replace(/^nohup\s+/, '');
+  let env = '';
+  for (let m; (m = /^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/.exec(rest)); ) {
+    env += m[0];
+    rest = rest.slice(m[0].length);
+  }
+  return { rest: rest.replace(/\s+/g, ' ').trim(), env: env.trim(), outside, dir: at };
+}
+
+const sameDir = (a, b) => a === b || path.resolve(a) === path.resolve(b) || nativeReal(a) === nativeReal(b);
+
+// True when `command` starts the dev server: it matches the repo's `commands.dev` (ignoring port flags) run in the same
+// folder, or a known dev command run at the checkout's root. A `cd` out of the checkout means no (that is another service),
+// and a known dev command in a subfolder is another app of a monorepo (`commands.dev` starts the root's). `opts`: { root, cwd }.
+export function isDevCommand(command, devCommand, opts = {}) {
+  if (typeof command !== 'string' || !command.trim()) return false;
+  const { rest, outside, dir } = devCommandCore(command, opts);
+  if (outside || !rest) return false;
+  if (typeof devCommand === 'string' && devCommand.trim()) {
+    const want = devCommandCore(devCommand, opts.root ? { root: opts.root, cwd: opts.root } : {});
+    const wantRest = withoutPort(want.rest);
+    if (wantRest && withoutPort(rest) === wantRest && (!opts.root || sameDir(dir, want.dir))) return true;
+  }
+  if (opts.root && !sameDir(dir, opts.root)) return false;
+  return DEV_COMMANDS.some((re) => re.test(rest));
+}
+
+// The ports a dev server started with `command` is likely to listen on: the port named in the command, else the one in
+// `commands.dev`, else the framework's default. Numbers, possibly empty.
+export function devPortCandidates(command, devCommand) {
+  const named = (text) => {
+    const m = /(?:--port(?:=|\s+)|\s-p\s+|(?:^|\s)PORT=)(\d{2,5})(?=\s|$)/.exec(` ${text} `);
+    return m ? Number(m[1]) : null;
+  };
+  const texts = [command, devCommand]
+    .map((c) => devCommandCore(c))
+    .map((c) => `${c.env} ${c.rest}`.trim())
+    .filter(Boolean);
+  for (const t of texts) {
+    const p = named(t);
+    if (p) return [p];
+  }
+  for (const t of texts) {
+    for (const [re, ports] of DEV_DEFAULT_PORTS) if (re.test(t)) return [...ports];
+  }
+  return [];
 }
 
 // ---------- state ----------
@@ -939,7 +1112,8 @@ export function stepRules(root, stepId) {
   const step = stepById(stepId);
   if (!step) return null;
   try {
-    const sec = findSection(readFileSync(path.join(root, '.claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'), step.name);
+    const rules = isMachineMode() ? machineRulesFile() : path.join(root, '.claude', 'skills', 'shipline-workflow', 'rules.md');
+    const sec = findSection(readFileSync(rules, 'utf8'), step.name);
     return sec.found && sec.text ? sec.text : null;
   } catch {
     return null;

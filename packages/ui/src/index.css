@@ -603,3 +603,22 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* The desktop app (the `desktop` class on <html>, set in app.tsx): the window has a hidden title bar with inset traffic lights, so
+   the strips that stand where the title bar was drag the window, and the controls inside them stay clickable. */
+.desktop .desktop-drag {
+  -webkit-app-region: drag;
+}
+.desktop
+  .desktop-drag
+  :is(button, input, textarea, select, a, label, [role='button'], [role='menuitem'], [role='tab']) {
+  -webkit-app-region: no-drag;
+}
+
+/* Wide chat items (code blocks, tables, tool output; marked `data-wide`) grow past the text column up to 1200px, centred on the
+   column's axis and never wider than the scroll box (the Changes card's reserved space and the gutters are kept clear). */
+[data-chat-log] [data-wide] {
+  --wide-w: max(100%, min(1200px, calc(100cqw - var(--reserve-right, 0px) - 3rem)));
+  width: var(--wide-w);
+  margin-inline: calc((100% - var(--wide-w)) / 2);
+}

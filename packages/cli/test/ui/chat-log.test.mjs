@@ -230,3 +230,57 @@ describe('live events folded into entries', () => {
     assert.deepEqual(createFolder(createChatLog()).cancelOpen(), []);
   });
 });
+
+describe('anchors and the working-time total (plan B)', () => {
+  test('anchors cover every user message, history (with its time) and live, and outlive the memory bound', () => {
+    const log = createChatLog({
+      history: [
+        { type: 'user', text: 'one\ntwo\nthree\nfour', at: '2026-12-15T09:00:00.000Z' },
+        { type: 'text', text: 'a', key: 'u-2:0' },
+        { type: 'user', text: '(Shipline: this chat runs in a fresh git worktree at /x on branch y.)\n\nreal message' },
+        { type: 'user', text: '' },
+      ],
+    });
+    log.append({ type: 'user', text: 'live' });
+    const a = log.anchors();
+    assert.deepEqual(a.map((x) => [x.id, x.label]), [['e1', 'one\ntwo\nthree'], ['e3', 'real message'], ['e4', 'Image'], ['e5', 'live']]);
+    assert.equal(a[0].at, '2026-12-15T09:00:00.000Z');
+    assert.equal(a[1].at, null, 'a transcript line without a time');
+    assert.ok(!Number.isNaN(Date.parse(a[3].at)), 'a live message is stamped now');
+    for (let i = 0; i < MEMORY_ENTRIES + 5; i++) log.append({ type: 'text', text: 'x' });
+    assert.equal(log.anchors().length, 4, 'anchors are kept after their entries left memory');
+    assert.equal(log.get(1), null);
+  });
+
+  test('a long label is cut to about 240 characters', () => {
+    const log = createChatLog({ history: [{ type: 'user', text: 'w'.repeat(1000) }] });
+    assert.ok(log.anchors()[0].label.length <= 240);
+  });
+
+  test('activeMs sums every result duration', () => {
+    const log = createChatLog();
+    const folder = createFolder(log);
+    assert.equal(log.activeMs, 0);
+    folder.ingest(result({ duration_ms: 1500 }));
+    folder.ingest(result({ duration_ms: 2500 }));
+    folder.ingest(result());
+    assert.equal(log.activeMs, 4000);
+  });
+
+  test('onAgentActivity fires for sub-agent events, agent calls and their results, and not for ordinary ones', () => {
+    const log = createChatLog();
+    let n = 0;
+    const folder = createFolder(log, { onAgentActivity: () => n++ });
+    folder.ingest(toolUse('t1'));
+    folder.ingest(toolResult('t1'));
+    assert.equal(n, 0);
+    folder.ingest({ type: 'assistant', message: { id: 'm9', content: [{ type: 'tool_use', id: 'ag1', name: 'Agent', input: { description: 'd' } }] } });
+    assert.equal(n, 1);
+    const before = log.version;
+    folder.ingest({ ...assistant('s1', 'inside'), parent_tool_use_id: 'ag1' });
+    assert.equal(n, 2);
+    assert.equal(log.version, before, 'sub-agent traffic stays out of the log');
+    folder.ingest(toolResult('ag1'));
+    assert.equal(n, 3);
+  });
+});

@@ -10,7 +10,10 @@
     "format": "prettier --write packages/ui/src packages/cli/src/ui",
     "format:check": "prettier --check packages/ui/src packages/cli/src/ui",
     "prepare": "git config core.hooksPath .githooks || true",
-    "a11y": "node scripts/a11y.mjs"
+    "a11y": "node scripts/a11y.mjs",
+    "desktop:dev": "pnpm --filter @shipline/desktop dev",
+    "desktop:dist": "pnpm --filter @shipline/desktop dist",
+    "desktop:smoke": "pnpm --filter @shipline/desktop smoke"
   },
   "devDependencies": {
     "axe-core": "^4.14.1",

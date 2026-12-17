@@ -3,7 +3,7 @@
 // /api/health in projects.mjs. Node 20+, no dependencies.
 import { rmSync } from 'node:fs';
 import path from 'node:path';
-import { findProject } from '../../registry.mjs';
+import { findAnyProject } from '../find-project.mjs';
 import { HttpError } from '../http.mjs';
 import { log } from '../log.mjs';
 import { listChats } from '../sessions.mjs';
@@ -56,7 +56,7 @@ function chatIndex(repos) {
 
 // A chat worktree's project id means its main project: usage is kept per repo.
 const mainIdOf = (id) => {
-  const p = findProject(id);
+  const p = findAnyProject(id);
   return (p && p.worktreeOf) || id;
 };
 

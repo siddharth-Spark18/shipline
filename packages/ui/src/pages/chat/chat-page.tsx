@@ -13,6 +13,8 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Separator } from '@/components/ui/separator';
+import { SidebarTrigger } from '@/components/ui/sidebar';
 import {
   Dialog,
   DialogContent,
@@ -25,9 +27,13 @@ import { ApprovalBar } from '@/components/approval-bar';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ChatRightCard, PanelResizeHandle, type CardTab } from '@/components/task-panel';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { ApiError, api, getCurrentRepo } from '@/lib/api';
-import { queryKeys } from '@/lib/events';
+import { ApiError, api, claudeIssueStore, getCurrentRepo } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
+import { chatText } from '@/lib/layout';
+import { queryKeys, subscribeChat } from '@/lib/events';
 import {
+  useChatAgents,
+  useChatAnchors,
   useEditor,
   useJiraSite,
   useAddressPr,
@@ -71,8 +77,8 @@ import {
   OrphansNotice,
   PrNotice,
   QueuedNotice,
-  ChatUsageLine,
 } from '@/pages/chat/notices';
+import { SessionDetails } from '@/pages/chat/session-details';
 import { TicketPicker, ticketPrompt } from '@/pages/chat/ticket-picker';
 import { buildItems } from '@/pages/chat/timeline';
 
@@ -210,6 +216,8 @@ function useStored(key: string): [string | null, (value: string) => void] {
 
 const CARD_KEY = 'shipline.chat.card';
 const CARD_TAB_KEY = 'shipline.chat.cardTab';
+/** Width the inline Changes card takes from the right of the chat column (it is 360px wide, 12px from the edge). */
+const CARD_RESERVE = 340;
 
 /** Said once: chats started outside the UI aren't in its list. */
 function TerminalNote() {
@@ -268,6 +276,13 @@ export default function ChatPage({
 
   const list = chats.data?.chats ?? [];
   const select = onSelect;
+  // A chat without a folder: talks and uses the web; "Make this a project" moves it into a new folder. Its page has no task
+  // card, Changes, Preview, worktree, ticket picker or Setup link.
+  const scratch = project?.mode === 'scratch';
+  // The chat exists in the app's list before its first message; it only has a conversation to show once that is sent.
+  const scratchWaiting = scratch && selectedId !== null && chats.isPending;
+  const showChat =
+    selectedId !== null && !scratchWaiting && (!scratch || list.some((c) => c.id === selectedId));
 
   /** Maps an API error to UI state. Returns nothing; callers keep their own text on failure. */
   const handleError = (e: unknown) => {
@@ -291,10 +306,14 @@ export default function ChatPage({
             : undefined,
         });
         break;
-      case 'lock-held':
       case 'claude-missing':
       case 'claude-too-old':
       case 'claude-signed-out':
+        // The desktop app answers these with its sign-in sheet (opened where the call failed), not a notice.
+        if (isDesktop()) break;
+        setBlocker({ code: e.code, message: e.message, heldBy: details.heldBy });
+        break;
+      case 'lock-held':
       case 'repo-newer':
       case 'pre-1.0':
         setBlocker({ code: e.code, message: e.message, heldBy: details.heldBy });
@@ -305,7 +324,7 @@ export default function ChatPage({
   };
 
   const [creating, setCreating] = useState(false);
-  const newInfo = useNewChatInfo(!selectedId && !readOnly);
+  const newInfo = useNewChatInfo(!selectedId && !readOnly && !scratch);
 
   const startChat = async (
     text: string,
@@ -323,10 +342,15 @@ export default function ChatPage({
           queryClient.refetchQueries({ queryKey: queryKeys.projects }),
           queryClient.refetchQueries({ queryKey: queryKeys.allChats }),
         ]);
+      // A chat without a folder keeps its address: the page switches to the conversation once the list has the chat.
+      if (scratch) await queryClient.refetchQueries({ queryKey: queryKeys.chats });
       select(id);
       void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       return true;
     } catch (e) {
+      // After the sheet fixes Claude Code, one click starts this chat again.
+      if (isDesktop() && e instanceof ApiError && e.code.startsWith('claude-'))
+        claudeIssueStore.setRetry(() => void startChat(text, images, opts));
       handleError(e);
       return false;
     } finally {
@@ -388,7 +412,7 @@ export default function ChatPage({
 
   const notices = (
     <>
-      {!mobile && <TerminalNote />}
+      {!mobile && !scratch && <TerminalNote />}
       {chats.error && (
         <Alert variant="destructive">
           <AlertTitle>Could not load chats</AlertTitle>
@@ -419,14 +443,22 @@ export default function ChatPage({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {mobile && !selectedId && <MobileHeader onBack={onBack} title="New chat" />}
+      {mobile && !showChat && <MobileHeader onBack={onBack} title="New chat" />}
+      {!mobile && scratch && !showChat && (
+        <header className="desktop-drag flex h-12 shrink-0 items-center gap-2 border-b px-3">
+          <SidebarTrigger />
+          <Separator orientation="vertical" className="h-4" />
+          <h1 className="text-sm font-semibold">New chat</h1>
+        </header>
+      )}
 
-      {selectedId ? (
+      {showChat && selectedId ? (
         <ChatView
           key={selectedId}
           id={selectedId}
           summary={selected}
           project={project}
+          scratch={scratch}
           onOpenProject={onOpenProject}
           prompts={prompts.filter((p) => p.chatId === selectedId)}
           readOnly={readOnly}
@@ -437,7 +469,7 @@ export default function ChatPage({
           onError={handleError}
           onOk={() => setBlocker(null)}
         />
-      ) : (
+      ) : scratchWaiting ? null : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div
             className={cn(
@@ -453,15 +485,23 @@ export default function ChatPage({
                 <div className="flex flex-col gap-2">
                   {newChatTop}
                   <h2 className="text-base font-medium">New chat</h2>
-                  <p className="text-sm text-muted-foreground">
-                    Describe the work. This runs your own installed <code>claude</code> in this
-                    checkout, with the repo's Shipline hooks.
-                  </p>
+                  {scratch ? (
+                    <p className="text-sm text-muted-foreground">
+                      Talk it through with Claude. This chat has no folder: Claude can search the
+                      web and read what you attach, but it can&apos;t change files. When you want
+                      something built, it offers to create a project for it.
+                    </p>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      Describe the work. This runs your own installed <code>claude</code> in this
+                      checkout, with the repo's Shipline hooks.
+                    </p>
+                  )}
                 </div>
-                {!readOnly && (
+                {!readOnly && !scratch && (
                   <TicketPicker selectedKey={picked?.key ?? null} onPick={pickTicket} />
                 )}
-                {!readOnly && (
+                {!readOnly && !scratch && (
                   <WorktreeNote
                     info={newInfo.data}
                     projectName={project?.name}
@@ -479,7 +519,9 @@ export default function ChatPage({
                   }
                   onSend={startChat}
                 />
-                <UnfinishedTasks tasks={resumable} onResume={(t) => void resumeTask(t)} />
+                {!scratch && (
+                  <UnfinishedTasks tasks={resumable} onResume={(t) => void resumeTask(t)} />
+                )}
               </>
             )}
           </div>
@@ -493,6 +535,7 @@ function ChatView({
   id,
   summary,
   project,
+  scratch,
   onOpenProject,
   prompts,
   readOnly,
@@ -506,6 +549,8 @@ function ChatView({
   id: string;
   summary: ChatSummary | null;
   project?: Project | null;
+  /** A chat without a folder (see ChatPage). */
+  scratch: boolean;
   onOpenProject?: (repoId: string) => void;
   prompts: PromptEvent[];
   readOnly: boolean;
@@ -548,6 +593,25 @@ function ChatView({
 
   const chat = detail.data?.chat ?? summary;
   const items = useMemo(() => buildItems(live.entries, live.shells), [live.entries, live.shells]);
+  // Your messages (the minimap's ticks) and the chat's agents (cards, header, Agents tab). The `agents` and `chat` SSE
+  // events keep both current (lib/events.ts); a rebuilt log (another epoch: a terminal turn) asks for the ticks again.
+  const anchors = useChatAnchors(id);
+  const agentsQuery = useChatAgents(id);
+  const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data]);
+  const knownToolUseIds = useMemo(
+    () => new Set(items.flatMap((it) => (it.kind === 'agents' ? it.toolUseIds : []))),
+    [items],
+  );
+  const epochSeen = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      epochSeen.current !== undefined &&
+      live.epoch !== undefined &&
+      epochSeen.current !== live.epoch
+    )
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chatAnchors(id) });
+    if (live.epoch !== undefined) epochSeen.current = live.epoch;
+  }, [live.epoch, id, queryClient]);
   const result = useMemo(() => resultOf(live), [live]);
   const queue: QueuedMessage | null = live.queue ?? detail.data?.queue ?? null;
 
@@ -595,13 +659,17 @@ function ChatView({
     storedTab === 'changes' ||
     storedTab === 'documents' ||
     storedTab === 'task' ||
-    storedTab === 'preview'
+    storedTab === 'preview' ||
+    storedTab === 'agents'
       ? storedTab
       : 'task';
   // Beside the column the card follows the remembered toggle (open by default when the chat has a task); over it, it
   // starts closed every time.
-  const cardOpen =
-    wide && !mobile ? (cardPref ?? (hasTask ? 'open' : 'closed')) === 'open' : overlayOpen;
+  const cardOpen = scratch
+    ? false
+    : wide && !mobile
+      ? (cardPref ?? (hasTask ? 'open' : 'closed')) === 'open'
+      : overlayOpen;
   const toggleCard = () => {
     if (wide && !mobile) setCardPref(cardOpen ? 'closed' : 'open');
     else setOverlayOpen(!overlayOpen);
@@ -611,6 +679,16 @@ function ChatView({
     if (wide && !mobile) setCardPref('open');
     else setOverlayOpen(true);
   };
+  // Preview started or adopted a dev server by itself (Claude tried to start one): the side card shows the Preview tab.
+  const openCardRef = useRef(openCard);
+  openCardRef.current = openCard;
+  useEffect(
+    () =>
+      subscribeChat((e) => {
+        if (e.kind === 'dev-auto' && e.chatId === id) openCardRef.current('preview');
+      }),
+    [id],
+  );
   const closeCard = () => {
     if (wide && !mobile) setCardPref('closed');
     else setOverlayOpen(false);
@@ -963,6 +1041,8 @@ function ChatView({
     },
     onQuote: quote,
     approval,
+    agents,
+    knownToolUseIds,
   };
   const topBar = {
     title: chat?.title || 'Chat',
@@ -977,9 +1057,31 @@ function ChatView({
     cardOpen,
     onToggleCard: toggleCard,
     onOpenTask: () => openCard('task'),
+    details: ({ layout, onDone }: { layout: 'row' | 'list'; onDone?: () => void }) => (
+      <SessionDetails
+        chatId={id}
+        repoId={repoId}
+        busy={busy && !ended}
+        busySince={busySince}
+        activeMs={live.activeMs ?? detail.data?.chat.activeMs}
+        agents={agents}
+        result={result}
+        onOpenAgents={() => {
+          onDone?.();
+          openCard('agents');
+        }}
+        layout={layout}
+      />
+    ),
     onEndChat: () => setEndOpen(true),
-    reviewHref: repoId && chat ? chatReviewHash(repoId, chat.id, chat.task_dir) : null,
+    reviewHref: !scratch && repoId && chat ? chatReviewHash(repoId, chat.id, chat.task_dir) : null,
     onBack,
+    scratch,
+    // "Make this a project": the card arrives as a prompt over the event stream (the dock shows it).
+    onMakeProject: () => {
+      api.offerProject().catch((e) => onError(e));
+    },
+    makeProjectDisabled: !chat || (busy && !ended),
   };
   // Opening an item grows the card into the expanded panel (not on a phone, where the sheet shows it full screen).
   const expandedPanel = !mobile && panel.size !== 'compact';
@@ -1041,18 +1143,27 @@ function ChatView({
         <div
           className={cn(
             'flex min-h-0 min-w-0 flex-1 flex-col',
-            inline && 'pr-[340px]',
             expandedPanel && panel.size === 'full' && 'hidden',
           )}
         >
           {(notices || detail.data?.unavailable) && (
-            <div className="mx-auto flex w-full max-w-[760px] shrink-0 flex-col gap-2 px-4 pt-3 empty:hidden">
-              {notices}
-              {detail.data?.unavailable && (
-                <p className="text-xs text-muted-foreground">
-                  History unavailable for this Claude version; you can still continue the chat.
-                </p>
-              )}
+            // The floating Changes card is over the right of the column: notices and the composer keep clear of it
+            // here, and the conversation does the same inside its scroll box (reserveRight), so its scrollbar stays
+            // at the window's edge.
+            <div className={cn('shrink-0', inline && 'pr-[340px]')}>
+              <div
+                className={cn(
+                  'mx-auto flex w-full flex-col gap-2 px-4 pt-3 empty:hidden',
+                  chatText,
+                )}
+              >
+                {notices}
+                {detail.data?.unavailable && (
+                  <p className="text-xs text-muted-foreground">
+                    History unavailable for this Claude version; you can still continue the chat.
+                  </p>
+                )}
+              </div>
             </div>
           )}
 
@@ -1068,68 +1179,83 @@ function ChatView({
             loadingEarlier={live.loadingEarlier}
             onLoadEarlier={() => void loadEarlier()}
             onSendToClaude={(text) => send(text)}
+            reserveRight={inline ? CARD_RESERVE : 0}
+            anchors={anchors.data?.anchors}
+            agents={agents}
+            onOpenAgents={() => openCard('agents')}
           />
 
-          <div
-            className={cn(
-              'mx-auto flex w-full max-w-[760px] shrink-0 flex-col gap-2',
-              mobile ? 'px-3 pb-2' : 'px-6 pb-4',
-            )}
-          >
-            {live.fatal && <FatalNotice chatId={id} fatal={live.fatal} onNewChat={onNewChat} />}
-            {live.orphans && <OrphansNotice onKill={() => void killOrphans()} killing={killing} />}
-            <ChatUsageLine chatId={id} repoId={repoId} result={result} busy={busy} />
+          <div className={cn('shrink-0', inline && 'pr-[340px]')}>
+            <div
+              className={cn(
+                'mx-auto flex w-full flex-col gap-2',
+                chatText,
+                mobile ? 'px-3 pb-2' : 'px-6 pb-4',
+              )}
+            >
+              {live.fatal && <FatalNotice chatId={id} fatal={live.fatal} onNewChat={onNewChat} />}
+              {live.orphans && (
+                <OrphansNotice onKill={() => void killOrphans()} killing={killing} />
+              )}
 
-            {waiting && <NotifyBanner />}
-            {prFollow.data && (
-              <PrNotice
-                pr={prFollow.data}
-                ended={Boolean(ended)}
-                busy={addressPr.isPending || closePr.isPending}
-                onAddress={addressPrNow}
-                onClose={(finish) => closePr.mutate(finish)}
-              />
-            )}
-            {queue && !ended && (
-              <QueuedNotice
-                queue={queue}
-                onEdit={queue.images === 0 ? editQueue : undefined}
-                onCancel={() => void cancelQueue()}
-              />
-            )}
-            {queue && ended && (
-              <NotSentNotice
-                queue={queue}
-                busy={resuming}
-                onResumeAndSend={() => void resumeAndSend()}
-                onDiscard={() => void cancelQueue()}
-              />
-            )}
-
-            {missing ? (
-              <ClaudeMissingNotice code={missing.code} message={missing.message} />
-            ) : live.fatal?.reason === 'resume-failed' ? null : (
-              <div className="flex flex-col">
-                {!ended && <DecisionDock prompts={prompts} />}
-                <Composer
-                  disabled={readOnly}
-                  busy={busy}
+              {waiting && <NotifyBanner />}
+              {prFollow.data && (
+                <PrNotice
+                  pr={prFollow.data}
                   ended={Boolean(ended)}
-                  chatId={id}
-                  fill={fill}
-                  placeholder={composerHint?.text}
-                  focusNonce={composerHint?.nonce}
-                  attached={waiting}
-                  interrupting={interrupting}
-                  onInterrupt={() => void interrupt()}
-                  onShellError={(e) => {
-                    if (e instanceof ApiError && e.code === 'chat-ended') refresh();
-                    onError(e);
-                  }}
-                  onSend={send}
+                  busy={addressPr.isPending || closePr.isPending}
+                  onAddress={addressPrNow}
+                  onClose={(finish) => closePr.mutate(finish)}
                 />
-              </div>
-            )}
+              )}
+              {queue && !ended && (
+                <QueuedNotice
+                  queue={queue}
+                  onEdit={queue.images === 0 ? editQueue : undefined}
+                  onCancel={() => void cancelQueue()}
+                />
+              )}
+              {queue && ended && (
+                <NotSentNotice
+                  queue={queue}
+                  busy={resuming}
+                  onResumeAndSend={() => void resumeAndSend()}
+                  onDiscard={() => void cancelQueue()}
+                />
+              )}
+
+              {missing ? (
+                <ClaudeMissingNotice code={missing.code} message={missing.message} />
+              ) : live.fatal?.reason === 'resume-failed' ? null : (
+                <div className="flex flex-col">
+                  {(!ended || scratch) && (
+                    <DecisionDock
+                      prompts={prompts}
+                      chatId={id}
+                      chatTitle={chat?.title || 'Chat'}
+                      devCommand={live.devCommand}
+                    />
+                  )}
+                  <Composer
+                    disabled={readOnly}
+                    busy={busy}
+                    ended={Boolean(ended)}
+                    chatId={id}
+                    fill={fill}
+                    placeholder={composerHint?.text}
+                    focusNonce={composerHint?.nonce}
+                    attached={waiting}
+                    interrupting={interrupting}
+                    onInterrupt={() => void interrupt()}
+                    onShellError={(e) => {
+                      if (e instanceof ApiError && e.code === 'chat-ended') refresh();
+                      onError(e);
+                    }}
+                    onSend={send}
+                  />
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

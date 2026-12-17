@@ -1,16 +1,22 @@
 // The Preview tab's dev server: runs the repo's `commands.dev` in a chat's checkout or worktree (through startShell, so
 // it gets its own process group and the same Stop), finds the URL it prints, keeps the last lines of its output in memory,
-// and tells stage.mjs about it through <store>/ui/dev-servers.json. One server per chat; nothing starts by itself.
+// and tells stage.mjs about it through <store>/ui/dev-servers.json. One server per chat. A press of Start runs it; so does
+// Claude's own attempt to start the dev server in a UI chat (autoDev: the guard denies Claude's copy), and a server that is
+// already running for the checkout is adopted (shown, never stopped).
 // It is never proxied and its headers are never changed: `embeddable` only says whether a browser will frame it.
 // Node 20+, no dependencies. No HTTP handlers here, and no import of chat.mjs (chat.mjs imports this module).
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { startShell } from './shell.mjs';
 import { log } from './log.mjs';
 import { uiDir } from '../store.mjs';
+import { detectCommands } from '../detect-commands.mjs';
+import { readRepoVersion, semverGt } from '../interface.mjs';
+import { devPortCandidates, isDevCommand } from '../../templates/shipline/bin/lib.mjs';
 
 export const LOG_MAX_LINES = 500;
 export const LOG_MAX_BYTES = 256 * 1024;
@@ -161,6 +167,8 @@ function snapshot(srv) {
     embeddable: srv.embeddable,
     exitCode: srv.exitCode,
     startedAt: srv.startedAt,
+    adopted: srv.adopted,
+    auto: srv.auto,
   };
 }
 
@@ -247,7 +255,7 @@ function onExit(srv, code) {
 
 // Starts the dev server of a chat. `root` is the chat's checkout or worktree. Throws when one is already active for the
 // chat (the route answers 409 before calling this). Resolves to the status once the process has been spawned.
-export async function start({ chatId, root, command, onEvent }) {
+export async function start({ chatId, root, command, onEvent, auto = false }) {
   const prev = servers.get(chatId);
   if (prev && ACTIVE.has(prev.state))
     throw new Error('A dev server is already running for this chat');
@@ -266,6 +274,8 @@ export async function start({ chatId, root, command, onEvent }) {
     embeddable: true,
     exitCode: null,
     startedAt: new Date().toISOString(),
+    adopted: false,
+    auto: Boolean(auto),
     log: [],
     logBytes: 0,
     pending: [],
@@ -306,6 +316,10 @@ export async function start({ chatId, root, command, onEvent }) {
 export async function stop(chatId) {
   const srv = servers.get(chatId);
   if (!srv) return;
+  if (srv.adopted) {
+    forgetAdopted(srv);
+    return;
+  }
   if (srv.gone) {
     servers.delete(chatId);
     srv.state = 'stopped';
@@ -351,10 +365,295 @@ export function status(chatId) {
       embeddable: true,
       exitCode: null,
       startedAt: null,
+      adopted: false,
+      auto: false,
       log: [],
     };
   return {
     ...snapshot(srv),
     log: srv.log.slice(0, Math.max(0, srv.log.length - srv.pending.length)),
   };
+}
+
+// ---------- adopting a server Shipline didn't start ----------
+
+const LSOF_TIMEOUT_MS = 3000;
+const ADOPT_RETRY_MS = 1000;
+const ADOPT_TRIES = 15;
+const ADOPTED_POLL_MS = 3000;
+
+const lsofBin = () => process.env.SHIPLINE_LSOF_BIN || 'lsof';
+
+// Runs lsof; the stdout, or null when it is missing, fails or times out.
+function lsof(args) {
+  return new Promise((resolve) => {
+    try {
+      execFile(lsofBin(), args, { timeout: LSOF_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
+        // lsof exits 1 when it finds nothing: that is an answer (empty), not a failure.
+        if (err && err.code !== 1) return resolve(null);
+        resolve(String(stdout || ''));
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+const fieldOf = (text, letter) =>
+  String(text)
+    .split('\n')
+    .filter((l) => l.startsWith(letter))
+    .map((l) => l.slice(1).trim());
+
+// The pid listening on TCP `port` and the folder it runs in: { pid, cwd }, or null (nothing listens, or lsof can't say).
+async function listener(port) {
+  const a = await lsof(['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp']);
+  if (a === null) return null;
+  const pid = Number(fieldOf(a, 'p')[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  const b = await lsof(['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
+  if (b === null) return null;
+  const cwd = fieldOf(b, 'n')[0];
+  return cwd ? { pid, cwd } : null;
+}
+
+const insideDir = (parent, child) => {
+  const rel = path.relative(parent, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+// A server in the chat's checkout already listening on one of `ports`: { url, pid, port }, or null. Off on Windows.
+export async function findRunning(root, ports) {
+  if (process.platform === 'win32') return null;
+  const realRoot = realOf(root);
+  for (const port of ports) {
+    const l = await listener(port);
+    if (!l) continue;
+    if (insideDir(realRoot, realOf(l.cwd)))
+      return { url: `http://localhost:${port}`, pid: l.pid, port };
+  }
+  return null;
+}
+
+// Shows a server that is already running in the chat's Preview: nothing is started, and nothing is ever signalled.
+function adopt({ chatId, root, onEvent, found }) {
+  const srv = {
+    chatId,
+    root,
+    key: realOf(root),
+    command: '',
+    onEvent,
+    state: 'running',
+    url: found.url,
+    embeddable: true,
+    exitCode: null,
+    startedAt: new Date().toISOString(),
+    adopted: true,
+    auto: true,
+    log: [],
+    logBytes: 0,
+    pending: [],
+    partial: '',
+    pid: found.pid,
+    stopping: false,
+    gone: false,
+    flushTimer: null,
+    noUrlTimer: null,
+    watch: null,
+    handle: null,
+    resolveExited: () => {},
+  };
+  srv.exited = Promise.resolve();
+  servers.set(chatId, srv);
+  updateState(root, srv.key, {
+    url: srv.url,
+    pid: found.pid,
+    chat: chatId,
+    started: srv.startedAt,
+    adopted: true,
+  });
+  emitState(srv);
+  void probeEmbeddable(srv.url).then((embeddable) => {
+    if (srv.gone || srv.embeddable === embeddable) return;
+    srv.embeddable = embeddable;
+    emitState(srv);
+  });
+  // A listener that exits is forgotten, so Preview doesn't keep showing a dead server.
+  srv.watch = setInterval(() => {
+    try {
+      process.kill(found.pid, 0);
+    } catch (e) {
+      if (!e || e.code !== 'EPERM') forgetAdopted(srv);
+    }
+  }, ADOPTED_POLL_MS);
+  srv.watch.unref();
+  return srv;
+}
+
+// Drops an adopted server from Preview and from dev-servers.json (when the entry is still this chat's). Signals nothing.
+function forgetAdopted(srv) {
+  clearInterval(srv.watch);
+  srv.gone = true;
+  const entry = readState(stateFile(srv.root))[srv.key];
+  if (!entry || entry.chat === srv.chatId) updateState(srv.root, srv.key, null);
+  if (servers.get(srv.chatId) === srv) {
+    servers.delete(srv.chatId);
+    srv.state = 'stopped';
+    srv.url = null;
+    emitState(srv);
+  }
+}
+
+// ---------- the dev command ----------
+
+const overrideFile = (root) => path.join(uiDir(root), 'dev-command.json');
+
+// The app-local dev command of this repo ('' when none): kept out of the committed config.yml.
+export function readDevOverride(root) {
+  try {
+    const v = JSON.parse(readFileSync(overrideFile(root), 'utf8'));
+    return v && typeof v.command === 'string' ? v.command.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+// Sets the override, or removes it with '' / null.
+export function writeDevOverride(root, command) {
+  const file = overrideFile(root);
+  const text = typeof command === 'string' ? command.trim() : '';
+  if (!text) {
+    rmSync(file, { force: true });
+    return;
+  }
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ command: text }, null, 2) + '\n');
+  renameSync(tmp, file);
+}
+
+// `commands.dev` for this project: the app's override (the desktop app only), else the config (machine.json for a machine
+// project, config.yml for a committed one). '' when none.
+export function devCommandOf(app) {
+  if (app.desktop) {
+    const o = readDevOverride(app.repo.root);
+    if (o) return o;
+  }
+  try {
+    const c = app.repo.lib.loadConfig(app.repo.root).commands;
+    return c && typeof c.dev === 'string' ? c.dev.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+// Where a dev command the user confirms is remembered: 'machine' (machine.json), 'app' (the override, desktop app only) or
+// 'config' (the committed config.yml, saved by the client through Setup).
+export const saveTargetOf = (app) =>
+  app.repo.mode === 'machine' ? 'machine' : app.desktop ? 'app' : 'config';
+
+// The committed hooks catch Claude's dev-server start from 4.0.0 on. A machine project is always current; a missing or
+// unreadable VERSION counts as old.
+export function hooksCurrent(app) {
+  if (app.repo.mode === 'machine') return true;
+  const v = readRepoVersion(app.repo.root);
+  return Boolean(v && v.package) && !semverGt('4.0.0', v.package);
+}
+
+// ---------- auto start ----------
+
+// Old-hooks repos: tool_use id -> { chatId, command, devCommand }, kept until the tool_result arrives.
+const awaitingResult = new Map();
+
+// Called for every tool_use of a UI chat. ctx: { app, onEvent }; chat: { id }; toolUse: { id, name, input }.
+// Starts (or adopts, or reuses) the chat's Preview when the Bash command starts the dev server; never throws.
+export async function autoDev(ctx, chat, toolUse) {
+  try {
+    if (
+      !toolUse ||
+      toolUse.name !== 'Bash' ||
+      !toolUse.input ||
+      typeof toolUse.input.command !== 'string'
+    )
+      return;
+    const { app, onEvent } = ctx;
+    const root = app.repo.root;
+    const command = toolUse.input.command;
+    const devCommand = devCommandOf(app);
+    if (!isDevCommand(command, devCommand, { root, cwd: root })) return;
+    if (!hooksCurrent(app)) {
+      // No guard to deny Claude's copy: adopt it afterwards, once its result is in.
+      awaitingResult.set(toolUse.id, { chatId: chat.id, command, devCommand });
+      return;
+    }
+    const prev = servers.get(chat.id);
+    if (prev && ACTIVE.has(prev.state)) {
+      emit(prev, { kind: 'dev-auto', url: prev.url, adopted: prev.adopted, reason: 'already' });
+      return;
+    }
+    const found = await findRunning(root, devPortCandidates(command, devCommand));
+    if (found && !isActive(chat.id)) {
+      const srv = adopt({ chatId: chat.id, root, onEvent, found });
+      emit(srv, { kind: 'dev-auto', url: srv.url, adopted: true });
+      return;
+    }
+    if (!devCommand) {
+      const guess = (() => {
+        try {
+          return detectCommands(root).dev || '';
+        } catch {
+          return '';
+        }
+      })();
+      onEvent({
+        chatId: chat.id,
+        kind: 'dev-command-needed',
+        guess,
+        toolUseId: toolUse.id,
+        saveTarget: saveTargetOf(app),
+      });
+      return;
+    }
+    await start({ chatId: chat.id, root, command: devCommand, onEvent, auto: true });
+    onEvent({ chatId: chat.id, kind: 'dev-auto', url: null, adopted: false });
+  } catch (e) {
+    log('dev-auto-error', { chatId: chat && chat.id, message: e && e.message });
+  }
+}
+
+// Called for every tool_result of a UI chat. Only a repo with old hooks has something waiting: Claude started its own
+// server, so Preview adopts it (the port it listens on, in the checkout), once it is up.
+export async function autoDevResult(ctx, chat, toolUseId, text) {
+  const w = awaitingResult.get(toolUseId);
+  if (!w) return;
+  awaitingResult.delete(toolUseId);
+  try {
+    const { app, onEvent } = ctx;
+    const root = app.repo.root;
+    if (isActive(chat.id)) return;
+    const urlPort = (() => {
+      const u = findUrl(stripAnsi(text || ''));
+      try {
+        return u ? Number(new URL(u).port) : null;
+      } catch {
+        return null;
+      }
+    })();
+    const ports = [
+      ...new Set([...(urlPort ? [urlPort] : []), ...devPortCandidates(w.command, w.devCommand)]),
+    ];
+    for (let i = 0; i < ADOPT_TRIES; i++) {
+      if (isActive(chat.id)) return;
+      const found = await findRunning(root, ports);
+      if (found) {
+        const srv = adopt({ chatId: chat.id, root, onEvent, found });
+        emit(srv, { kind: 'dev-auto', url: srv.url, adopted: true });
+        return;
+      }
+      if (process.platform === 'win32') return;
+      await new Promise((resolve) => setTimeout(resolve, ADOPT_RETRY_MS).unref());
+    }
+  } catch (e) {
+    log('dev-auto-error', { chatId: chat && chat.id, message: e && e.message });
+  }
 }

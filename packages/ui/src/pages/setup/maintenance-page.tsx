@@ -12,8 +12,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
+import { isDesktop, openFolderFromPicker } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { useHealth, useProjects, useWorktrees } from '@/lib/queries';
+import { TerminalToggle } from '@/pages/setup/machine-setup';
 import type { HealthData, Project, WorktreeRow } from '@/lib/types';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -197,9 +199,18 @@ function ProjectsSection() {
   return (
     <Section title="Projects">
       {rows.length === 0 ? (
-        <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
-          No projects yet. Run `shipline init` or `shipline ui` in a repo.
-        </p>
+        <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+          {isDesktop() ? (
+            <>
+              <p>No projects yet.</p>
+              <Button size="sm" onClick={() => void openFolderFromPicker()}>
+                Open Folder…
+              </Button>
+            </>
+          ) : (
+            <p>No projects yet. Run `shipline init` or `shipline ui` in a repo.</p>
+          )}
+        </div>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((p) => (
@@ -231,7 +242,9 @@ function ProjectsSection() {
               Remove {target ? projectLabel(target) : 'this project'} from the list?
             </DialogTitle>
             <DialogDescription>
-              The folder and its task data stay. Run `shipline ui` in it again to add it back.
+              {isDesktop()
+                ? 'The folder and its task data stay. Open the folder again to add it back.'
+                : 'The folder and its task data stay. Run `shipline ui` in it again to add it back.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -253,10 +266,11 @@ function ProjectsSection() {
 }
 
 /** Setup > Maintenance: machine-wide housekeeping (the removed Health page's worktrees, projects and machine facts). */
-export function MaintenancePage() {
+export function MaintenancePage({ machineRepoId }: { machineRepoId?: string }) {
   const health = useHealth();
   return (
     <div className="flex max-w-4xl flex-col gap-6">
+      {machineRepoId && <TerminalToggle repoId={machineRepoId} />}
       <WorktreesSection />
       <ProjectsSection />
       {health.isPending ? (

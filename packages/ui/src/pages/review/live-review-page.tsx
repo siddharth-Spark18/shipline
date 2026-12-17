@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftIcon, MoreHorizontalIcon, SquareIcon } from 'lucide-react';
+import { cn } from 'cn';
+import { ArrowLeftIcon, ListTreeIcon, MoreHorizontalIcon, SquareIcon } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -25,6 +26,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
@@ -37,7 +45,9 @@ import {
   useStartOverLiveReview,
   useStopLiveReview,
 } from '@/lib/queries';
-import { REVIEW_HASH, USAGE_HASH, chatHash } from '@/lib/routes';
+import { pageDetail } from '@/lib/layout';
+import { REVIEW_HASH, USAGE_HASH, chatHash, reviewChatHash, reviewTaskHash } from '@/lib/routes';
+import { LiveReviewListPage } from '@/pages/review/live-review-list-page';
 import { fmtCost } from '@/lib/usage';
 import type { LiveReviewData, ReviewModel, ReviewTarget } from '@/lib/types';
 import { MessageList } from '@/pages/chat/message-list';
@@ -54,6 +64,8 @@ const MODELS: { value: ReviewModel; label: string }[] = [
   { value: 'sonnet', label: 'Sonnet' },
   { value: 'opus', label: 'Opus' },
 ];
+
+const DRAWER_KEY = 'shipline.liveReview.whatHappenedOpen';
 
 const STARTERS = ['What happened so far?', 'What went wrong?', 'Where did the tokens go?'];
 
@@ -77,6 +89,29 @@ const costLine = (cost: number | null) =>
  * and only when you ask. The answer streams in over SSE; the conversation is kept, so you can come back to it.
  */
 export function LiveReviewPage({ target }: { target: ReviewTarget }) {
+  // From 1400px the list of reviews stands beside the open one (a narrow window opens the review full width).
+  const beside = useMediaQuery('(min-width: 1400px)');
+  if (!beside) return <ReviewPage target={target} />;
+  return (
+    <div className={cn('mx-auto flex min-h-0 w-full flex-1', pageDetail)}>
+      <aside aria-label="All reviews" className="w-[360px] shrink-0 overflow-y-auto border-r">
+        <LiveReviewListPage
+          search=""
+          selected={
+            target.kind === 'task'
+              ? reviewTaskHash(target.repoId, target.slug)
+              : reviewChatHash(target.repoId, target.chatId)
+          }
+        />
+      </aside>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ReviewPage target={target} />
+      </div>
+    </div>
+  );
+}
+
+function ReviewPage({ target }: { target: ReviewTarget }) {
   const queryClient = useQueryClient();
   const local = localKey(target);
   const query = useLiveReview(target, local);
@@ -139,7 +174,12 @@ export function LiveReviewPage({ target }: { target: ReviewTarget }) {
 /** The page's frame: a column that fills the view, so the conversation scrolls inside it and the composer stays in view. */
 function Frame({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-4 overflow-y-auto p-4">
+    <div
+      className={cn(
+        'mx-auto flex min-h-0 w-full flex-1 flex-col gap-4 overflow-y-auto p-4',
+        pageDetail,
+      )}
+    >
       <h1 className="text-base font-semibold">{title}</h1>
       {children}
     </div>
@@ -161,6 +201,23 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   // The starting tab below `lg`: the conversation when there is one, otherwise what happened. The composer text and the tab
   // live here, so switching tabs keeps what was typed.
   const [tab, setTab] = useState<'what' | 'ask'>(() => (state.entries.length > 0 ? 'ask' : 'what'));
+  // Wide layout: "What happened" is a drawer over the right side; Ask Claude fills the page. Open or closed is
+  // remembered on this device for the next review.
+  const [drawer, setDrawerState] = useState(() => {
+    try {
+      return localStorage.getItem(DRAWER_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setDrawer = (open: boolean) => {
+    setDrawerState(open);
+    try {
+      localStorage.setItem(DRAWER_KEY, open ? '1' : '0');
+    } catch {
+      // Private mode: not remembered.
+    }
+  };
   const [focusTick, setFocusTick] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -202,6 +259,7 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   const fill = (question: string) => {
     setText((t) => (t.trim() ? `${t.replace(/\s+$/, '')}\n${question}` : question));
     setTab('ask');
+    setDrawer(false);
     setFocusTick((n) => n + 1);
   };
   useEffect(() => {
@@ -328,6 +386,16 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
         {header.running && <Badge>Running</Badge>}
         <span className="text-xs text-muted-foreground">{header.project}</span>
         <span className="ml-auto" />
+        {wide && (
+          <Button
+            size="sm"
+            variant={drawer ? 'secondary' : 'ghost'}
+            aria-expanded={drawer}
+            onClick={() => setDrawer(!drawer)}
+          >
+            <ListTreeIcon /> What happened
+          </Button>
+        )}
         <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
           <a href={header.chatId ? chatHash(header.chatId) : USAGE_HASH}>
             {header.chatId ? 'Open chat' : 'Usage'}
@@ -355,26 +423,28 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
       </div>
 
       {wide ? (
-        <div className="flex min-h-0 flex-1">
-          <section
-            aria-labelledby="review-happened"
-            className="flex min-h-0 min-w-0 flex-1 flex-col"
-          >
-            <h2 id="review-happened" className="shrink-0 border-b px-4 py-2 text-sm font-semibold">
-              What happened
-            </h2>
-            {happened}
-          </section>
-          <section
-            aria-labelledby="review-ask"
-            className="flex min-h-0 w-[clamp(380px,42%,640px)] shrink-0 flex-col border-l"
-          >
-            <h2 id="review-ask" className="shrink-0 border-b px-4 py-2 text-sm font-semibold">
+        <>
+          <section aria-labelledby="review-ask" className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <h2 id="review-ask" className="sr-only">
               Ask Claude
             </h2>
             {asking}
           </section>
-        </div>
+          <Sheet open={drawer} onOpenChange={setDrawer}>
+            <SheetContent
+              side="right"
+              className="flex w-[min(560px,92vw)] flex-col gap-0 p-0 sm:max-w-none"
+            >
+              <SheetHeader className="shrink-0 border-b">
+                <SheetTitle>What happened</SheetTitle>
+                <SheetDescription className="sr-only">
+                  Tokens, cost, agents, tools and steps of this {header.kind}.
+                </SheetDescription>
+              </SheetHeader>
+              <div className="flex min-h-0 flex-1 flex-col">{happened}</div>
+            </SheetContent>
+          </Sheet>
+        </>
       ) : (
         <Tabs
           value={tab}

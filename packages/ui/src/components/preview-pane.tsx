@@ -165,13 +165,13 @@ export function PreviewPane({
   });
   useEffect(() => {
     if (q.data) {
-      const { command: _command, ...dev } = q.data;
+      const { command: _command, override: _override, ...dev } = q.data;
       chatStore.setDev(chatId, dev);
     }
   }, [chatId, q.data]);
 
   const apply = (d: DevServer) => {
-    const { command: _command, ...dev } = d;
+    const { command: _command, override: _override, ...dev } = d;
     chatStore.setDev(chatId, dev);
   };
   const start = useMutation({
@@ -192,6 +192,12 @@ export function PreviewPane({
 
   if (q.isPending && !live) return <p className="p-1 text-sm text-muted-foreground">Loading...</p>;
 
+  // How this server came to be: nothing for one you started, a note for Claude's and for one that was already running.
+  const originNote = dev.adopted ? (
+    <p className="mt-2 text-xs text-muted-foreground">Adopted: started outside Shipline.</p>
+  ) : dev.auto ? (
+    <p className="mt-2 text-xs text-muted-foreground">Started by Claude.</p>
+  ) : null;
   const startButton = (label: string, Icon = PlayIcon) => (
     <Button size="sm" disabled={busy} onClick={() => start.mutate()}>
       <Icon aria-hidden />
@@ -257,6 +263,7 @@ export function PreviewPane({
           <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
           Starting the dev server...
         </div>
+        {originNote}
         <div>{stopButton}</div>
         <div className="rounded-lg border">
           <LogView lines={dev.log.slice(-8)} />
@@ -290,6 +297,7 @@ export function PreviewPane({
             No URL found in its output yet. It keeps running.
           </span>
         </div>
+        {originNote}
         <div>{stopButton}</div>
         <Logs lines={dev.log} openBy />
         {localNote}
@@ -305,12 +313,13 @@ export function PreviewPane({
           Running
         </Badge>
       </div>
+      {originNote}
       <p className="mt-2 rounded-lg bg-muted px-2.5 py-2 font-mono text-[13px] break-all">
         {dev.url}
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {openLink}
-        {stopButton}
+        {!dev.adopted && stopButton}
       </div>
       {!phone && (
         <label className={cn('mt-3 flex min-h-8 items-center gap-2 text-[13px]', 'cursor-pointer')}>
@@ -319,7 +328,13 @@ export function PreviewPane({
         </label>
       )}
       {!phone && embed && dev.url && <Embed url={dev.url} embeddable={dev.embeddable} />}
-      <Logs lines={dev.log} openBy={false} />
+      {dev.adopted ? (
+        <p className="mt-3 text-xs text-muted-foreground">
+          Shipline didn&apos;t start this server, so its output isn&apos;t shown here.
+        </p>
+      ) : (
+        <Logs lines={dev.log} openBy={false} />
+      )}
       {localNote}
     </div>
   );

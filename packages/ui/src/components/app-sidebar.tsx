@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   ChartColumnIcon,
+  FolderOpenIcon,
   LayoutDashboardIcon,
   MonitorIcon,
   MoonIcon,
@@ -30,12 +31,14 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { ChatRow, sortChats } from '@/components/chat-row';
+import { FolderlessSidebarGroup } from '@/components/folderless-chats';
 import { Badge } from '@/components/ui/badge';
+import { isDesktop } from '@/lib/desktop';
 import { useLiveReviewSettings } from '@/lib/queries';
-import type { ChatListItem, HealthDot, Project } from '@/lib/types';
+import type { ChatListItem, FolderlessChat, HealthDot, Project } from '@/lib/types';
 
 /** The highlighted item: a chat (the list row is highlighted instead), or one of the fixed items. */
-export type NavItem = 'new' | 'all' | 'setup' | 'usage' | 'review' | 'chat';
+export type NavItem = 'new' | 'all' | 'setup' | 'settings' | 'usage' | 'review' | 'chat';
 
 /** The dot colour classes (the same ones the stage dots and banners use). */
 export const DOT_CLASS: Record<HealthDot, string> = {
@@ -86,13 +89,20 @@ function ThemeMenu() {
 }
 
 export function AppSidebar({
+  onOpenFolder,
   active,
   chats,
   projects,
   selectedChatId,
   waitingTotal,
   onNavigate,
+  folderless,
+  onNewFolderless,
+  onOpenFolderless,
+  onDeleteFolderless,
 }: {
+  /** The desktop app's native "Open Folder…" (absent in a browser). */
+  onOpenFolder?: () => void;
   active: NavItem;
   /** The flat chat list across every project, newest first. */
   chats: ChatListItem[];
@@ -100,9 +110,17 @@ export function AppSidebar({
   selectedChatId: string | null;
   /** Chats waiting for you, across all projects. */
   waitingTotal: number;
-  onNavigate: (target: 'new' | 'all' | 'setup' | 'usage' | 'review' | { chat: string }) => void;
+  onNavigate: (
+    target: 'new' | 'all' | 'setup' | 'settings' | 'usage' | 'review' | { chat: string },
+  ) => void;
+  /** The desktop app's chats without a folder (undefined elsewhere: no Chats section). */
+  folderless?: FolderlessChat[];
+  onNewFolderless?: () => void;
+  onOpenFolderless?: (chat: FolderlessChat) => void;
+  onDeleteFolderless?: (chat: FolderlessChat) => void;
 }) {
   const { isMobile, setOpenMobile } = useSidebar();
+  const desk = isDesktop();
   const unseenProblems = useLiveReviewSettings().data?.unseenProblems ?? 0;
   const sorted = useMemo(() => sortChats(chats), [chats]);
   const byId = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
@@ -120,6 +138,8 @@ export function AppSidebar({
 
   return (
     <Sidebar collapsible="icon">
+      {/* The desktop app's traffic lights sit in the top-left corner: this strip is where the title bar was (and drags the window). */}
+      {desk && <div className="desktop-drag h-[52px] shrink-0" aria-hidden />}
       <SidebarContent>
         <SidebarGroup>
           <SidebarMenu>
@@ -133,6 +153,20 @@ export function AppSidebar({
                 <span>New chat</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
+            {onOpenFolder && (
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  tooltip="Open Folder…"
+                  onClick={() => {
+                    onOpenFolder();
+                    if (isMobile) setOpenMobile(false);
+                  }}
+                >
+                  <FolderOpenIcon />
+                  <span>Open Folder…</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            )}
             <SidebarMenuItem>
               <SidebarMenuButton
                 tooltip="All projects"
@@ -154,13 +188,13 @@ export function AppSidebar({
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
-                tooltip="Setup"
+                tooltip={desk ? 'Settings' : 'Setup'}
                 className={ACTIVE}
-                isActive={active === 'setup'}
-                onClick={() => go('setup')}
+                isActive={active === (desk ? 'settings' : 'setup')}
+                onClick={() => go(desk ? 'settings' : 'setup')}
               >
                 <SettingsIcon />
-                <span>Setup</span>
+                <span>{desk ? 'Settings' : 'Setup'}</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
@@ -199,6 +233,23 @@ export function AppSidebar({
           </SidebarMenu>
         </SidebarGroup>
 
+        {folderless && onNewFolderless && onOpenFolderless && onDeleteFolderless && (
+          <FolderlessSidebarGroup
+            chats={folderless}
+            selectedChatId={selectedChatId}
+            active={active === 'chat'}
+            onNew={() => {
+              onNewFolderless();
+              if (isMobile) setOpenMobile(false);
+            }}
+            onOpen={(c) => {
+              onOpenFolderless(c);
+              if (isMobile) setOpenMobile(false);
+            }}
+            onDelete={onDeleteFolderless}
+          />
+        )}
+
         {listed.length === 0 && (
           <SidebarGroup className="group-data-[collapsible=icon]:hidden">
             <p className="px-2 text-xs text-muted-foreground">No chats yet.</p>
@@ -223,13 +274,16 @@ export function AppSidebar({
         )}
       </SidebarContent>
 
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <ThemeMenu />
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarFooter>
+      {/* In the app the theme lives in Settings. */}
+      {!desk && (
+        <SidebarFooter>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <ThemeMenu />
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      )}
       <SidebarRail />
     </Sidebar>
   );

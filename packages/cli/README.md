@@ -18,6 +18,20 @@ npx @forgeyard/shipline init
 what to do next (`--dry-run` previews, and `--yes` is accepted and does nothing). Then open Claude Code in the folder
 (`claude`), trust it when asked, and ask for a change.
 
+## Two ways to use Shipline
+
+- **In the repo (the CLI).** `npx @forgeyard/shipline init` commits the setup (`.shipline/`, `.claude/`, a `CLAUDE.md` block),
+  and `shipline ui` serves it. The whole team gets the same workflow.
+- **On your machine (the desktop app).** For personal use, a team that has not adopted Shipline, or many repos: download the
+  macOS app (`.dmg`, from the [GitHub Releases](https://github.com/siddharth-Spark18/shipline/releases)), open any local git
+  folder with **Open Folder...** and choose **Use without installing**. The setup lives once in the app's own data folder
+  (`~/Library/Application Support/Shipline`, separate from `~/.shipline`) and nothing is written to the repo (`git status`
+  stays clean). The app installs and signs in Claude Code, git, GitHub and Jira for you: no Node, no npx, no terminal. The
+  build is unsigned, so macOS asks you to allow it once (right-click, Open; see `packages/desktop/README.md`).
+
+A repo that has Shipline committed always uses its own setup, in either way. The app can also make plain `claude` in a
+terminal in that repo use the machine setup (Setup > Maintenance > Terminal), through a git-ignored local file.
+
 ## What gets installed
 
 - `.shipline/`: `config.yml` and the dependency-free hook scripts.

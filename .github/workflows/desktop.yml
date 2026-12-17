@@ -14,6 +14,7 @@ concurrency:
 jobs:
   dmg:
     runs-on: macos-latest
+    timeout-minutes: 45
     permissions:
       contents: write # create or update the GitHub Release and upload the .dmg
     steps:
@@ -32,6 +33,7 @@ jobs:
         run: pnpm desktop:dist
 
       - name: Smoke test the packaged app
+        timeout-minutes: 15
         run: pnpm desktop:smoke
 
       - name: Attach the .dmg to the GitHub Release

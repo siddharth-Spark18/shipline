@@ -99,6 +99,14 @@ git(repo, 'init', '-q', '-b', 'main');
 git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A');
 git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init');
 
+// Nothing here may hang CI: the whole run is capped.
+const overall = setTimeout(() => {
+  console.error('desktop smoke: timed out after 10 minutes');
+  process.exit(1);
+}, 10 * 60_000);
+overall.unref();
+let devUrl = null;
+
 const app = await electron.launch({
   executablePath: bin,
   env: {
@@ -230,11 +238,11 @@ try {
     await devBox.waitFor({ timeout: 20_000 });
     await devBox.fill('smoke: start the app');
     await devBox.press('Enter');
-    await page
-      .getByText(/http:\/\/localhost:\d+/)
-      .first()
+    const urlText = page.getByText(/http:\/\/localhost:\d+/).first();
+    await urlText
       .waitFor({ timeout: 30_000 })
       .catch(() => fail("Preview did not open with the dev server's URL"));
+    devUrl = /http:\/\/localhost:\d+/.exec((await urlText.textContent().catch(() => '')) || '')?.[0] ?? null;
   }
 
 
@@ -331,9 +339,37 @@ try {
   if (!existsSync(cliRecord)) fail("the app removed the CLI's server record");
   const status = git(repo, 'status', '--porcelain').trim();
   if (status) fail(`the repo is not clean:\n${status}`);
-  if (!process.exitCode) console.log('desktop smoke: ok');
 } catch (e) {
   fail(e && e.stack ? e.stack : String(e));
 } finally {
-  await app.close().catch(() => {});
+  // Quit the way Cmd+Q does. A chat may still be running, so the app asks "Quit Shipline anyway?": answer Quit (a native
+  // dialog nobody can click here would hold the quit forever).
+  await app
+    .evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    })
+    .catch(() => {});
+  const closed = await Promise.race([
+    app.close().then(
+      () => true,
+      () => true,
+    ),
+    sleep(60_000).then(() => false),
+  ]);
+  if (!closed) fail('the app did not quit within 60 s');
+  // Quitting stops the server, and with it every dev server Preview started.
+  if (closed && devUrl) {
+    let up = false;
+    for (let i = 0; i < 20; i++) {
+      up = await fetch(devUrl, { signal: AbortSignal.timeout(1000) }).then(
+        () => true,
+        () => false,
+      );
+      if (!up) break;
+      await sleep(500);
+    }
+    if (up) fail(`the Preview dev server (${devUrl}) kept running after the app quit`);
+  }
 }
+if (!process.exitCode) console.log('desktop smoke: ok');
+process.exit(process.exitCode || 0);

@@ -1,0 +1,8 @@
+# NOT A REAL CAPTURE. Hand-made stand-in, read by test/fixtures/fake-claude.mjs (see its header).
+# A folderless chat uses WebSearch: the relay is asked to approve it, and the scratch context answers allow itself (no card).
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["WebSearch","WebFetch","mcp__shipline_ui__request_project"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_ws_call","role":"assistant","content":[{"type":"tool_use","id":"toolu_ws_1","name":"WebSearch","input":{"query":"shipline"}}]}}
+@approve {"tool_name": "WebSearch", "input": {"query": "shipline"}, "tool_use_id": "toolu_ws_1"}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_ws_done","role":"assistant","content":[{"type":"text","text":"Found it."}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":100,"num_turns":1,"result":"Done.","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}

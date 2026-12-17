@@ -82,6 +82,15 @@ export function addChat(root, chat) {
   return chat;
 }
 
+// Takes a chat out of the index (a chat that never really started in this project). The transcript is not touched.
+export function removeChat(root, id) {
+  const list = listChats(root);
+  const next = list.filter((c) => c.id !== id);
+  if (next.length === list.length) return false;
+  writeAtomic(sessionsFile(root), JSON.stringify(next, null, 2) + '\n');
+  return true;
+}
+
 // Adds a task folder to the chat's task_dirs (no change when it is already there). Returns the updated entry, or
 // null when the id is unknown.
 export function addTaskDir(root, id, dir) {

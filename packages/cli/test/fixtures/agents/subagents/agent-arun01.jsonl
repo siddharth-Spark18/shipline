@@ -1,0 +1,5 @@
+{"type": "fixture-note", "note": "Hand-made stand-in in the shape of Claude Code 2.1.347 subagent transcripts; not a real capture."}
+{"parentUuid": null, "isSidechain": true, "type": "user", "message": {"role": "user", "content": "Search for TODO markers."}, "uuid": "u-run", "timestamp": "2026-12-15T10:00:00Z"}
+{"isSidechain": true, "type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_r1", "name": "Grep", "input": {"pattern": "TODO"}}]}, "uuid": "a-r1", "timestamp": "2026-12-15T10:00:02Z"}
+{"isSidechain": true, "type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_r1", "content": "a.js:1: TODO"}]}, "uuid": "r-r1", "timestamp": "2026-12-15T10:00:03Z"}
+{"isSidechain": true, "type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_r2", "name": "Bash", "input": {"command": "npm test"}}]}, "uuid": "a-r2", "timestamp": "2026-12-15T10:00:04Z"}

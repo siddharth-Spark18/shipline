@@ -1,5 +1,6 @@
 import { STATE_LABEL } from '@/components/banners';
 import { projectLabel } from '@/components/chat-row';
+import { Button } from '@/components/ui/button';
 import {
   Select,
   SelectContent,
@@ -7,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { FolderOpenIcon } from 'lucide-react';
 import type { Project } from '@/lib/types';
 
 /**
@@ -19,12 +21,15 @@ export function ProjectPicker({
   onChange,
   onlyOk = false,
   label = 'Project',
+  onOpenFolder,
 }: {
   projects: Project[];
   value: string | null;
   onChange: (id: string) => void;
   onlyOk?: boolean;
   label?: string;
+  /** The desktop app's native "Open Folder…" (absent in a browser). */
+  onOpenFolder?: () => void;
 }) {
   // A parallel chat's git worktree is a project of its own, but not one to pick (its chats count toward the main one).
   const sorted = projects
@@ -44,12 +49,18 @@ export function ProjectPicker({
               <SelectItem key={p.id} value={p.id} disabled={onlyOk && p.state !== 'ok'}>
                 {projectLabel(p)}
                 {p.branch ? ` · ${p.branch}` : ''}
+                {p.mode === 'machine' ? ' · machine' : ''}
                 {state ? ` (${state})` : ''}
               </SelectItem>
             );
           })}
         </SelectContent>
       </Select>
+      {onOpenFolder && (
+        <Button variant="outline" size="sm" className="shrink-0" onClick={onOpenFolder}>
+          <FolderOpenIcon /> Open Folder…
+        </Button>
+      )}
     </div>
   );
 }

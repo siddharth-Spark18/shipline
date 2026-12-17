@@ -19,6 +19,26 @@ const isRec = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const asStr = (v) => (typeof v === 'string' ? v : undefined);
 const asNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
+// The note Shipline puts in front of a worktree chat's first message (chat-routes.mjs worktreeNote): not part of what
+// the developer typed, so not part of a minimap label either.
+const WORKTREE_NOTE = /^\(Shipline: this chat runs in a fresh git worktree[^\n]*\)\n\n/;
+const LABEL_LINES = 3;
+const LABEL_CHARS = 240;
+
+// The first three lines of a user message, about 240 characters at most: the minimap's hover preview. 'Image' when
+// the message has no text.
+export function anchorLabel(text) {
+  const body = String(text ?? '')
+    .replace(WORKTREE_NOTE, '')
+    .trim();
+  if (!body) return 'Image';
+  const label = body
+    .split(/\r\n|\r|\n/)
+    .slice(0, LABEL_LINES)
+    .join('\n');
+  return label.length > LABEL_CHARS ? `${label.slice(0, LABEL_CHARS - 1).trimEnd()}…` : label;
+}
+
 export const capText = (s) =>
   s.length > RESULT_TEXT_CAP
     ? `${s.slice(0, RESULT_TEXT_CAP)}\n... (${s.length - RESULT_TEXT_CAP} more characters)`
@@ -37,7 +57,10 @@ export const capText = (s) =>
 // A change that only grows a streaming text block goes over SSE as { pos, ver, type: 'text', delta }.
 
 // `history`: entries converted from the transcript (each may carry a `key`, `<uuid>:<block index>`, which live events
-// are never added twice for). Their pos is 1..N in order and their ver is their pos.
+// are never added twice for, and a user entry an `at`, the ISO time it was sent). Their pos is 1..N in order and their
+// ver is their pos. Besides the entries in memory the log keeps two small totals over the whole chat, memory or not:
+// `anchors()` (every user message: { id, label, at }, `id` being the timeline's `e<pos>`) and `activeMs` (the sum of
+// every turn's duration).
 export function createChatLog({
   history = [],
   epoch = crypto.randomBytes(6).toString('hex'),
@@ -47,6 +70,8 @@ export function createChatLog({
   let version = 0;
   let evictedVer = 0; // the highest ver among entries dropped from memory
   const keys = new Set();
+  const anchorList = []; // { id, label, at } of every user entry, in pos order; never evicted
+  let activeMs = 0;
   const images = new Map(); // `l:<pos>:<i>` -> { media_type, data }
   const imagesOf = new Map(); // pos -> [refs], dropped with the entry
 
@@ -61,11 +86,23 @@ export function createChatLog({
     }
   }
 
+  // `at`: when a user entry was sent (history carries it, a live one is stamped now).
+  function note(entry, at) {
+    if (entry.type === 'user')
+      anchorList.push({ id: `e${entry.pos}`, label: anchorLabel(entry.text), at: at ?? null });
+    else if (entry.type === 'result' && isRec(entry.result)) {
+      const ms = asNum(entry.result.durationMs);
+      if (ms !== undefined && ms > 0) activeMs += ms;
+    }
+  }
+
   for (const h of history) {
-    const { key, ...entry } = h;
+    const { key, at, ...entry } = h;
     if (key) keys.add(key);
     version++;
-    remember({ ...entry, pos: version, ver: version });
+    const stored = { ...entry, pos: version, ver: version };
+    note(stored, at);
+    remember(stored);
   }
   const historyCount = version;
 
@@ -82,6 +119,13 @@ export function createChatLog({
     },
     get lastPos() {
       return first + entries.length - 1;
+    },
+
+    // Every user message of the whole chat: [{ id, label, at }] (`at` is null when the transcript gave no time).
+    anchors: () => anchorList.map((a) => ({ ...a })),
+    // The summed duration of every finished turn the log knows of (the live ones: a transcript has no durations).
+    get activeMs() {
+      return activeMs;
     },
 
     hasKey: (key) => keys.has(key),
@@ -103,6 +147,7 @@ export function createChatLog({
         imagesOf.set(pos, refs);
         stored.images = refs;
       }
+      note(stored, new Date().toISOString());
       remember(stored);
       return stored;
     },
@@ -169,12 +214,18 @@ function resultSummary(ev) {
 
 // Folds a chat's stream-json events and server events into its log. Each method returns the entries it created or
 // changed, in the form the SSE message carries them (a streaming text growth is { pos, ver, type: 'text', delta }).
-export function createFolder(log) {
+//
+// `onAgentActivity` (optional) is called after an event that may have changed what a sub-agent is doing: any event with a
+// `parent_tool_use_id` (kept out of the timeline), a Task/Agent tool_use and its tool_result, and a background task's
+// notification. chat.mjs passes the call that re-reads the chat's agents (agents.mjs).
+export function createFolder(log, { onAgentActivity } = {}) {
   let curMsg = null;
   const streams = new Map(); // `${msgId}:${index}` -> pos, while the partial text has no final message yet
   const toolPos = new Map(); // tool_use id -> pos
   const toolNames = new Map();
   const open = new Set(); // tool_use ids with no tool_result yet
+  let agentTouched = false;
+  const isAgentTool = (name) => name === 'Task' || name === 'Agent';
 
   const notice = (out, level, text) => out.push(wire(log.append({ type: 'notice', level, text })));
 
@@ -261,6 +312,7 @@ export function createFolder(log) {
           input: block.input,
         };
         toolNames.set(id, entry.name);
+        if (isAgentTool(entry.name)) agentTouched = true;
         const pos = toolPos.get(id);
         if (pos !== undefined && log.get(pos)) out.push(wire(log.update(pos, entry)));
         else {
@@ -288,6 +340,7 @@ export function createFolder(log) {
     // A background agent or shell finished: one line, as a reload shows it (transcript.mjs).
     const task = taskNotificationText(text);
     if (task) {
+      agentTouched = true;
       notice(out, 'info', task);
       return;
     }
@@ -300,6 +353,7 @@ export function createFolder(log) {
       const isError = block.is_error === true;
       const toolUseId = asStr(block.tool_use_id);
       const name = toolUseId ? toolNames.get(toolUseId) : undefined;
+      if (isAgentTool(name)) agentTouched = true;
       const forThis = (kind) => notices.find((n) => n.kind === kind && n.toolUseId === toolUseId);
       let outcome;
       if (forThis('shipline-block')) outcome = 'blocked';
@@ -355,6 +409,7 @@ export function createFolder(log) {
         if (n.kind === 'reminder' || n.kind === 'notice') notice(out, n.kind, n.text);
       // Sub-agent traffic (parent_tool_use_id set) stays out of the main timeline.
       const sidechain = ev.parent_tool_use_id != null;
+      if (sidechain) agentTouched = true;
       switch (ev.type) {
         case 'stream_event':
           if (!sidechain) streamPartial(out, ev.event);
@@ -370,6 +425,10 @@ export function createFolder(log) {
           out.push(...folder.cancelOpen());
           break;
         default:
+      }
+      if (agentTouched) {
+        agentTouched = false;
+        if (onAgentActivity) onAgentActivity();
       }
       return out;
     },

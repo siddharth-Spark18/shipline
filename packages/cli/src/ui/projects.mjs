@@ -2,19 +2,34 @@
 // that have no Shipline yet, and the server-wide routes that list them (/api/projects, /api/overview, the CLI
 // handoff). Node 20+, no dependencies.
 import crypto from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { INTERFACE, semverGt } from '../interface.mjs';
+import { parseYaml } from '../../templates/shipline/bin/lib.mjs';
 import {
   findProject,
   groupNameOf,
   projectId,
   readRegistry,
+  realRootOf,
   registerQuietly,
   unregisterProject,
 } from '../registry.mjs';
-import { mainRoot, storeDir, uiDir } from '../store.mjs';
+import { mainRoot, markMachineRoot, storeDir, uiDir } from '../store.mjs';
+import {
+  addMachineRepo,
+  ensureMachineSetup,
+  findMachineRepo,
+  isDirectory,
+  machineChatFlags,
+  machinePaths,
+  readMachineRepos,
+  refreshMachineData,
+  removeMachineRepo,
+  touchMachineRepo,
+} from '../machine.mjs';
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
+import { findAnyProject } from './find-project.mjs';
 import { createChats } from './chat.mjs';
 import { stopForRoot as stopDevServersIn } from './dev-server.mjs';
 import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
@@ -27,11 +42,14 @@ import {
   pruneMissing,
   removeChatWorktree,
 } from './worktrees.mjs';
-import { HttpError } from './http.mjs';
+import { initRepo, resolveGitIdentity } from './accounts.mjs';
+import { HttpError, laptopOnly } from './http.mjs';
 import { installedRoutes, routes as installRoutes } from './install-routes.mjs';
 import { createLogger, withLogger } from './log.mjs';
 import { createPrompts, promptTimeoutFromEnv } from './prompts.mjs';
 import {
+  MACHINE,
+  configFileOf,
   findRepoRoot,
   gitBranch,
   gitCommonDir,
@@ -44,8 +62,28 @@ import {
 import { safeEqual } from './auth.mjs';
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { redact } from './log.mjs';
-import { listChats, liveLock } from './sessions.mjs';
-import { routes as preferencesRoutes } from './preferences.mjs';
+import { addChat, getChat, listChats, liveLock, removeChat } from './sessions.mjs';
+import {
+  defaultProjectsLocation,
+  routes as preferencesRoutes,
+  readPreferences,
+  writePreferences,
+} from './preferences.mjs';
+import {
+  SCRATCH,
+  checkProjectName,
+  chatIdOf,
+  chatRoot,
+  createScratchChat,
+  deleteScratchChat,
+  getScratchChat,
+  isChatId,
+  listScratchChats,
+  markScratchMoved,
+  moveSession,
+  repoIdOf,
+  scratchChatFlags,
+} from './scratch-chats.mjs';
 import { createPr, ghVersion } from './pr.mjs';
 import { createPrWatch } from './pr-watch.mjs';
 import { createTickets } from './tickets.mjs';
@@ -56,11 +94,42 @@ import { createAutoReview } from './live-review-auto.mjs';
 import { liveReviewRoutes } from './live-review-routes.mjs';
 import { createUsage } from './usage/routes.mjs';
 import { startTaskWatch } from './watch.mjs';
+import { initBlocked, parentBlocked } from './git-init-safety.mjs';
 
 const CLAUDE_HEALTH_TTL_MS = 60_000;
+// Create waits this long for a folderless chat's turn to end before it interrupts it (Detailed design 11).
+const TURN_END_WAIT_MS = 60_000;
+const INTERRUPT_END_WAIT_MS = 12_000;
+const RESUME_START_WAIT_MS = 20_000;
+const CONTINUE_LINE = (root) => `The project folder is ready at ${root}; continue.`;
+const BRIEF_REQUEST =
+  'Write a short brief of this conversation so that it can be continued in a new project: what the user wants to build, what was decided, and what is still open. Reply with the brief only.';
+// The chat routes a folderless chat serves (chat-routes.mjs keeps its one table; Detailed design 1), as "METHOD path".
+const SCRATCH_CHAT_ROUTES = new Set([
+  'GET /api/chats',
+  'POST /api/chats',
+  'GET /api/chats/:id',
+  'GET /api/chats/:id/events',
+  'POST /api/chats/:id/message',
+  'PUT /api/chats/:id/queue',
+  'DELETE /api/chats/:id/queue',
+  'POST /api/chats/:id/interrupt',
+  'POST /api/chats/:id/stop',
+  'POST /api/chats/:id/kill',
+  'POST /api/chats/:id/continue',
+  'GET /api/chats/:id/images/:ref',
+  'GET /api/chats/:id/agents',
+  'GET /api/chats/:id/agents/:agentId',
+  'GET /api/chats/:id/anchors',
+  'GET /api/chat/commands',
+  'GET /api/chat/controls',
+  'POST /api/chat/controls',
+]);
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const LOG_TAIL_LINES = 50;
 
-const configFile = (root) => path.join(root, '.shipline', 'config.yml');
+// What `shipline ui` opened: the NOT_GIT guidance the open route answers with.
+const NOT_GIT_MESSAGE = 'Shipline needs a git repository. Run `git init` in this folder first.';
 
 // app: the server (hub, port, auth, remote, uiVersion, serverKey, serverLogger). Returns the project manager.
 export function createProjects(app) {
@@ -70,6 +139,7 @@ export function createProjects(app) {
   // Repos this server was pointed at (start folder, handoff) that the registry could not record (an unwritable home):
   // they are still served and listed, for this run.
   const adopted = new Map(); // id -> root
+  const moving = new Set(); // folderless chat ids whose Create is running
   const promptTimeoutMs = promptTimeoutFromEnv(); // read at server start (contexts are created later)
   let scheduled = false;
   let stopped = false;
@@ -89,12 +159,28 @@ export function createProjects(app) {
       id,
       root,
       mode: 'repo',
+      // 'repo' (Shipline committed in the repo), 'machine' (the desktop app's setup; nothing in the repo) or 'scratch' (a chat
+      // without a folder).
+      projectMode: 'repo',
+      // The machine setup a chat is started with (claude.mjs buildArgs), or null for a committed repo.
+      machineFlags: () =>
+        ctx.projectMode === MACHINE
+          ? ctx.worktreeOf
+            ? // A worktree has no .claude/settings.local.json (untracked, so it stays in the main checkout): the hooks
+              // always come from --settings here, whatever the terminal toggle says.
+              { ...machineChatFlags(ctx.root), settings: machinePaths().settings }
+            : machineChatFlags(ctx.root)
+          : ctx.projectMode === SCRATCH
+            ? scratchChatFlags()
+            : null,
       install: null,
       repo: null,
       group: null,
       // The main project's id when this context serves a chat worktree (see worktrees.mjs), else null.
       worktreeOf: null,
       uiVersion: app.uiVersion,
+      // The desktop app's server (dev-server.mjs reads it: the app-local dev command override, plan D).
+      desktop: app.desktop,
       promptTimeoutMs,
       get port() {
         return app.port;
@@ -138,6 +224,7 @@ export function createProjects(app) {
       latestMcpInit() {
         let best = null;
         for (const c of contexts.values()) {
+          if (c.mode === SCRATCH) continue;
           const init = c.chats && c.chats.latestInit();
           if (init && (!best || init.at > best.at)) best = init;
         }
@@ -194,6 +281,7 @@ export function createProjects(app) {
     storeDir(repo.root);
     ctx.logger = createLogger(path.join(uiDir(repo.root), 'ui.log'));
     ctx.repo = repo;
+    ctx.projectMode = repo.mode;
     ctx.root = repo.root;
     ctx.group = ctx.group || gitCommonDir(repo.root);
     await withLogger(ctx.logger, async () => {
@@ -228,7 +316,8 @@ export function createProjects(app) {
   async function createRepoContext(id, root, entry) {
     let repo;
     try {
-      repo = await resolveRepo(root);
+      if (entry && entry.mode === MACHINE) ensureMachineSetup();
+      repo = await resolveRepo(root, entry && entry.mode);
     } catch (e) {
       throw new HttpError(
         500,
@@ -253,21 +342,39 @@ export function createProjects(app) {
     return ctx;
   }
 
+  // A project this server can serve, as { id, root, group, mode, ... }: the registry, a machine-mode repo, or an adopted one.
+  function lookup(id) {
+    const reg = findProject(id);
+    if (reg) return { ...reg, mode: 'repo' };
+    const machine = findMachineRepo(id);
+    if (machine) return { ...machine, mode: MACHINE };
+    return adopted.has(id) ? { id, root: adopted.get(id), group: null, mode: 'repo' } : null;
+  }
+
   // The context for a request to /api/repos/:repoId/..., created on first use. Throws 404 unknown-repo, 410
   // repo-missing, 409 repo-too-old or repo-newer.
   async function contextFor(id) {
+    if (app.desktop && chatIdOf(id)) return scratchContextFor(id);
     const loaded = contexts.get(id);
     if (loaded) {
-      if (loaded.mode === 'repo' && !existsSync(configFile(loaded.repo.root)))
+      if (
+        loaded.mode === 'repo' &&
+        !existsSync(configFileOf(loaded.repo.root, loaded.projectMode)) // a machine project: its config is the global one
+      )
+        throw new HttpError(410, 'repo-missing', 'Folder not found');
+      if (
+        loaded.mode === 'repo' &&
+        loaded.projectMode === MACHINE &&
+        !isDirectory(loaded.repo.root)
+      )
         throw new HttpError(410, 'repo-missing', 'Folder not found');
       return loaded;
     }
     let p = creating.get(id);
     if (!p) {
-      const entry =
-        findProject(id) || (adopted.has(id) ? { id, root: adopted.get(id), group: null } : null);
+      const entry = lookup(id);
       if (!entry) throw new HttpError(404, 'unknown-repo', 'No such project');
-      const probe = probeRepo(entry.root);
+      const probe = probeRepo(entry.root, entry.mode);
       if (probe.state === 'missing') throw new HttpError(410, 'repo-missing', probe.message);
       if (probe.state === 'pre-1.0') throw new HttpError(409, 'repo-too-old', probe.message);
       if (probe.state === 'repo-newer') throw new HttpError(409, 'repo-newer', probe.message);
@@ -306,6 +413,326 @@ export function createProjects(app) {
     ctx.connectFns.length = 0;
   }
 
+  // ---------- chats without a folder (the desktop app; scratch-chats.mjs) ----------
+
+  // The context of one folderless chat, created on its first request. It reuses the chat machinery (prompts, chats, relay,
+  // stream) on the chat's private folder and mounts only the routes a plain conversation needs. It is never written to the
+  // registry or machine/repos.json, and list() skips it.
+  async function scratchContextFor(id) {
+    const loaded = contexts.get(id);
+    if (loaded) return loaded;
+    let p = creating.get(id);
+    if (!p) {
+      const chatId = chatIdOf(id);
+      const entry = chatId ? getScratchChat(chatId) : null;
+      if (!entry) throw new HttpError(404, 'unknown-repo', 'No such project');
+      if (entry.movedTo)
+        throw new HttpError(410, 'chat-moved', 'This chat moved to a project.', entry.movedTo);
+      p = createScratchContext(id, entry).finally(() => creating.delete(id));
+      creating.set(id, p);
+    }
+    return p;
+  }
+
+  async function createScratchContext(id, entry) {
+    const root = chatRoot(entry.id);
+    markMachineRoot(root); // the store key of the current scheme, as for a machine project
+    const ctx = baseContext(id, root);
+    ctx.mode = SCRATCH;
+    ctx.projectMode = SCRATCH;
+    ctx.scratchChatId = entry.id;
+    ctx.onChatError = () => {}; // no Auto review checkpoint for a conversation
+    storeDir(root);
+    ctx.logger = createLogger(path.join(uiDir(root), 'ui.log'));
+    // What the chat modules read of a repo: no config, no setup, always writable (Detailed design 9).
+    ctx.repo = {
+      root,
+      mode: SCRATCH,
+      lib: { parseYaml },
+      version: null,
+      state: 'ok',
+      versionMessage: null,
+      getConfig: () => ({ cfg: null }),
+      reloadConfig() {},
+      requireWritable() {},
+    };
+    try {
+      await withLogger(ctx.logger, async () => {
+        ctx.log('start', { root, uiVersion: app.uiVersion, node: process.version, scratch: true });
+        ctx.prompts = createPrompts(ctx);
+        ctx.chats = createChats(ctx);
+        ctx.table = [
+          ...diagnosticsRoutes(ctx),
+          ...ctx.prompts.routes(),
+          ...chatRoutes(ctx).filter((r) => SCRATCH_CHAT_ROUTES.has(`${r.method} ${r.path}`)),
+          {
+            method: 'POST',
+            path: '/api/project/create',
+            handler: ({ body, who }) => createProject(ctx, body, who),
+          },
+        ];
+      });
+    } catch (e) {
+      app.serverLogger.log('context-error', { id, root, message: e && e.message });
+      throw new HttpError(
+        500,
+        'repo-load-failed',
+        e && e.message ? e.message : 'Could not open this chat',
+      );
+    }
+    contexts.set(id, ctx);
+    return ctx;
+  }
+
+  // GET /api/chats-folderless: [{ id, repoId, title, createdAt, running, waiting, movedTo }] newest first, and where the new
+  // project card starts.
+  function folderlessList() {
+    const chats = listScratchChats()
+      .map((c) => {
+        const ctx = contexts.get(repoIdOf(c.id));
+        const w =
+          ctx && ctx.mode === SCRATCH ? ctx.waitingInfo() : { count: 0, chatRunning: false };
+        return {
+          id: c.id,
+          repoId: repoIdOf(c.id),
+          title: c.title,
+          createdAt: c.createdAt,
+          running: w.chatRunning,
+          waiting: w.count,
+          movedTo: c.movedTo ? { ...c.movedTo, name: path.basename(c.movedTo.root || '') } : null,
+        };
+      })
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return { chats, projectsLocation: defaultProjectsLocation() };
+  }
+
+  // POST /api/chats-folderless
+  function newFolderless() {
+    const entry = createScratchChat();
+    scheduleChange();
+    return { id: entry.id, repoId: repoIdOf(entry.id) };
+  }
+
+  // DELETE /api/chats-folderless/:id: stops the chat when it runs, removes its folder, store and session file (never the copy
+  // in a project it moved to) and its entry.
+  async function deleteFolderless(chatId) {
+    if (!isChatId(chatId) || !getScratchChat(chatId))
+      throw new HttpError(404, 'unknown-chat', 'No such chat');
+    if (moving.has(chatId)) throw new HttpError(409, 'busy', 'This chat is becoming a project.');
+    const ctx = contexts.get(repoIdOf(chatId));
+    if (ctx) {
+      await withLogger(ctx.logger, () => ctx.chats.stop(chatId)).catch(() => {});
+      await dispose(ctx);
+    }
+    deleteScratchChat(chatId);
+    app.serverLogger.log('folderless-deleted', { chatId });
+    scheduleChange();
+    return { ok: true };
+  }
+
+  // The folder was made here and holds nothing but .git (or nothing): a failed Create takes it away again.
+  function removeIfEmpty(dir) {
+    try {
+      const left = readdirSync(dir).filter((n) => n !== '.git');
+      if (left.length === 0) rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Already gone.
+    }
+  }
+
+  // POST /api/repos/chat-<id>/project/create { name, parent, identity?, promptId? }: makes <parent>/<name> with git and the
+  // machine setup, then moves the conversation into it (Detailed design 4, 6, 11, 12).
+  // -> { repoId, chatId, root, mode: 'resume' | 'brief' | 'kept' } ('kept': nothing carried over, the folderless chat stays)
+  async function createProject(ctx, body, who) {
+    laptopOnly(who);
+    const chatId = ctx.scratchChatId;
+    if (!isObject(body)) throw new HttpError(400, 'bad-request', 'A JSON object is required');
+    if (moving.has(chatId))
+      throw new HttpError(409, 'busy', 'This chat is already becoming a project.');
+    const scratchEntry = getScratchChat(chatId);
+    if (!scratchEntry || scratchEntry.movedTo)
+      throw new HttpError(409, 'chat-moved', 'This chat already moved to a project.');
+
+    // 1-5 of Detailed design 6, before anything is made.
+    if (typeof body.parent !== 'string' || !path.isAbsolute(body.parent))
+      throw new HttpError(400, 'bad-dir', 'The location must be an absolute path.');
+    const parent = path.resolve(body.parent);
+    if (!isDirectory(parent)) throw new HttpError(400, 'bad-dir', `${parent} is not a folder.`);
+    const blocked = parentBlocked(parent);
+    if (blocked) throw new HttpError(409, 'init-not-here', blocked.message, blocked);
+    if (gitRootOf(parent))
+      throw new HttpError(
+        409,
+        'already-git',
+        'This location is inside a git repository, so a project here would be nested in it.',
+      );
+    const name = checkProjectName(body.name);
+    if (!name)
+      throw new HttpError(400, 'bad-name', 'Pick a folder name with letters, digits, - . or _.');
+    const target = path.join(parent, name);
+    if (existsSync(target))
+      throw new HttpError(409, 'exists', 'A folder with that name is already there.');
+    const identity = isObject(body.identity) ? body.identity : {};
+    await resolveGitIdentity(parent, identity);
+
+    // The chat must have started (a session file to move) and, without a waiting request_project call, be idle.
+    if (!getChat(ctx.root, chatId))
+      throw new HttpError(409, 'chat-empty', 'Say something in this chat first.');
+    const card = ctx.prompts.projectCardOf(chatId);
+    const callWaiting = Boolean(card && !card.offer);
+    if (!callWaiting && ctx.chats.busyInfo(chatId).busy)
+      throw new HttpError(409, 'chat-busy', 'Wait for Claude to finish answering, then try again.');
+
+    moving.add(chatId);
+    try {
+      mkdirSync(target);
+      let entry;
+      try {
+        await initRepo(target, identity);
+        try {
+          ensureMachineSetup();
+          entry = addMachineRepo(target);
+          refreshMachineData(entry.root);
+        } catch (e) {
+          throw new HttpError(500, 'machine-failed', `Could not set up this repo (${e.message})`);
+        }
+      } catch (e) {
+        removeIfEmpty(target);
+        throw e;
+      }
+      app.serverLogger.log('project-created', { id: entry.id, root: entry.root, chatId });
+      try {
+        writePreferences({ projectsLocation: parent });
+        app.hub.send('preferences', readPreferences());
+      } catch {
+        // The location is only a convenience for next time.
+      }
+      scheduleChange();
+      const result = await moveChat(ctx, scratchEntry, entry, callWaiting, body.promptId);
+      return result;
+    } finally {
+      moving.delete(chatId);
+    }
+  }
+
+  // After the project exists: answers the request_project call, ends the folderless chat's process, moves the session and
+  // continues in the project (or hands a brief over). Never throws once the project exists.
+  async function moveChat(ctx, scratchEntry, project, callWaiting, promptId) {
+    const chatId = scratchEntry.id;
+    const chats = ctx.chats;
+    // Detailed design 11: answer the call, let the turn end (or interrupt it), stop the process.
+    ctx.prompts.projectCreated(chatId, project.root, promptId);
+    try {
+      if (callWaiting && !(await chats.waitIdle(chatId, TURN_END_WAIT_MS))) {
+        await chats.interrupt(chatId).catch(() => {});
+        await chats.waitIdle(chatId, INTERRUPT_END_WAIT_MS);
+      }
+      await withLogger(ctx.logger, () => chats.stop(chatId));
+    } catch (e) {
+      app.serverLogger.log('move-stop-failed', { chatId, message: e && e.message });
+    }
+
+    let mode = 'resume';
+    let newChatId = chatId;
+    let newCtx = null;
+    try {
+      newCtx = await contextFor(project.id);
+      if (!(await continueInProject(ctx, newCtx, scratchEntry, project)))
+        throw new Error('The chat did not resume in the new project');
+    } catch (e) {
+      app.serverLogger.log('move-resume-failed', { chatId, message: e && e.message });
+      // Detailed design 12: with no brief either, the folderless chat is kept (not marked moved), so nothing is lost.
+      try {
+        const fallback = await startFromBrief(ctx, newCtx, scratchEntry, project);
+        newChatId = fallback.chatId;
+        mode = fallback.carried ? 'brief' : 'kept';
+      } catch (e2) {
+        // Not even an empty chat could start in the project: the answer points at the folderless chat, which is kept.
+        app.serverLogger.log('move-brief-chat-failed', { chatId, message: e2 && e2.message });
+        newChatId = chatId;
+        mode = 'kept';
+      }
+    }
+    if (mode !== 'kept')
+      markScratchMoved(chatId, {
+        repoId: project.id,
+        root: project.root,
+        chatId: newChatId,
+        at: new Date().toISOString(),
+      });
+    await dispose(ctx);
+    scheduleChange();
+    return { repoId: project.id, chatId: newChatId, root: project.root, mode };
+  }
+
+  // The same chat, in the new project: its session file copied, then resumed with the "folder is ready" line. true when claude
+  // came up; false (with the half-made entry taken out again) when it did not.
+  async function continueInProject(ctx, newCtx, scratchEntry, project) {
+    const chatId = scratchEntry.id;
+    try {
+      moveSession(ctx.root, project.root, chatId);
+    } catch (e) {
+      app.serverLogger.log('move-session-failed', { chatId, message: e && e.message });
+      return false;
+    }
+    const now = new Date().toISOString();
+    addChat(project.root, {
+      id: chatId,
+      title: scratchEntry.title || 'Chat',
+      created: scratchEntry.createdAt || now,
+      last_active: now,
+      task_dir: null,
+      task_dirs: [],
+      status: 'ended',
+    });
+    try {
+      const health = await claudeInfo();
+      await withLogger(newCtx.logger, async () => {
+        await newCtx.chats.resume({ id: chatId, claudeVersion: health.version });
+        newCtx.chats.send(chatId, CONTINUE_LINE(project.root));
+      });
+      if (await newCtx.chats.waitStarted(chatId, RESUME_START_WAIT_MS)) return true;
+    } catch (e) {
+      app.serverLogger.log('move-resume-error', { chatId, message: e && e.message });
+    }
+    await withLogger(newCtx.logger, () => newCtx.chats.stop(chatId)).catch(() => {});
+    removeChat(project.root, chatId);
+    return false;
+  }
+
+  // The fallback: a brief written by the folderless chat (resumed in its own folder), then a new chat in the project that
+  // starts from it. When even that fails the new chat says the conversation could not be carried over.
+  // -> { chatId: the new chat's id, carried: whether a brief was obtained }
+  async function startFromBrief(ctx, newCtx, scratchEntry, project) {
+    let brief = '';
+    try {
+      const health = await claudeInfo();
+      await withLogger(ctx.logger, async () => {
+        await ctx.chats.resume({ id: scratchEntry.id, claudeVersion: health.version });
+        brief = (await ctx.chats.ask(scratchEntry.id, BRIEF_REQUEST)).trim();
+      });
+    } catch (e) {
+      app.serverLogger.log('move-brief-failed', {
+        chatId: scratchEntry.id,
+        message: e && e.message,
+      });
+    }
+    await withLogger(ctx.logger, () => ctx.chats.stop(scratchEntry.id)).catch(() => {});
+    const message = brief
+      ? `Continuing from an earlier conversation: ${brief}`
+      : "The earlier conversation couldn't be carried over.";
+    const ctxOfProject = newCtx || (await contextFor(project.id));
+    const health = await claudeInfo();
+    const newChatId = await withLogger(ctxOfProject.logger, () =>
+      ctxOfProject.chats.start({
+        message,
+        title: scratchEntry.title || undefined,
+        claudeVersion: health.version,
+      }),
+    );
+    return { chatId: newChatId, carried: Boolean(brief) };
+  }
+
   // ---------- SSE ----------
 
   // Pending prompts and banners are sent again on every SSE connect, tagged with their repo.
@@ -335,6 +762,7 @@ export function createProjects(app) {
         .then(([projects, chats]) => {
           app.hub.send('chats', chats);
           app.hub.send('projects', projects);
+          if (app.desktop) app.hub.send('chats-folderless', folderlessList());
         })
         .catch((e) => app.serverLogger.log('projects-error', { message: e && e.message }));
     });
@@ -344,12 +772,13 @@ export function createProjects(app) {
 
   // { configError }: from the loaded repo, or (cached by the file's mtime) from its own lib.
   async function configInfoOf(entry, ctx, state) {
+    const projectMode = entry.mode || 'repo';
     if (ctx && ctx.mode === 'repo') {
       const { error } = ctx.repo.getConfig();
       return { configError: error || null };
     }
     if (state === 'missing') return { configError: null };
-    const file = configFile(entry.root);
+    const file = configFileOf(entry.root, projectMode);
     let mtimeMs = 0;
     try {
       mtimeMs = statSync(file).mtimeMs;
@@ -360,7 +789,7 @@ export function createProjects(app) {
     if (hit && hit.mtimeMs === mtimeMs) return hit.info;
     let info = { configError: null };
     try {
-      const lib = await loadRepoLib(entry.root);
+      const lib = await loadRepoLib(entry.root, projectMode);
       lib.loadConfig(entry.root);
     } catch (e) {
       // An unreadable config or lib.
@@ -386,10 +815,11 @@ export function createProjects(app) {
 
   async function describe(entry) {
     const ctx = contexts.get(entry.id);
-    const probe = probeRepo(entry.root);
+    const probe = probeRepo(entry.root, entry.mode);
     const w = ctx && ctx.mode === 'repo' ? ctx.waitingInfo() : { count: 0, chatRunning: false };
     return {
       id: entry.id,
+      mode: entry.mode || 'repo',
       root: entry.root,
       name: path.basename(entry.root),
       group: entry.group ?? null,
@@ -403,12 +833,15 @@ export function createProjects(app) {
       chatRunning: w.chatRunning,
       message: probe.message,
       note: sharedStoreNote(entry.root, probe),
+      // The desktop app only: a repo with Shipline committed in it is the CLI's to manage.
+      ...(app.desktop && entry.mode !== MACHINE ? { managedByCli: true } : {}),
     };
   }
 
   function describeInstall(ctx) {
     return {
       id: ctx.id,
+      mode: 'repo',
       root: ctx.install.root,
       name: path.basename(ctx.install.root),
       group: ctx.group,
@@ -427,9 +860,10 @@ export function createProjects(app) {
   // GET /api/projects: the registry (sorted by path) plus the install contexts.
   async function list() {
     let { projects } = readRegistry();
-    // A chat worktree whose folder was deleted by hand is dropped from git and the registry.
-    if (projects.some((p) => p.chatWorktree && !existsSync(p.root))) {
-      await pruneMissing(projects);
+    // A chat worktree whose folder was deleted by hand is dropped from git and from the list it was recorded in (the
+    // registry, or the app's own repos.json).
+    if (allEntries().some((p) => p.chatWorktree && !existsSync(p.root))) {
+      await pruneMissing(allEntries());
       projects = readRegistry().projects;
     }
     const out = [];
@@ -438,16 +872,30 @@ export function createProjects(app) {
       listed.add(entry.id);
       out.push(await describe(entry));
     }
+    // Repos the desktop app uses with the machine setup: their own list, so an older CLI never sees them.
+    for (const entry of readMachineRepos()) {
+      if (listed.has(entry.id)) continue;
+      listed.add(entry.id);
+      out.push(await describe({ ...entry, mode: MACHINE }));
+    }
     for (const [id, root] of adopted) {
       if (listed.has(id)) continue;
       listed.add(id);
       out.push(await describe({ id, root, group: null }));
     }
     for (const ctx of contexts.values()) {
-      if (listed.has(ctx.id)) continue;
+      if (listed.has(ctx.id) || ctx.mode === SCRATCH) continue; // a folderless chat is not a project
       if (ctx.mode === 'install') out.push(describeInstall(ctx));
       // Serving, but the registry couldn't be written: still listed.
-      else out.push(await describe({ id: ctx.id, root: ctx.repo.root, group: ctx.group }));
+      else
+        out.push(
+          await describe({
+            id: ctx.id,
+            root: ctx.repo.root,
+            group: ctx.group,
+            mode: ctx.projectMode,
+          }),
+        );
     }
     // Chats in a worktree count toward the main project.
     for (const p of out) {
@@ -458,6 +906,15 @@ export function createProjects(app) {
       main.chatRunning = main.chatRunning || p.chatRunning;
     }
     return out;
+  }
+
+  // Every entry of both lists, the registry's and the app's own (marked mode: 'machine'): what the worktree code
+  // (pruning, Maintenance) reads, so a worktree finds its main project in either list.
+  function allEntries() {
+    return [
+      ...readRegistry().projects,
+      ...readMachineRepos().map((r) => ({ ...r, mode: MACHINE })),
+    ];
   }
 
   // The unfinished tasks of one repo for the combined view, without a context. Files and checks are left out.
@@ -488,14 +945,21 @@ export function createProjects(app) {
   function repoEntries() {
     const out = [];
     const seen = new Set();
-    const add = (id, root, worktreeOf) => {
+    const add = (id, root, worktreeOf, mode) => {
       if (seen.has(id)) return;
       seen.add(id);
-      out.push({ id, root, ...(worktreeOf ? { worktreeOf } : {}) });
+      out.push({
+        id,
+        root,
+        ...(worktreeOf ? { worktreeOf } : {}),
+        ...(mode === MACHINE ? { mode } : {}),
+      });
     };
     for (const e of readRegistry().projects) add(e.id, e.root, e.worktreeOf);
+    for (const e of readMachineRepos()) add(e.id, e.root, e.worktreeOf, MACHINE);
     for (const [id, root] of adopted) add(id, root);
-    for (const ctx of contexts.values()) if (ctx.mode === 'repo') add(ctx.id, ctx.repo.root);
+    for (const ctx of contexts.values())
+      if (ctx.mode === 'repo') add(ctx.id, ctx.repo.root, null, ctx.projectMode);
     return out;
   }
 
@@ -525,7 +989,7 @@ export function createProjects(app) {
     const entries = repoEntries();
     const known = new Set(entries.map((e) => e.id));
     for (const entry of entries) {
-      if (probeRepo(entry.root).state !== 'ok') continue;
+      if (probeRepo(entry.root, entry.mode).state !== 'ok') continue;
       const ctx = contexts.get(entry.id);
       const loaded = ctx && ctx.mode === 'repo';
       const sessions = sessionsOf(entry, known);
@@ -566,8 +1030,13 @@ export function createProjects(app) {
     const entries = repoEntries();
     const known = new Set(entries.map((e) => e.id));
     for (const entry of entries) {
-      if (probeRepo(entry.root).state !== 'ok') continue;
+      if (probeRepo(entry.root, entry.mode).state !== 'ok') continue;
       if (sessionsOf(entry, known).some((c) => c.id === chatId)) return { repoId: entry.id };
+    }
+    // No project has it: a folderless chat that has not moved (a moved one is in its project, found above).
+    if (app.desktop && isChatId(chatId)) {
+      const scratch = getScratchChat(chatId);
+      if (scratch && !scratch.movedTo) return { repoId: repoIdOf(chatId), scratch: true };
     }
     throw new HttpError(404, 'unknown-chat', 'No such chat');
   }
@@ -628,7 +1097,8 @@ export function createProjects(app) {
       let configError = null;
       let lock = null;
       if (p.state !== 'install') {
-        configError = (await configInfoOf({ root: p.root }, ctx, p.state)).configError;
+        configError = (await configInfoOf({ root: p.root, mode: p.mode }, ctx, p.state))
+          .configError;
         if (p.state !== 'missing') {
           const l = liveLock(p.root, app.port);
           if (l) lock = { pid: l.pid ?? null, port: l.port ?? null };
@@ -753,7 +1223,7 @@ export function createProjects(app) {
       scheduleChange();
       return { ok: true };
     }
-    const entry = findProject(id);
+    const entry = lookup(id);
     if (!entry && !ctx) throw new HttpError(404, 'unknown-repo', 'No such project');
     const root = entry ? entry.root : ctx.repo.root;
     const lock = liveLock(root, app.port);
@@ -761,7 +1231,9 @@ export function createProjects(app) {
       throw new HttpError(409, 'chat-running', 'A chat is running in this project. Stop it first.');
     if (ctx) await dispose(ctx);
     try {
-      unregisterProject(id);
+      // A machine project leaves repos.json only; its store and machine.json stay.
+      if (entry && entry.mode === MACHINE) removeMachineRepo(id);
+      else unregisterProject(id);
     } catch (e) {
       throw new HttpError(
         500,
@@ -778,7 +1250,7 @@ export function createProjects(app) {
 
   // The main checkout a context's worktree chats come from: its own, or (for a worktree context) the one it was made from.
   function mainOf(ctx) {
-    const entry = ctx.worktreeOf ? findProject(ctx.worktreeOf) : null;
+    const entry = ctx.worktreeOf ? findAnyProject(ctx.worktreeOf) : null;
     return entry ? { id: entry.id, root: entry.root } : { id: ctx.id, root: ctx.repo.root };
   }
 
@@ -787,8 +1259,9 @@ export function createProjects(app) {
   // -> { id, repoId }. A failure after the folder was made removes the worktree again.
   async function startWorktreeChat(ctx, { message, images }) {
     const main = mainOf(ctx);
+    const machine = ctx.projectMode === MACHINE;
     const chatId = crypto.randomUUID();
-    const wt = await createChatWorktree({ root: main.root, mainId: main.id, chatId });
+    const wt = await createChatWorktree({ root: main.root, mainId: main.id, chatId, machine });
     let wtCtx = null;
     try {
       wtCtx = await contextFor(wt.id);
@@ -806,16 +1279,24 @@ export function createProjects(app) {
       });
       return { id: chatId, repoId: wt.id };
     } catch (e) {
-      const entry = findProject(wt.id);
+      const entry = findAnyProject(wt.id);
       if (wtCtx) await dispose(wtCtx).catch(() => {});
-      if (entry) await removeChatWorktree(entry, main.root, { force: true }).catch(() => {});
+      if (entry)
+        await removeChatWorktree(entry, main.root, {
+          force: true,
+          unregister: unregisterOf(entry),
+        }).catch(() => {});
       scheduleChange();
       throw e;
     }
   }
 
+  // The unregister function for a worktree entry: the app's list for an app repo's worktree, else the registry.
+  const unregisterOf = (entry) => (entry.mode === MACHINE ? removeMachineRepo : unregisterProject);
+
   // GET /api/chats/new-info
   async function worktreeInfo(ctx) {
+    const machine = ctx.projectMode === MACHINE;
     const main = mainOf(ctx);
     let activeChats = 0;
     for (const c of contexts.values())
@@ -826,13 +1307,15 @@ export function createProjects(app) {
         c.chats.activeId()
       )
         activeChats++;
-    const check = await canCreate(main.root);
+    const check = await canCreate(main.root, { machine });
     const chatRunning = Boolean(ctx.chats.activeId());
     const checkoutDirty = !chatRunning && (await hasUncommitted(ctx.repo.root));
     return {
       activeChats,
       checkoutDirty,
-      worktreeWillBeCreated: (chatRunning || checkoutDirty) && check.ok,
+      // An app repo's new chat goes to a worktree only while another chat runs; the dirty-checkout rule is for
+      // committed repos.
+      worktreeWillBeCreated: (machine ? chatRunning : chatRunning || checkoutDirty) && check.ok,
       blocked: check.ok ? null : check.reason,
       base: check.base ? check.base.ref : '',
       copies: check.ok ? await envFilesOf(main.root) : [],
@@ -841,10 +1324,8 @@ export function createProjects(app) {
 
   // GET /api/worktrees
   async function listWorktrees() {
-    let { projects } = readRegistry();
-    await pruneMissing(projects);
-    projects = readRegistry().projects;
-    return listChatWorktrees(projects, (e) => {
+    await pruneMissing(allEntries());
+    return listChatWorktrees(allEntries(), (e) => {
       const ctx = contexts.get(e.id);
       if (ctx && ctx.chats && ctx.chats.activeId()) return 'active';
       return liveLock(e.root, app.port) ? 'active' : 'ended';
@@ -853,23 +1334,89 @@ export function createProjects(app) {
 
   // DELETE /api/worktrees/:repoId, and ending a chat with "also remove its worktree". Refused while a chat is active.
   async function removeWorktree(repoId, { force = false } = {}) {
-    const entry = findProject(repoId);
+    const entry = findAnyProject(repoId);
     if (!entry || !entry.chatWorktree)
       throw new HttpError(404, 'unknown-worktree', 'No such chat worktree');
     const ctx = contexts.get(repoId);
     const active = ctx && ctx.chats ? ctx.chats.activeId() : null;
     if (active || liveLock(entry.root, app.port))
       throw new HttpError(409, 'chat-active', 'End the chat first.', { chatId: active });
-    const main = findProject(entry.worktreeOf);
+    const main = findAnyProject(entry.worktreeOf);
     const mainRootPath = main ? main.root : path.dirname(entry.group || entry.root);
     await stopDevServersIn(entry.root).catch(() => {}); // a dev server running in it would hold the folder
-    const result = await removeChatWorktree(entry, mainRootPath, { force });
+    const result = await removeChatWorktree(entry, mainRootPath, {
+      force,
+      unregister: unregisterOf(entry),
+    });
     if (result.removed) {
       if (ctx) await dispose(ctx);
       app.serverLogger.log('worktree-removed', { id: repoId, root: entry.root, force });
       scheduleChange();
     }
     return result;
+  }
+
+  // ---------- opening a folder (the desktop app, and the install wizard's "Use without installing") ----------
+
+  // POST /api/projects/open { dir, mode? } -> { repoId, mode, root } when it is open, or { install: true, root, repoId }
+  // when the folder has no Shipline yet and the wizard must choose (committed install or the machine setup). A folder with
+  // committed Shipline is opened as that repo's own project (mode 'machine' on it is 409); a folder outside git is 400.
+  // This is the only place a machine project is registered.
+  async function openFolder(body) {
+    if (!body || typeof body.dir !== 'string' || !body.dir)
+      throw new HttpError(400, 'bad-request', 'dir is required');
+    if (!path.isAbsolute(body.dir))
+      throw new HttpError(400, 'bad-dir', 'dir must be an absolute path.');
+    if (body.mode !== undefined && body.mode !== MACHINE)
+      throw new HttpError(400, 'bad-request', "mode can only be 'machine'");
+    const dir = path.resolve(body.dir);
+    if (!isDirectory(dir)) throw new HttpError(400, 'bad-dir', `${dir} is not a directory.`);
+
+    const repoRoot = findRepoRoot(dir);
+    if (repoRoot) {
+      if (body.mode === MACHINE)
+        throw new HttpError(
+          409,
+          'committed-setup',
+          "This repo has Shipline committed; it uses the repo's own setup.",
+        );
+      const id = projectId(repoRoot);
+      if (
+        !registerQuietly(repoRoot, (m) => app.serverLogger.log('registry-warning', { message: m }))
+      )
+        adopted.set(id, repoRoot);
+      scheduleChange();
+      return { repoId: id, mode: 'repo', root: repoRoot };
+    }
+    const gitRoot = gitRootOf(dir);
+    if (!gitRoot) {
+      // initBlocked: the desktop app offers "Initialize git here" only when it is null (git-init-safety.mjs).
+      const blocked = initBlocked(dir);
+      throw new HttpError(400, 'not-git', NOT_GIT_MESSAGE, { dir, initBlocked: blocked });
+    }
+
+    const real = realRootOf(gitRoot);
+    const id = projectId(real);
+    const known = findMachineRepo(id);
+    if (known || body.mode === MACHINE) {
+      try {
+        ensureMachineSetup();
+        // Re-adding refreshes lastOpenedAt; the commands are detected again while they were never edited.
+        if (known) touchMachineRepo(id);
+        else addMachineRepo(real);
+        refreshMachineData(real);
+      } catch (e) {
+        throw new HttpError(500, 'machine-failed', `Could not set up this repo (${e.message})`);
+      }
+      // The install wizard's context for this folder gives way to the project (they share one id).
+      const wizard = contexts.get(id);
+      if (wizard && wizard.mode === 'install') contexts.delete(id);
+      app.serverLogger.log('opened', { id, root: real, mode: MACHINE });
+      scheduleChange();
+      return { repoId: id, mode: MACHINE, root: real };
+    }
+    const ctx = openInstall(real);
+    return { install: true, root: ctx.install.root, repoId: ctx.id };
   }
 
   // ---------- handoff ----------
@@ -900,7 +1447,14 @@ export function createProjects(app) {
     let id;
     let root = null;
     let installRoot = null;
-    if (repoRoot) {
+    const gitTop = repoRoot ? null : gitRootOf(dir);
+    const machineEntry = gitTop ? findMachineRepo(projectId(gitTop)) : null;
+    if (machineEntry) {
+      // Opened from the desktop app before: the same project, not the install wizard.
+      id = machineEntry.id;
+      root = machineEntry.root;
+      touchMachineRepo(id);
+    } else if (repoRoot) {
       root = repoRoot;
       id = projectId(repoRoot);
       if (
@@ -915,7 +1469,7 @@ export function createProjects(app) {
 
     let phone;
     if (body.remote === true) {
-      if (!repoRoot && readRegistry().projects.length === 0) {
+      if (!repoRoot && !machineEntry && readRegistry().projects.length === 0) {
         phone = {
           enabled: false,
           url: null,
@@ -937,7 +1491,7 @@ export function createProjects(app) {
       remote: body.remote === true,
     });
     scheduleChange();
-    const url = `http://127.0.0.1:${app.port}/?t=${app.auth.mintLoginToken()}#/${repoRoot ? 'new' : 'setup'}/${id}`;
+    const url = `http://127.0.0.1:${app.port}/?t=${app.auth.mintLoginToken()}#/${repoRoot || machineEntry ? 'new' : 'setup'}/${id}`;
     return { url, id, root, installRoot, version: app.uiVersion, ...(phone ? { phone } : {}) };
   }
 
@@ -948,10 +1502,20 @@ export function createProjects(app) {
     overview,
     remove,
     handoff,
+    openFolder,
+    lookup,
     listWorktrees,
     removeWorktree,
     // Serves a repo the registry could not record (see `adopted`).
     adopt: (id, root) => adopted.set(id, root),
+    // The global config changed (saved in the machine settings): every loaded machine project reads it again.
+    reloadMachineConfigs() {
+      for (const ctx of contexts.values())
+        if (ctx.mode === 'repo' && ctx.projectMode === MACHINE && ctx.repo) {
+          ctx.repo.reloadConfig();
+          if (ctx.watch) ctx.watch.refresh();
+        }
+    },
     // The context for an id if it is loaded (no creation), for the audit log.
     peek: (id) => contexts.get(id) || null,
     // After a start folder was registered or changed.
@@ -960,6 +1524,7 @@ export function createProjects(app) {
     // The server-wide routes.
     routes: () => [
       { method: 'GET', path: '/api/projects', handler: () => list() },
+      { method: 'POST', path: '/api/projects/open', handler: ({ body }) => openFolder(body) },
       {
         method: 'DELETE',
         path: '/api/projects/:repoId',
@@ -973,6 +1538,17 @@ export function createProjects(app) {
         path: '/api/chats/:chatId/repo',
         handler: ({ params }) => chatRepo(params.chatId),
       },
+      ...(app.desktop
+        ? [
+            { method: 'GET', path: '/api/chats-folderless', handler: () => folderlessList() },
+            { method: 'POST', path: '/api/chats-folderless', handler: () => newFolderless() },
+            {
+              method: 'DELETE',
+              path: '/api/chats-folderless/:id',
+              handler: ({ params }) => deleteFolderless(params.id),
+            },
+          ]
+        : []),
       { method: 'GET', path: '/api/health', handler: () => health() },
       ...usage.routes(),
       ...liveReviewRoutes(liveReview, auto),

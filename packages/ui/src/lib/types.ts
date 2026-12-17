@@ -42,9 +42,17 @@ export interface Status {
  */
 export type ProjectState = 'ok' | 'pre-1.0' | 'repo-newer' | 'missing' | 'install';
 
+/** How a project is set up: Shipline committed in the repo, or the desktop app's one setup on this machine (nothing in the repo). */
+export type ProjectMode = 'repo' | 'machine' | 'scratch';
+
 /** One entry of GET /api/projects (also the SSE `projects` event's data). */
 export interface Project {
   id: string;
+  /**
+   * 'machine': opened in the desktop app without installing. 'scratch': a chat without a folder, built by the app from its
+   * entry (never in the server's project list). Absent from older servers (a repo).
+   */
+  mode?: ProjectMode;
   root: string;
   /** The folder name. */
   name: string;
@@ -66,6 +74,8 @@ export interface Project {
   note?: string | null;
   /** The main project's id when this project is the git worktree of a parallel chat (hidden from pickers and cards). */
   worktreeOf?: string | null;
+  /** The desktop app only: Shipline is committed in this repo, so the CLI owns its setup (the app never edits it). */
+  managedByCli?: boolean;
 }
 
 export type WaitingReason = 'permission' | 'question' | 'error' | 'pr';
@@ -297,7 +307,16 @@ export interface SetupSkills {
   selected: string[];
 }
 
+/** GET /api/setup/allowed (and the answer of DELETE): the "Always allow in this repo" rules. */
+export interface AllowedRules {
+  rules: string[];
+  /** The file they live in, relative to the repo. */
+  file: string;
+}
+
 export interface SetupData {
+  /** 'machine': this project uses the global machine setup (its config is shared, its agents read-only). */
+  mode?: ProjectMode;
   config: SetupFile<ConfigModel>;
   agents: SetupAgents;
   skills: SetupSkills;
@@ -587,7 +606,9 @@ export interface ChatEvent extends Partial<RepoTagged> {
     | 'queue'
     | 'tools_cancelled'
     | 'dev'
-    | 'dev-log';
+    | 'dev-log'
+    | 'dev-auto'
+    | 'dev-command-needed';
   event?: unknown;
   /** The log's epoch and the entries this event created or changed (kinds `event`, `user`, `tools_cancelled`). */
   epoch?: string;
@@ -596,6 +617,8 @@ export interface ChatEvent extends Partial<RepoTagged> {
   ids?: string[];
   /** kind 'queue': the queued message after the change (null: none). */
   queue?: QueuedMessage | null;
+  /** kind 'event' of a result: the chat's total working time in ms, this turn included. */
+  activeMs?: number;
   /** kind 'busy': a turn started or ended, and when the running one started. */
   busy?: boolean;
   busySince?: string | null;
@@ -612,6 +635,13 @@ export interface ChatEvent extends Partial<RepoTagged> {
   embeddable?: boolean;
   exitCode?: number | null;
   lines?: string[];
+  /** kind 'dev' and 'dev-auto': a server Shipline didn't start (adopted), and one Claude's own attempt started. */
+  adopted?: boolean;
+  auto?: boolean;
+  /** kind 'dev-command-needed': the guessed command, the Bash call that asked, and where "remember" saves it. */
+  guess?: string;
+  toolUseId?: string;
+  saveTarget?: DevSaveTarget;
   /** kind 'orphans': the process group that still has members after Stop. */
   pgid?: number;
   /** kind 'task': the task folder this chat's session got bound to. */
@@ -745,9 +775,18 @@ export interface ShellEvent extends Partial<RepoTagged> {
 /** The Preview tab's dev server of one chat (GET, POST and DELETE /api/chats/<id>/dev). */
 export type DevState = 'none' | 'stopped' | 'starting' | 'running' | 'no-url' | 'crashed';
 
+/** Where a confirmed dev command is remembered: machine.json, this app's override, or the committed config.yml (Setup's save). */
+export type DevSaveTarget = 'machine' | 'app' | 'config';
+
 export interface DevServer {
   /** `commands.dev` of the chat's checkout ('' when none is set). */
   command: string;
+  /** The app-local dev command (desktop app, committed repos), '' when none. */
+  override?: string;
+  /** A server that was already running: Shipline shows it but didn't start it and never stops it (no log). */
+  adopted?: boolean;
+  /** Started because Claude tried to start the dev server. */
+  auto?: boolean;
   state: DevState;
   url: string | null;
   /** False when the app sends headers that stop a browser from framing it (no point in the embed). */
@@ -759,7 +798,14 @@ export interface DevServer {
 }
 
 /** What the chat store keeps of a dev server: the state and its log lines (SSE `dev` and `dev-log`, or a fetch). */
-export type DevLive = Omit<DevServer, 'command'>;
+export type DevLive = Omit<DevServer, 'command' | 'override'>;
+
+/** Claude tried to start the dev server and no command is set: the card asks (SSE `dev-command-needed`). */
+export interface DevCommandNeeded {
+  guess: string;
+  toolUseId?: string;
+  saveTarget: DevSaveTarget;
+}
 
 // --- Chat (Phase 2) ---
 
@@ -778,6 +824,8 @@ export interface ChatSummary {
   busy?: boolean;
   /** ISO time the running turn started; null when no turn runs. */
   busySince?: string | null;
+  /** The summed duration of the chat's turns in ms (GET /api/chats/<id> only): the header's total working time. */
+  activeMs?: number;
   /** The project id of the git worktree this chat runs in (set for worktree chats). */
   worktree_id?: string;
   /** This chat's worktree was removed. */
@@ -803,6 +851,67 @@ export interface ChatDetail {
   unavailable?: boolean;
   /** The chat's tasks, oldest first, finished ones included. */
   tasks?: Task[];
+}
+
+/** GET .../chats/<id>/anchors: one per message you sent, loaded or not. `id` is the timeline's `data-anchor`. */
+export interface ChatAnchor {
+  id: string;
+  /** The first 3 lines of the message (about 240 characters at most), or "Image". */
+  label: string;
+  /** ISO time it was sent; null when the transcript has none. */
+  at: string | null;
+}
+
+export type AgentState = 'running' | 'finished' | 'failed' | 'stopped';
+
+/** One agent of a chat, read from Claude Code's own files (GET .../chats/<id>/agents; the `agents` SSE event carries the list). */
+export interface ChatAgent {
+  agentId: string;
+  /** The Task/Agent tool call that started it: the timeline item it belongs to. */
+  toolUseId: string | null;
+  type: string;
+  description: string;
+  background: boolean;
+  model: string | null;
+  finished: boolean;
+  startedAt: string | null;
+  lastActivityAt: string | null;
+  steps: number;
+  /** Its latest tool call. */
+  current: { tool: string; summary: string } | null;
+  state: AgentState;
+}
+
+/** SSE `agents`: a chat's agent list after a change. */
+export interface ChatAgentsEvent extends Partial<RepoTagged> {
+  chatId: string;
+  agents: ChatAgent[];
+}
+
+/** One step of an agent: a tool call with its input and (cut) result, or its own text. */
+export type AgentStep =
+  | {
+      kind: 'tool';
+      index: number;
+      tool: string;
+      input: unknown;
+      /** Cut to 20 lines when `truncated`; `lineCount` is the full length. */
+      result?: string;
+      truncated?: boolean;
+      lineCount?: number;
+      isError: boolean;
+      at?: string;
+    }
+  | { kind: 'text'; index: number; text: string; at?: string };
+
+/** GET .../chats/<id>/agents/<agentId>: the agent's prompt and a page of its steps. */
+export interface AgentSteps {
+  prompt: string | null;
+  steps: AgentStep[];
+  total: number;
+  hasEarlier: boolean;
+  /** False when the agent has no transcript file ("Steps unavailable"). */
+  available: boolean;
 }
 
 /** GET .../chats/<id>/events?since=<version>&epoch=<epoch> (410 `gap` when the client has to refetch the page). */
@@ -850,11 +959,60 @@ export interface PromptEvent extends Partial<RepoTagged> {
   rule?: string | null;
   /** 'plan' or 'commit' when this is one of Shipline's two fixed questions (the server compares the text). */
   fixed?: 'plan' | 'commit' | null;
+  /**
+   * 'project': a "Create a project" card of a folderless chat (`input` is { name, reason }). `offer` is true when the header
+   * button opened it, so no Claude call waits on it. Absent on a permission or question prompt.
+   */
+  kind?: 'project';
+  offer?: boolean;
 }
 
 export interface PromptResolvedEvent extends Partial<RepoTagged> {
   id: string;
-  outcome: 'allow' | 'deny' | 'timeout';
+  outcome: 'allow' | 'deny' | 'timeout' | 'created' | 'declined' | 'replaced';
+}
+
+// --- Chats without a folder (the desktop app) ---
+
+/** One entry of GET /api/chats-folderless. */
+export interface FolderlessChat {
+  id: string;
+  /** The context id of the chat: `chat-<id>`. */
+  repoId: string;
+  /** '' until the first message. */
+  title: string;
+  createdAt: string | null;
+  running: boolean;
+  waiting: number;
+  /** Set once the chat became a project: where it continues. */
+  movedTo: { repoId: string; root: string; chatId: string; at: string; name: string } | null;
+}
+
+export interface FolderlessList {
+  chats: FolderlessChat[];
+  /** Where the "Create a project" card starts: the last location used, else ~/Projects or ~/Documents. */
+  projectsLocation: string;
+}
+
+/** POST /api/repos/chat-<id>/project/create. */
+export interface CreateProjectBody {
+  name: string;
+  parent: string;
+  identity?: { name: string; email: string };
+  /** The card being answered (a Claude call waiting on it is answered `created`). */
+  promptId?: string;
+}
+
+export interface CreateProjectResult {
+  repoId: string;
+  chatId: string;
+  root: string;
+  /**
+   * 'resume': the same chat continues in the project; 'brief': a new chat there starts from a brief; 'kept': nothing could be
+   * carried over, so the new chat starts empty and the folderless chat stays under Chats (`chatId` is then the folderless chat's
+   * own id when not even an empty chat could start in the project).
+   */
+  mode: 'resume' | 'brief' | 'kept';
 }
 
 // --- Install screen ---
@@ -948,6 +1106,10 @@ export interface Preferences {
   palette: PaletteId;
   /** The editor the chat's "Open in" button uses. */
   editor: EditorId;
+  /** The desktop app's first-run flow was completed (only present once it is). */
+  onboardingCompleted?: boolean;
+  /** The folder the last new project was made in (only present while it is set and still exists). */
+  projectsLocation?: string;
 }
 
 export type UsageRange = 'today' | '7d' | '30d' | 'all';
@@ -1177,3 +1339,91 @@ export interface LiveReviewEvent {
 
 /** The editors the "Open in" button knows, as their URL scheme. */
 export type EditorId = 'vscode' | 'cursor' | 'windsurf' | 'vscode-insiders';
+
+/** POST /api/projects/open: the folder is open, or needs the install wizard's choice. */
+export type OpenFolderResult =
+  | { repoId: string; mode: ProjectMode; root: string }
+  | { install: true; root: string; repoId: string };
+
+/** A tool's state on this machine (the desktop app's accounts & tools). */
+export type ClaudeState = 'ok' | 'missing' | 'too-old' | 'signed-out';
+
+/** GET /api/accounts (desktop app only): what is installed and signed in, and the job in progress. */
+export interface AccountsStatus {
+  claude: {
+    state: ClaudeState;
+    version: string | null;
+    minVersion: string;
+    account: string | null;
+  };
+  git: { state: 'ok' | 'missing'; version: string | null };
+  gh: {
+    state: 'ok' | 'missing' | 'signed-out';
+    version: string | null;
+    user: string | null;
+    /** `app`: downloaded by Shipline (it can sign out); `system`: the user's own gh. */
+    source: 'system' | 'app' | null;
+  };
+  jira: {
+    state: 'ok' | 'missing' | 'needs-auth' | 'failed';
+    /** The Claude Code server it is connected through (for example `claude.ai Atlassian`). */
+    via: string | null;
+    /** Shipline added it (so Shipline may remove it). */
+    ownedByApp: boolean;
+  };
+  job: { tool: AccountTool; action: string; phase: 'running'; startedAt: string } | null;
+}
+
+export type AccountTool = 'claude' | 'git' | 'gh' | 'jira';
+export type AccountAction = 'install' | 'login' | 'update' | 'logout' | 'connect' | 'disconnect';
+
+/** The SSE event `accounts`: a job's progress. `log` (the last output lines) comes only with `failed`. */
+export interface AccountsEvent {
+  tool: AccountTool;
+  action: AccountAction;
+  phase: 'running' | 'done' | 'failed' | 'cancelled';
+  message: string;
+  /** While running: GitHub's one-time code. With `failed`: a short reason code (`offline`, `checksum`, ...). */
+  code?: string;
+  /** A page to open: the browser sign-in, or GitHub's device page. */
+  url?: string;
+  log?: string;
+}
+
+/** GET /api/machine/settings: the one config.yml and rules.md the desktop app applies to every repo opened without installing. */
+export interface MachineSettings {
+  /** The machine folder. */
+  dir: string;
+  config: SetupFile<ConfigModel>;
+  /** `raw` and `hash` are null when the file is missing. */
+  rules: { kind: 'rules'; raw: string | null; hash: string | null };
+}
+
+/** One file of a machine-settings save or preview: the config model, or the whole rules text. */
+export type MachineSettingsEntry =
+  | { kind: 'config'; model: ConfigModel; baseHash: string | null }
+  | { kind: 'rules'; text: string; baseHash: string | null };
+
+/** The commands of a machine project (a subset of config.yml's `commands`). */
+export type MachineCommands = Record<'test' | 'lint' | 'build' | 'dev', string>;
+
+/** GET /api/projects/:repoId/machine. */
+export interface MachineRepo {
+  commands: MachineCommands;
+  /** What detection finds now. */
+  detected: MachineCommands;
+  commandsEdited: boolean;
+  terminal: boolean;
+  /** The terminal toggle is on but .claude/settings.local.json no longer has it. */
+  terminalApplied: boolean;
+}
+
+/** PUT /api/projects/:repoId/machine/terminal with `preview: true`. */
+export interface TerminalPreview {
+  on: boolean;
+  file: string;
+  diff: DiffHunk[];
+  deleted: boolean;
+  exclude: { file: string; line: string } | null;
+  note: string | null;
+}

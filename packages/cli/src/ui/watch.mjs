@@ -5,6 +5,7 @@ import path from 'node:path';
 import { stateDir } from '../store.mjs';
 import { git } from './git.mjs';
 import { log } from './log.mjs';
+import { configFileOf } from './repo.mjs';
 import { collectTasks, tasksBase } from './tasks.mjs';
 
 const DEBOUNCE_MS = 300;
@@ -24,7 +25,7 @@ function mtime(file) {
 }
 
 // A string that changes when a task folder, a manifest, a task file, the git index/HEAD or config.yml does.
-function pollSignature(root, taskBases, gitDir) {
+function pollSignature(root, taskBases, gitDir, configFile) {
   const parts = [];
   for (const base of taskBases) {
     try {
@@ -49,7 +50,7 @@ function pollSignature(root, taskBases, gitDir) {
       `index:${mtime(path.join(gitDir, 'index'))}`,
       `HEAD:${mtime(path.join(gitDir, 'HEAD'))}`,
     );
-  const config = mtime(path.join(root, '.shipline', 'config.yml'));
+  const config = mtime(configFile || path.join(root, '.shipline', 'config.yml'));
   parts.push(`config:${config}`);
   return { text: parts.join('\n'), config };
 }
@@ -59,6 +60,7 @@ function pollSignature(root, taskBases, gitDir) {
 // event. On a startup throw or any later 'error' event (ENOSPC on Linux) it switches to polling and calls
 // opts.onFallback(reason). Returns { mode, close }; `mode` is 'watch' or 'poll'.
 // opts.taskBases(): the absolute task folders to watch (the store's tasks/), read on every poll. The store folders live outside the repo, so they are watched separately.
+// opts.configFile: the config.yml to watch when it isn't the repo's own .shipline/config.yml (a machine project's global one).
 export async function watchRepo(root, onChange, opts = {}) {
   const handle = { mode: 'watch', close: () => {} };
   const watchers = [];
@@ -96,10 +98,10 @@ export async function watchRepo(root, onChange, opts = {}) {
     handle.mode = 'poll';
     log('watch-fallback', { reason });
     if (opts.onFallback) opts.onFallback(reason);
-    let last = pollSignature(root, bases(), gitDir);
+    let last = pollSignature(root, bases(), gitDir, opts.configFile);
     let lastStatus = Date.now();
     pollTimer = setInterval(() => {
-      const sig = pollSignature(root, bases(), gitDir);
+      const sig = pollSignature(root, bases(), gitDir, opts.configFile);
       const now = Date.now();
       let changed = false;
       if (sig.config !== last.config) configChanged = changed = true;
@@ -135,6 +137,20 @@ export async function watchRepo(root, onChange, opts = {}) {
     }
     mkdirSync(stateDir(root), { recursive: true });
     add(stateDir(root), false, () => true);
+    if (opts.configFile) {
+      const dir = path.dirname(opts.configFile);
+      const base = path.basename(opts.configFile);
+      if (existsSync(dir)) {
+        const w = watch(dir, { recursive: false }, (_event, name) => {
+          if (name && String(name) === base) {
+            configChanged = true;
+            fire();
+          }
+        });
+        w.on('error', (e) => startPolling(e && e.code ? e.code : String(e && e.message)));
+        watchers.push(w);
+      }
+    }
   } catch (e) {
     startPolling(e && e.code ? e.code : String(e && e.message));
   }
@@ -176,7 +192,13 @@ export async function startTaskWatch(app) {
         if (info.configChanged) configChanged = true;
         refresh();
       },
-      { onFallback, taskBases },
+      {
+        onFallback,
+        taskBases,
+        ...(app.repo.mode === 'machine'
+          ? { configFile: configFileOf(app.repo.root, 'machine') }
+          : {}),
+      },
     );
   };
 

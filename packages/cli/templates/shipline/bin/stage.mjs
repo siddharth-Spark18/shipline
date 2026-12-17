@@ -26,7 +26,7 @@ import {
   FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, STEPS, TASK_TYPES, MANIFEST_VERSION,
   PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
   normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
-  findRoot, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
+  findRoot, isMachineMode, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
   fingerprint, scopeOf, scopeText, listOpenTasks, listAllTasks, currentBranch, bindSession, writeOwner,
   activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, newSteps, moveToStep, skipStep, finishTask, logStepEvent,
   stepById, stepRules, taskDocPaths, stepDocument, devServerFor,
@@ -57,7 +57,7 @@ function parseArgs(argv) {
 const { pos, flags } = parseArgs(process.argv.slice(2));
 const cmd = pos[0];
 const root = findRoot(process.cwd());
-if (!root) die('no .shipline/config.yml found. Run `npx @forgeyard/shipline init` first.');
+if (!root) die(isMachineMode() ? 'this folder is not inside a git repository.' : 'no .shipline/config.yml found. Run `npx @forgeyard/shipline init` first.');
 
 let cfg;
 try {

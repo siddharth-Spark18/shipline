@@ -8,7 +8,7 @@ import { AppearanceCard } from '@/pages/setup/appearance-card';
 import { railCounts } from '@/pages/setup/guardrails-section';
 import { isConfigDirty } from '@/pages/setup/config-edits';
 import { useIsMobile } from '@/hooks/use-mobile';
-import { useRemote, useWorktrees } from '@/lib/queries';
+import { useAllowedRules, useMachineRepo, useRemote, useWorktrees } from '@/lib/queries';
 import { setupSubHash, type SetupSub } from '@/lib/routes';
 import type { ConfigModel, SetupData } from '@/lib/types';
 
@@ -93,7 +93,11 @@ function HubCard({
 /** The hub while the setup files load. */
 export function SetupHubSkeleton() {
   return (
-    <div className="grid gap-3 md:grid-cols-3" aria-busy="true" aria-label="Loading setup">
+    <div
+      className="grid gap-3 md:grid-cols-3 xl:grid-cols-4"
+      aria-busy="true"
+      aria-label="Loading setup"
+    >
       {Array.from({ length: 6 }, (_, i) => (
         <Skeleton key={i} className="h-32 rounded-xl" />
       ))}
@@ -111,6 +115,8 @@ export function SetupHub({
   config,
   readOnly,
   readOnlyMessage,
+  managedByCli = false,
+  machine = false,
   startingChat,
   onRunSetup,
 }: {
@@ -121,12 +127,17 @@ export function SetupHub({
   readOnly: boolean;
   /** Why the repo is read-only (the server's version text), or null for the generic one. */
   readOnlyMessage: string | null;
+  /** The desktop app, and Shipline is committed in this repo: the CLI owns the setup. */
+  managedByCli?: boolean;
+  /** A machine project: its commands are the repo's own, and its agents come with the app. */
+  machine?: boolean;
   startingChat: boolean;
   onRunSetup: () => void;
 }) {
   const mobile = useIsMobile();
   const remote = useRemote();
   const worktrees = useWorktrees();
+  const allowed = useAllowedRules();
 
   const rails = railCounts(config);
   const protectedPaths = config?.protected_paths?.length ?? 0;
@@ -135,7 +146,9 @@ export function SetupHub({
     (config?.rails_commands?.migrate?.length ?? 0) +
     (config?.rails_commands?.install_packages?.length ?? 0);
 
-  const commands = (['test', 'lint', 'build'] as const).filter((k) => !!config?.commands?.[k]);
+  const machineRepo = useMachineRepo(repoId, machine);
+  const commandSource = machine ? machineRepo.data?.commands : config?.commands;
+  const commands = (['test', 'lint', 'build'] as const).filter((k) => !!commandSource?.[k]);
 
   const shiplineInstalled = data.agents.shipline.filter((a) => a.installed && !a.excluded).length;
   const own =
@@ -173,7 +186,7 @@ export function SetupHub({
         title="Agents & skills"
         mobile={mobile}
         value={shiplineInstalled + own}
-        detail={`${shiplineInstalled} Shipline ${shiplineInstalled === 1 ? 'agent' : 'agents'} installed, ${own} of yours`}
+        detail={`${shiplineInstalled} Shipline ${shiplineInstalled === 1 ? 'agent' : 'agents'} ${machine ? 'from the app' : 'installed'}, ${own} of yours`}
       />
       <HubCard
         repoId={repoId}
@@ -190,6 +203,14 @@ export function SetupHub({
                 : 'Off, Tailscale needs attention'
             : 'Checking'
         }
+      />
+      <HubCard
+        repoId={repoId}
+        to={{ page: 'allowed' }}
+        title="Allowed commands"
+        mobile={mobile}
+        value={allowed.data ? plural(allowed.data.rules.length, 'rule') : '...'}
+        detail="Commands you always allow in this repo"
       />
       <HubCard
         repoId={repoId}
@@ -221,21 +242,31 @@ export function SetupHub({
           </Button>
         </AlertDescription>
       </Alert>
-      {readOnly && (
+      {managedByCli ? (
         <Alert>
-          <AlertTitle>This repo is read-only here</AlertTitle>
+          <AlertTitle>Managed by the Shipline CLI in this repo</AlertTitle>
           <AlertDescription>
-            {readOnlyMessage ??
-              'It was set up with a different Shipline than this UI, so nothing can be saved from this page.'}{' '}
-            The cards still open so you can look around.
+            Shipline is committed in this repo, so chats here use the repo&apos;s own setup. The
+            cards open so you can look around; changing it is done with the Shipline CLI.
           </AlertDescription>
         </Alert>
+      ) : (
+        readOnly && (
+          <Alert>
+            <AlertTitle>This repo is read-only here</AlertTitle>
+            <AlertDescription>
+              {readOnlyMessage ??
+                'It was set up with a different Shipline than this UI, so nothing can be saved from this page.'}{' '}
+              The cards still open so you can look around.
+            </AlertDescription>
+          </Alert>
+        )
       )}
 
       {mobile ? (
         <div className="overflow-hidden rounded-xl border bg-card">{cards}</div>
       ) : (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">{cards}</div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-4">{cards}</div>
       )}
 
       <AppearanceCard />

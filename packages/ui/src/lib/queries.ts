@@ -1,13 +1,29 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ApiError, accessIssueStore, api, getCurrentRepo, type UsageQuery } from '@/lib/api';
+import {
+  ApiError,
+  accessIssueStore,
+  api,
+  getCurrentRepo,
+  isScratchRepo,
+  type UsageQuery,
+} from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import type {
   AccessIssue,
+  AllowedRules,
+  AccountAction,
+  AccountTool,
+  AccountsEvent,
+  AccountsStatus,
+  ChatAgent,
+  ChatAnchor,
   ChatListItem,
   ClaimBody,
   EditorId,
+  FolderlessList,
+  MachineRepo,
   NewChatInfo,
   Preferences,
   Project,
@@ -26,12 +42,12 @@ import type {
 
 /** Kept fresh by SSE `tasks` events; the first load comes from GET /api/tasks. */
 export function useTasks() {
-  // Off where no repo is selected (All projects, Usage).
+  // Off where no repo is selected (All projects, Usage), and in a chat without a folder (it has no tasks).
   return useQuery({
     queryKey: queryKeys.tasks,
     queryFn: api.tasks,
     staleTime: Infinity,
-    enabled: getCurrentRepo() !== null,
+    enabled: getCurrentRepo() !== null && !isScratchRepo(getCurrentRepo()),
   });
 }
 
@@ -44,7 +60,7 @@ export function useTickets(enabled = true) {
     queryKey: queryKeys.tickets,
     queryFn: api.tickets,
     staleTime: Infinity,
-    enabled: enabled && getCurrentRepo() !== null,
+    enabled: enabled && getCurrentRepo() !== null && !isScratchRepo(getCurrentRepo()),
   });
 }
 
@@ -55,7 +71,7 @@ export function useJiraSite(enabled = true): string | null {
     queryFn: api.ticketsPeek,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
-    enabled: enabled && getCurrentRepo() !== null,
+    enabled: enabled && getCurrentRepo() !== null && !isScratchRepo(getCurrentRepo()),
   });
   return data?.site ?? null;
 }
@@ -182,6 +198,38 @@ export function useSessionUsage(repoId: string, sessionId: string, live = false)
     queryFn: () => api.usageSession(repoId, sessionId),
     staleTime: 30_000,
     refetchInterval: live ? 30_000 : false,
+  });
+}
+
+/** Every message you sent in the chat, loaded or not: the minimap's ticks. Refetched when a user entry arrives (lib/events.ts). */
+export function useChatAnchors(chatId: string | null) {
+  return useQuery<{ anchors: ChatAnchor[] }>({
+    queryKey: queryKeys.chatAnchors(chatId ?? ''),
+    queryFn: () => api.chatAnchors(chatId as string),
+    enabled: chatId !== null,
+    staleTime: 30_000,
+  });
+}
+
+/** The chat's agents, running ones first. The SSE `agents` event keeps it live; no polling here. */
+export function useChatAgents(chatId: string | null) {
+  return useQuery<{ agents: ChatAgent[] }>({
+    queryKey: queryKeys.chatAgents(chatId ?? ''),
+    queryFn: () => api.chatAgents(chatId as string),
+    enabled: chatId !== null,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** One agent's prompt and latest page of steps, read when its row is open. Refetched when the `agents` event arrives. */
+export function useAgentSteps(chatId: string, agentId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.chatAgentSteps(chatId, agentId),
+    queryFn: () => api.chatAgentSteps(chatId, agentId),
+    enabled,
+    staleTime: 5_000,
+    retry: false,
   });
 }
 
@@ -361,6 +409,20 @@ export function useOverview() {
   return useQuery({ queryKey: queryKeys.overview, queryFn: api.overview, staleTime: 5_000 });
 }
 
+/**
+ * GET /api/chats-folderless: the desktop app's chats without a folder, and where a new project starts. Kept fresh by the SSE
+ * `chats-folderless` event. Only asked in the desktop app.
+ */
+export function useFolderlessChats(enabled = true) {
+  return useQuery<FolderlessList>({
+    queryKey: queryKeys.folderless,
+    queryFn: api.folderlessChats,
+    staleTime: Infinity,
+    enabled,
+    retry: false,
+  });
+}
+
 /** GET /api/chats: every chat of every project. Kept fresh by the SSE `chats` event. */
 export function useAllChats() {
   return useQuery<ChatListItem[]>({
@@ -382,6 +444,16 @@ export function useNewChatInfo(enabled = true) {
     staleTime: 10_000,
     refetchOnWindowFocus: false,
     enabled: enabled && repoId !== null,
+  });
+}
+
+/** GET /api/setup/allowed: the repo's "Always allow in this repo" rules. Re-read on open and after each Remove. */
+export function useAllowedRules(enabled = true) {
+  return useQuery<AllowedRules>({
+    queryKey: queryKeys.allowed,
+    queryFn: api.allowedRules,
+    staleTime: 0,
+    enabled: enabled && getCurrentRepo() !== null,
   });
 }
 
@@ -467,4 +539,76 @@ export function useRepoRoot(): string | null {
     staleTime: Infinity,
   });
   return (repoId && data?.find((p) => p.id === repoId)?.root) || null;
+}
+
+/**
+ * GET /api/accounts: claude, git, gh and Jira (the desktop app only). Fresh for a minute, so a window focus refetches it at
+ * most that often; an `accounts` event that ends a job refetches it at once (lib/events.ts).
+ */
+export function useAccounts(enabled: boolean) {
+  return useQuery<AccountsStatus>({
+    queryKey: queryKeys.accounts,
+    queryFn: () => api.accounts(),
+    enabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+/** The last `accounts` event: the running job's message, the one-time code, or how it ended. null before any. */
+export function useAccountsJob(): AccountsEvent | null {
+  const { data } = useQuery<AccountsEvent | null>({
+    queryKey: queryKeys.accountsJob,
+    queryFn: () => null,
+    staleTime: Infinity,
+    gcTime: Infinity,
+    enabled: false,
+    initialData: null,
+  });
+  return data ?? null;
+}
+
+/** Starts an accounts action. A 409 `busy` is said in a toast; the job's own progress comes from `useAccountsJob`. */
+export function useAccountAction() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ tool, action }: { tool: AccountTool; action: AccountAction }) =>
+      api.accountAction(tool, action),
+    onSuccess: (_r, { tool, action }) => {
+      const starting: AccountsEvent = { tool, action, phase: 'running', message: 'Starting…' };
+      queryClient.setQueryData<AccountsEvent | null>(queryKeys.accountsJob, starting);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accounts });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't start that. Try again."),
+  });
+}
+
+/** Saves `onboardingCompleted` (the desktop app's first-run flow is over). */
+export function useCompleteOnboarding() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.setPreferences({ onboardingCompleted: true }),
+    onSuccess: (saved) => queryClient.setQueryData(queryKeys.preferences, saved),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't save that. Try again."),
+  });
+}
+
+/** GET /api/preferences (the palette, the editor, whether the first-run flow was completed). */
+export function usePreferences(enabled = true) {
+  return useQuery<Preferences>({
+    queryKey: queryKeys.preferences,
+    queryFn: api.preferences,
+    staleTime: Infinity,
+    enabled,
+  });
+}
+
+/** GET /api/projects/:repoId/machine: a machine project's commands and terminal toggle. */
+export function useMachineRepo(repoId: string, enabled = true) {
+  return useQuery<MachineRepo>({
+    queryKey: ['machine-repo', repoId],
+    queryFn: () => api.machineRepo(repoId),
+    enabled,
+    staleTime: 0,
+  });
 }

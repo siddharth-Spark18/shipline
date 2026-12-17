@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import { cn } from 'cn';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,6 +13,7 @@ import {
   useTaskUsage,
 } from '@/lib/queries';
 import { USAGE_HASH, chatHash, usageViewHash } from '@/lib/routes';
+import { pageDetail } from '@/lib/layout';
 import { fmtCost, fmtTokens, fmtWhen, totalTokens } from '@/lib/usage';
 import type {
   UsageFilters,
@@ -192,6 +194,16 @@ function Table({
   );
 }
 
+/** From 1400px the summary (the totals) stands in a column beside the tables and the transcript. */
+function Split({ summary, children }: { summary: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4 min-[1400px]:grid min-[1400px]:grid-cols-[360px_minmax(0,1fr)] min-[1400px]:items-start">
+      <div className="min-[1400px]:sticky min-[1400px]:top-4">{summary}</div>
+      <div className="flex min-w-0 flex-col gap-4">{children}</div>
+    </div>
+  );
+}
+
 function Frame({
   title,
   badges,
@@ -206,7 +218,7 @@ function Frame({
   children: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 p-4">
+    <div className={cn('mx-auto flex flex-col gap-4 p-4', pageDetail)}>
       <div className="flex flex-col gap-2">
         <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
           <a href={USAGE_HASH}>
@@ -291,8 +303,7 @@ function TaskPage({ repoId, slug }: { repoId: string; slug: string }) {
           No usage recorded for this task.
         </p>
       ) : (
-        <>
-          <Totals t={d.totals} toolCalls={sumCalls(d.byStep)} />
+        <Split summary={<Totals t={d.totals} toolCalls={sumCalls(d.byStep)} stacked />}>
           <Table
             title="By step"
             rows={d.byStep}
@@ -326,7 +337,7 @@ function TaskPage({ repoId, slug }: { repoId: string; slug: string }) {
               />
             ))}
           </section>
-        </>
+        </Split>
       )}
     </Frame>
   );
@@ -371,8 +382,7 @@ function SessionPage({ repoId, sessionId }: { repoId: string; sessionId: string 
           No usage recorded for this session.
         </p>
       ) : (
-        <>
-          <Totals t={d.totals} toolCalls={sumCalls(d.byAgent)} />
+        <Split summary={<Totals t={d.totals} toolCalls={sumCalls(d.byAgent)} stacked />}>
           <Table
             title="By agent"
             rows={d.byAgent}
@@ -396,7 +406,7 @@ function SessionPage({ repoId, sessionId }: { repoId: string; sessionId: string 
               detail={`${fmtTokens(totalTokens(d.totals))} tokens · ${fmtCost(d.totals.costUsd)}`}
             />
           </section>
-        </>
+        </Split>
       )}
     </Frame>
   );

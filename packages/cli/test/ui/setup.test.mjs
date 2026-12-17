@@ -712,3 +712,46 @@ describe('guardrails', () => {
 function spawnGuard(root, payload) {
   return run(HOOK_NODE, [path.join(root, '.shipline', 'bin', 'guard.mjs')], { cwd: root, input: JSON.stringify(payload) });
 }
+
+// 4.0.0 plan A: the Allowed commands page (permissions.allow of .claude/settings.local.json).
+describe('GET / DELETE /api/setup/allowed', () => {
+  const localFile = () => path.join(dir, '.claude', 'settings.local.json');
+  const writeLocal = (obj) => {
+    mkdirSync(path.dirname(localFile()), { recursive: true });
+    writeFileSync(localFile(), JSON.stringify(obj, null, 2) + '\n');
+  };
+  after(() => rmSync(localFile(), { force: true }));
+
+  test('lists the rules, removes one, keeps the rest of the file; an unknown rule is removed false', async () => {
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'true' }] }] };
+    writeLocal({ hooks, permissions: { allow: ['Edit', 'Bash(git status:*)'] } });
+
+    let r = await api(ui, 'GET', '/api/setup/allowed');
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { rules: ['Edit', 'Bash(git status:*)'], file: '.claude/settings.local.json' });
+
+    r = await api(ui, 'DELETE', '/api/setup/allowed', { body: { rule: 'Edit' } });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { removed: true, rules: ['Bash(git status:*)'] });
+    assert.deepEqual(JSON.parse(readFileSync(localFile(), 'utf8')), { hooks, permissions: { allow: ['Bash(git status:*)'] } });
+
+    r = await api(ui, 'DELETE', '/api/setup/allowed', { body: { rule: 'Nope' } });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json, { removed: false, rules: ['Bash(git status:*)'] });
+  });
+
+  test('no file: an empty list; DELETE without a rule: 400; invalid JSON: 409 local-settings-invalid', async () => {
+    rmSync(localFile(), { force: true });
+    let r = await api(ui, 'GET', '/api/setup/allowed');
+    assert.deepEqual(r.json.rules, []);
+
+    r = await api(ui, 'DELETE', '/api/setup/allowed', { body: {} });
+    assert.equal(r.status, 400, r.text);
+
+    mkdirSync(path.dirname(localFile()), { recursive: true });
+    writeFileSync(localFile(), '{ nope');
+    r = await api(ui, 'GET', '/api/setup/allowed');
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.json.error.code, 'local-settings-invalid');
+  });
+});

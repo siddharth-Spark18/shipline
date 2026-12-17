@@ -34,7 +34,7 @@ function packFiles() {
 describe('package.json', () => {
   test('name, version, bin and files', () => {
     assert.equal(pkg.name, '@forgeyard/shipline');
-    assert.equal(pkg.version, '3.1.0');
+    assert.equal(pkg.version, '4.0.0');
     assert.deepEqual(pkg.bin, { shipline: 'bin/shipline.mjs' });
     // npm adds LICENSE on its own but not CHANGELOG.md; both are listed (1.0 plan, item 1-2).
     for (const f of ['bin', 'src', 'templates', 'ui-dist', 'CHANGELOG.md', 'LICENSE']) assert.ok(pkg.files.includes(f), f);
@@ -243,9 +243,17 @@ describe('known-hashes.json', () => {
       assert.ok(Object.values(KNOWN[p]).includes('2.2.0'), `${p} keeps its 2.2.0 hash`);
     }
     assert.ok(Object.values(KNOWN['.claude/skills/shipline-workflow/rules.md']).includes('3.0.0'), 'rules.md keeps its 3.0.0 hash');
-    // The templates 3.1 changed (PR follow-up, step log) are recorded as 3.1.0.
+    // The templates 3.1 changed (PR follow-up, step log) keep their 3.1.0 hash; the ones 4.0 left alone are still current at 3.1.0.
     for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/record-answer.mjs', '.claude/skills/shipline-workflow/SKILL.md', '.claude/skills/shipline-workflow/rules.md']) {
+      assert.ok(Object.values(KNOWN[p]).includes('3.1.0'), `${p} keeps its 3.1.0 hash`);
+    }
+    for (const p of ['.shipline/bin/record-answer.mjs', '.claude/skills/shipline-workflow/rules.md']) {
       assert.equal(KNOWN[p][current[p]], '3.1.0', p);
+    }
+    // The templates 4.0 changed (machine mode for the desktop app; the guard's dev-server catch, plan D; SKILL.md's note on
+    // where the plan and wireframes go) are recorded as 4.0.0.
+    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/guard.mjs', '.claude/skills/shipline-workflow/SKILL.md']) {
+      assert.equal(KNOWN[p][current[p]], '4.0.0', p);
     }
   });
 
@@ -392,8 +400,8 @@ describe('LICENSE and CHANGELOG.md', () => {
     const log = readFileSync(path.join(CLI_ROOT, 'CHANGELOG.md'), 'utf8');
     assert.match(log, /Keep a Changelog/);
     assert.ok(log.includes(`## [${PACKAGE_VERSION}] - `), `## [${PACKAGE_VERSION}]`);
-    assert.equal(PACKAGE_VERSION, '3.1.0');
-    assert.ok(log.indexOf('## [3.1.0] - ') < log.indexOf('## [3.0.0] - '), 'newest first');
+    assert.equal(PACKAGE_VERSION, '4.0.0');
+    assert.ok(log.indexOf('## [4.0.0] - ') < log.indexOf('## [3.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.2.0] - ') < log.indexOf('## [2.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.1.0] - ') < log.indexOf('## [2.0.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.0.0] - ') < log.indexOf('## [1.0.0] - '), 'newest first, 1.0.0 kept');

@@ -16,7 +16,9 @@ import { configLayout, validateConfig } from '../setup-schema.mjs';
 import { shippedAgents } from '../install.mjs';
 import { detectUi } from '../detect-ui.mjs';
 import { TEMPLATES, VERSION_FILE } from '../hashes.mjs';
+import { machineConfigFile } from '../store.mjs';
 import { HttpError } from './http.mjs';
+import { readAllowRules, removeAllowRule } from './local-settings.mjs';
 import { textDiff } from './git.mjs';
 import { log } from './log.mjs';
 
@@ -29,8 +31,10 @@ const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 // ---------- paths ----------
 
 // The only paths the server ever writes. A client-supplied path is never used.
-export function targetPath(root, kind) {
-  if (kind === 'config') return path.join(root, '.shipline', 'config.yml');
+// A machine project (the desktop app's setup) reads and writes the one global config.yml.
+export function targetPath(root, kind, mode = 'repo') {
+  if (kind === 'config')
+    return mode === 'machine' ? machineConfigFile() : path.join(root, '.shipline', 'config.yml');
   throw new HttpError(400, 'bad-target', `Not a writable target: ${kind}`);
 }
 
@@ -83,8 +87,8 @@ function parseModel(app, text) {
   }
 }
 
-function loadFile(app, kind) {
-  const raw = readText(targetPath(app.repo.root, kind));
+export function loadFile(app, kind) {
+  const raw = readText(targetPath(app.repo.root, kind, app.repo.mode));
   if (raw === null) return { kind, raw: null, parseError: 'file not found' };
   const parsed = parseModel(app, raw);
   if (parsed.error !== undefined) return { kind, raw, parseError: parsed.error };
@@ -176,7 +180,7 @@ function prepare(app, entry) {
   if (!isObj(entry) || !KINDS.includes(entry.kind))
     throw new HttpError(400, 'bad-target', 'Unknown file kind');
   const { root } = app.repo;
-  const file = targetPath(root, entry.kind);
+  const file = targetPath(root, entry.kind, app.repo.mode);
   if (entry.baseHash !== null && typeof entry.baseHash !== 'string')
     throw badRequest('baseHash must be a string or null');
   const current = readText(file);
@@ -240,7 +244,7 @@ function tagged(p, e) {
   return { kind: p.kind, ...e };
 }
 
-async function preview(app, body) {
+export async function preview(app, body) {
   const files = [];
   const seen = new Set();
   const prepared = entriesOf(body).map((e) => prepare(app, e));
@@ -252,7 +256,7 @@ async function preview(app, body) {
     const out = {
       kind: p.kind,
       text: p.text,
-      diff: await textDiff(app.repo.root, p.current ?? '', p.text),
+      diff: await textDiff(app.repo.root, p.current ?? '', p.text, app.repo.diffTmp),
       removedComments: p.removedComments,
       errors,
     };
@@ -333,7 +337,7 @@ function commit(app, prepared) {
   return { written };
 }
 
-async function save(app, body) {
+export async function save(app, body) {
   app.repo.requireWritable();
   return commit(
     app,
@@ -526,8 +530,30 @@ async function agentsApply(app, body) {
 
 function setup(app) {
   const { root } = app.repo;
-  const version = readVersionFile(root);
   const { cfg } = app.repo.getConfig();
+  if (app.repo.mode === 'machine') {
+    // The agents are the shipped plugin: read-only here. The repo's own agents and skills still show.
+    return {
+      mode: 'machine',
+      config: loadFile(app, 'config'),
+      agents: {
+        shipline: shippedAgents().map((name) => ({
+          name,
+          installed: true,
+          excluded: false,
+          hash: null,
+        })),
+        repo: listAgents(root),
+      },
+      skills: {
+        repo: listSkills(root),
+        selected: cfg && Array.isArray(cfg.skills) ? cfg.skills : [],
+      },
+      versionHash: '',
+      uiDetected: detectUi(root).ui,
+    };
+  }
+  const version = readVersionFile(root);
   return {
     config: loadFile(app, 'config'),
     agents: agentsSetup(root, version, shippedAgents()),
@@ -545,10 +571,36 @@ export function routes(app) {
     { method: 'GET', path: '/api/setup', handler: () => setup(app) },
     { method: 'POST', path: '/api/setup/preview', handler: ({ body }) => preview(app, body) },
     { method: 'POST', path: '/api/setup/save', handler: ({ body }) => save(app, body) },
+    // The "Always allow in this repo" rules (permissions.allow of .claude/settings.local.json). Git-ignored and not part
+    // of the committed setup, so every repo kind may read and remove them.
+    {
+      method: 'GET',
+      path: '/api/setup/allowed',
+      handler: () => ({
+        rules: readAllowRules(app.repo.root),
+        file: '.claude/settings.local.json',
+      }),
+    },
+    {
+      method: 'DELETE',
+      path: '/api/setup/allowed',
+      handler: ({ body }) => {
+        const rule = body && typeof body.rule === 'string' ? body.rule : '';
+        if (!rule) throw new HttpError(400, 'bad-request', 'rule is required');
+        const { removed } = removeAllowRule(app.repo.root, rule);
+        return { removed, rules: readAllowRules(app.repo.root) };
+      },
+    },
     {
       method: 'POST',
       path: '/api/setup/agents',
       handler: async ({ body, url }) => {
+        if (app.repo.mode === 'machine')
+          throw new HttpError(
+            409,
+            'machine-read-only',
+            "Shipline's agents are part of the machine setup and can't be changed per repo.",
+          );
         app.repo.requireWritable();
         return url.searchParams.get('preview') === '1'
           ? agentsPreview(app, body)

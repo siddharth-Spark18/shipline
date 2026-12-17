@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { DownloadIcon, XIcon } from 'lucide-react';
+import { cn } from 'cn';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,6 +12,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, usageQueryString, type UsageQuery } from '@/lib/api';
+import { pageDetail } from '@/lib/layout';
 import { useProjects, useUsage } from '@/lib/queries';
 import { usageViewHash } from '@/lib/routes';
 import {
@@ -49,11 +51,14 @@ export function Totals({
   t,
   asOf,
   toolCalls,
+  stacked = false,
 }: {
   t: UsageTotals;
   /** The date the bundled prices are from; left out where the page has no report to take it from. */
   asOf?: string | null;
   toolCalls?: number;
+  /** In a narrow column beside a table: two stats per row at every width. */
+  stacked?: boolean;
 }) {
   const note = unknownNote(t);
   return (
@@ -61,7 +66,7 @@ export function Totals({
       <h2 id="usage-totals" className="sr-only">
         Totals
       </h2>
-      <dl className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
+      <dl className={cn('grid grid-cols-2 gap-2', !stacked && 'md:grid-cols-3 lg:grid-cols-6')}>
         <Stat label="Input tokens" value={fmtTokens(t.input)} />
         <Stat
           label="Output tokens"
@@ -127,7 +132,7 @@ export function UsagePage({ search }: { search: string }) {
   const projectOptions = [...names].sort((a, b) => a[1].localeCompare(b[1]));
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4 p-4">
+    <div className={cn('mx-auto flex flex-col gap-4 p-4', pageDetail)}>
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-base font-semibold">Usage</h1>
         <div role="group" aria-label="Range" className="ml-auto flex flex-wrap gap-1">

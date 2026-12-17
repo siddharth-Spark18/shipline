@@ -75,6 +75,7 @@ export function DiffView({
   if (mode === 'split' && !mobile) {
     return (
       <div
+        data-wide
         className={cn('min-w-0 max-w-full rounded-md border bg-card font-mono text-xs', className)}
       >
         {shown.map((hunk, i) => (
@@ -117,6 +118,7 @@ export function DiffView({
       tabIndex={0}
       role="region"
       aria-label="Diff"
+      data-wide
       className={cn(
         'min-w-0 max-w-full overflow-x-auto rounded-md border bg-card font-mono text-xs',
         className,

@@ -1,0 +1,2 @@
+{"type": "user", "uuid": "p-1", "message": {"role": "user", "content": "Start some agents."}, "timestamp": "2026-12-15T10:00:00Z"}
+{"type": "assistant", "uuid": "p-2", "message": {"role": "assistant", "content": [{"type": "text", "text": "Starting."}]}, "timestamp": "2026-12-15T10:00:01Z"}

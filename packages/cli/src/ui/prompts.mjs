@@ -9,6 +9,7 @@ import { HttpError } from './http.mjs';
 import { appendAllowRule, ruleFor, splitRule } from './local-settings.mjs';
 import { log } from './log.mjs';
 import { uiStateDir } from './sessions.mjs';
+import { AUTO_ALLOWED_TOOLS } from './scratch-chats.mjs';
 import { FIXED_QUESTIONS as PACKAGED_FIXED_QUESTIONS } from '../../templates/shipline/bin/lib.mjs';
 
 // How long a prompt waits for the developer: 25 minutes.
@@ -36,6 +37,9 @@ export const timeoutMessage = (ms) =>
   `No answer within ${Number((ms / 60_000).toFixed(2))} minutes`;
 
 const DECISIONS = ['allow', 'allow_chat', 'allow_repo', 'deny'];
+// The tool a folderless chat calls to ask for a project folder (relay.mjs), and what a card of that kind is.
+export const REQUEST_PROJECT = 'request_project';
+const NAME_HINT_LIMIT = 200;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -67,16 +71,36 @@ export function createPrompts(app) {
   }
 
   // `rule` is what "Allow for this chat" and "Always allow in this repo" would remember (null: not offered).
-  const view = (p) => ({
-    fixed: fixedKindOf(p),
-    id: p.id,
-    chatId: p.chatId,
-    tool: p.tool,
-    input: p.input,
-    expiresAt: p.expiresAt,
-    allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
-    rule: ruleFor(p.tool, p.input),
-  });
+  // A "Create a project" card (a folderless chat) is a prompt of kind 'project': `offer` is true when the header button
+  // opened it, so no Claude call waits on it.
+  const view = (p) =>
+    p.kind === 'project'
+      ? {
+          kind: 'project',
+          offer: p.offer,
+          fixed: null,
+          id: p.id,
+          chatId: p.chatId,
+          tool: p.tool,
+          input: p.input,
+          expiresAt: p.expiresAt,
+          allowForChat: false,
+          rule: null,
+        }
+      : {
+          fixed: fixedKindOf(p),
+          id: p.id,
+          chatId: p.chatId,
+          tool: p.tool,
+          input: p.input,
+          expiresAt: p.expiresAt,
+          allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
+          rule: ruleFor(p.tool, p.input),
+        };
+
+  // What a prompt's waiting caller gets when nobody answers it: a permission denial, or `declined` for a project card.
+  const refusal = (p, message) =>
+    p.kind === 'project' ? { result: 'declined' } : { behavior: 'deny', message };
 
   // Pending prompts are sent again on every SSE connect, so reloading the tab doesn't lose them.
   app.hub.onConnect((reply) => {
@@ -114,6 +138,11 @@ export function createPrompts(app) {
       throw new HttpError(400, 'bad-request', 'input must be an object');
     if (body.tool_use_id !== undefined && typeof body.tool_use_id !== 'string')
       throw new HttpError(400, 'bad-request', 'tool_use_id must be a string');
+
+    // A folderless chat: its web tools and request_project never raise a card (Claude Code may ignore the allow rules
+    // in the settings file when the folder isn't trusted, so the relay answers itself).
+    if (app.projectMode === 'scratch' && AUTO_ALLOWED_TOOLS.includes(body.tool_name))
+      return { behavior: 'allow', updatedInput: body.input || {} };
 
     return new Promise((resolve) => {
       const p = {
@@ -159,6 +188,13 @@ export function createPrompts(app) {
       throw new HttpError(400, 'bad-request', 'answers must be an object');
     if (body.message !== undefined && typeof body.message !== 'string')
       throw new HttpError(400, 'bad-request', 'message must be a string');
+    if (p.kind === 'project') {
+      // The card is answered here only with "Not now"; Create is POST /api/project/create.
+      if (body.decision !== 'deny')
+        throw new HttpError(400, 'bad-request', 'A project card is answered with deny or created');
+      settle(p, 'declined', { result: 'declined' });
+      return { ok: true };
+    }
     if (body.decision === 'deny') {
       p.byUser = true;
       const reason = (body.message || '').trim().slice(0, REASON_LIMIT);
@@ -195,6 +231,80 @@ export function createPrompts(app) {
     return { ok: true };
   }
 
+  // ----- the "Create a project" card (folderless chats) -----
+
+  function projectPending(chatId) {
+    return [...pending.values()].find((p) => p.kind === 'project' && p.chatId === chatId) || null;
+  }
+
+  function openProjectCard({ chatId, name, reason, toolUseId, offer, resolve }) {
+    const p = {
+      id: crypto.randomUUID(),
+      chatId,
+      kind: 'project',
+      tool: REQUEST_PROJECT,
+      input: { name, reason },
+      toolUseId: toolUseId || null,
+      offer,
+      expiresAt: Date.now() + timeoutMs,
+      byUser: false,
+      resolve,
+      timer: null,
+    };
+    p.timer = setTimeout(() => settle(p, 'timeout', refusal(p)), timeoutMs);
+    pending.set(p.id, p);
+    log('prompt', { id: p.id, chatId, tool: p.tool, toolUseId: p.toolUseId });
+    app.hub.send('prompt', view(p));
+    if (app.changed) app.changed();
+    return p;
+  }
+
+  const textOf = (v) =>
+    typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, NAME_HINT_LIMIT) : '';
+
+  // POST /api/project/request (the relay's request_project call): holds a project card until it is answered. A card the
+  // header button opened is replaced by this one, which has a call waiting on it.
+  function projectRequestHandler({ req, res, body }) {
+    if (req.headers.origin !== undefined)
+      throw new HttpError(403, 'bad-origin', 'Origin not allowed');
+    const supplied = req.headers['x-shipline-relay'];
+    const chatId = typeof supplied === 'string' && supplied ? chatForSecret(supplied) : null;
+    if (!chatId) throw new HttpError(403, 'bad-secret', 'Wrong relay secret');
+    if (app.projectMode !== 'scratch') return { result: 'unavailable' };
+    const b = isObject(body) ? body : {};
+    return new Promise((resolve) => {
+      const old = projectPending(chatId);
+      if (old) settle(old, 'replaced', refusal(old));
+      const p = openProjectCard({
+        chatId,
+        name: textOf(b.name),
+        reason: textOf(b.reason),
+        toolUseId: typeof b.tool_use_id === 'string' ? b.tool_use_id : null,
+        offer: false,
+        resolve,
+      });
+      // The relay went away (claude was killed): drop the card.
+      res.on('close', () => settle(p, 'declined', refusal(p)));
+    });
+  }
+
+  // POST /api/project/offer (the header button): opens the card with the chat's title as the name. Nothing waits on it.
+  function projectOfferHandler({ body }) {
+    const chatId = app.scratchChatId;
+    const existing = projectPending(chatId);
+    if (existing) return { id: existing.id };
+    const b = isObject(body) ? body : {};
+    const p = openProjectCard({
+      chatId,
+      name: textOf(b.name),
+      reason: '',
+      toolUseId: null,
+      offer: true,
+      resolve: () => {},
+    });
+    return { id: p.id };
+  }
+
   return {
     timeoutMs,
     pendingCount: () => pending.size,
@@ -214,7 +324,27 @@ export function createPrompts(app) {
       // Served at /api/repos/:repoId/relay (the repo id is in the URL the MCP config gives the relay).
       { method: 'POST', path: '/api/relay', handler: relayHandler },
       { method: 'POST', path: '/api/prompts/:id', handler: answerHandler },
+      { method: 'POST', path: '/api/project/request', handler: projectRequestHandler },
+      ...(app.projectMode === 'scratch'
+        ? [{ method: 'POST', path: '/api/project/offer', handler: projectOfferHandler }]
+        : []),
     ],
+
+    // The project card of a chat that is waiting, or null.
+    projectCardOf: (chatId) => {
+      const p = projectPending(chatId);
+      return p ? view(p) : null;
+    },
+
+    // Create worked: answers the card (and the request_project call waiting on it, with `root`). `promptId` is the card the UI
+    // answered, when it knows it. -> true when a Claude call was waiting on the card.
+    projectCreated(chatId, root, promptId) {
+      const p = projectPending(chatId);
+      if (!p || (promptId && p.id !== promptId)) return false;
+      const waiting = !p.offer;
+      settle(p, 'created', { result: 'created', root });
+      return waiting;
+    },
 
     // Makes a new secret for this spawn and writes <state>/ui/mcp-<uuid>.json (mode 0600). The secret is only
     // in that file's env, which goes to the relay process, not in claude's own environment.
@@ -246,6 +376,16 @@ export function createPrompts(app) {
             env: {
               SHIPLINE_UI_RELAY_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/relay`,
               SHIPLINE_UI_RELAY_SECRET: secret,
+              // A folderless chat also lists request_project, which has its own route (relay.mjs).
+              ...(app.projectMode === 'scratch'
+                ? {
+                    SHIPLINE_UI_RELAY_TOOLS: 'approve,request_project',
+                    SHIPLINE_UI_PROJECT_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/project/request`,
+                  }
+                : {}),
+              // In the desktop app, process.execPath is the app's own binary: without this it would start the app,
+              // not run the relay script, and claude would exit for want of the permission tool.
+              ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
             },
           },
         },
@@ -270,7 +410,7 @@ export function createPrompts(app) {
     denyAll(chatId) {
       for (const p of [...pending.values()]) {
         if (p.chatId === chatId)
-          settle(p, 'deny', { behavior: 'deny', message: 'The chat was stopped' });
+          settle(p, p.kind === 'project' ? 'declined' : 'deny', refusal(p, 'The chat was stopped'));
       }
     },
 

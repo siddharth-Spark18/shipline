@@ -39,9 +39,11 @@ import { getCurrentRepo } from '@/lib/api';
 import { useTaskUsage } from '@/lib/queries';
 import { reviewTaskHash, usageTaskHash } from '@/lib/routes';
 import { STATUS_LABEL, answerText, pushRows } from '@/lib/stages';
+import { AgentsPane } from '@/pages/chat/agents-card';
 import { fmtCost, fmtTokens, totalTokens, unknownNote, usageLine } from '@/lib/usage';
 import type {
   Change,
+  ChatAgent,
   DiffStat,
   PrFollowup,
   PullRequest,
@@ -587,7 +589,7 @@ function TaskReviewLink({ task }: { task: Task }) {
   );
 }
 
-export type CardTab = 'task' | 'changes' | 'documents' | 'preview';
+export type CardTab = 'task' | 'changes' | 'documents' | 'preview' | 'agents';
 
 /**
  * One row per workflow document (the steps' documents and wireframes.html): an icon, its name, the step that owns it and
@@ -710,6 +712,7 @@ const TASK_TAB_LABEL: Record<CardTab, string> = {
   changes: 'Changes',
   documents: 'Documents',
   preview: 'Preview',
+  agents: 'Agents',
 };
 
 /** The tabs of the header, with one underline that slides to the active tab (160 ms; none under reduced motion). */
@@ -719,8 +722,11 @@ function PanelTabs({
   onPick,
   phone,
   dense = false,
+  badges = {},
 }: {
   tabs: CardTab[];
+  /** A count after a tab's name (Agents: how many run). */
+  badges?: Partial<Record<CardTab, number>>;
   shown: CardTab;
   onPick: (tab: CardTab) => void;
   phone: boolean;
@@ -747,7 +753,7 @@ function PanelTabs({
     <div ref={list} className="relative flex min-w-0 flex-1">
       <TabsList
         variant="line"
-        className="h-auto w-full min-w-0 justify-start gap-0 p-0 group-data-horizontal/tabs:h-auto"
+        className="h-auto w-full min-w-0 justify-start gap-0 overflow-x-auto p-0 group-data-horizontal/tabs:h-auto"
       >
         {tabs.map((t) => (
           <TabsTrigger
@@ -756,11 +762,17 @@ function PanelTabs({
             onClick={() => onPick(t)}
             className={cn(
               'h-auto min-h-11 flex-none rounded-none px-2.5 text-[13px] after:hidden',
-              dense && 'px-2',
+              dense && (tabs.length > 4 ? 'px-1.5' : 'px-2'),
               phone && 'px-2 text-xs',
             )}
           >
             {TASK_TAB_LABEL[t]}
+            {(badges[t] ?? 0) > 0 && (
+              <span className="ml-1 rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground">
+                {badges[t]}
+                <span className="sr-only"> running</span>
+              </span>
+            )}
           </TabsTrigger>
         ))}
       </TabsList>
@@ -858,9 +870,14 @@ export function ChatRightCard({
   onQuote,
   onOpenSetup,
   approval,
+  agents = [],
+  knownToolUseIds,
   bare = false,
 }: {
   tasks: Task[];
+  /** The chat's agents (the Agents tab) and the Task/Agent calls of this chat's messages, to tell "Other agents" apart. */
+  agents?: ChatAgent[];
+  knownToolUseIds?: ReadonlySet<string>;
   /** The chat's current task folder (`task_dir`). */
   currentDir: string | null | undefined;
   changes: Change[];
@@ -902,8 +919,9 @@ export function ChatRightCard({
   // The tab the open item belongs to: a diff is Changes, a document or file is Documents.
   const itemTab: CardTab | null = item ? (item.kind === 'changes' ? 'changes' : 'documents') : null;
   const tabs: CardTab[] = hasTask
-    ? ['task', 'changes', 'documents', 'preview']
-    : ['changes', 'preview'];
+    ? ['task', 'changes', 'documents', 'preview', 'agents']
+    : ['changes', 'preview', 'agents'];
+  const runningAgents = agents.filter((a) => a.state === 'running').length;
   const shown: CardTab = itemTab ?? (tabs.includes(tab) ? tab : 'changes');
   const stat = currentTask?.diffStat ?? fallbackStat;
   const docFile =
@@ -992,6 +1010,13 @@ export function ChatRightCard({
       {shown === 'preview' && chatId && (
         <PreviewPane chatId={chatId} phone={bare} onOpenSetup={onOpenSetup} />
       )}
+      {shown === 'agents' && chatId && (
+        <AgentsPane
+          agents={agents}
+          chatId={chatId}
+          knownToolUseIds={knownToolUseIds ?? new Set<string>()}
+        />
+      )}
     </>
   );
 
@@ -1017,7 +1042,14 @@ export function ChatRightCard({
       )}
     >
       <div className={cn('flex shrink-0 items-center border-b pr-1 pl-2', bare && 'pr-0 pl-1')}>
-        <PanelTabs tabs={tabs} shown={shown} onPick={pickTab} phone={bare} dense={!expanded} />
+        <PanelTabs
+          tabs={tabs}
+          shown={shown}
+          onPick={pickTab}
+          phone={bare}
+          dense={!expanded}
+          badges={{ agents: runningAgents }}
+        />
         {!bare && (
           <Button
             variant="ghost"

@@ -199,6 +199,31 @@ describe('spawn', () => {
     }
   });
 
+  test('buildArgs in machine mode adds --settings, --plugin-dir and --append-system-prompt-file after the checked flags; committed repos get none', () => {
+    const machine = { settings: '/m/settings.json', pluginDir: '/m/plugin', systemPrompt: '/m/system-prompt.md' };
+    const plain = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json' });
+    for (const f of ['--settings', '--plugin-dir', '--append-system-prompt-file']) assert.ok(!plain.includes(f), `${f} only in machine mode`);
+    for (const resume of [false, true]) {
+      const argv = buildArgs({ sessionId: 'abc', resume, mcpConfig: '/x.json', machine });
+      assert.deepEqual(argv.slice(0, 3), ['-p', '--input-format', 'stream-json']);
+      assert.equal(argv[argv.indexOf('--settings') + 1], '/m/settings.json');
+      assert.equal(argv[argv.indexOf('--plugin-dir') + 1], '/m/plugin');
+      assert.equal(argv[argv.indexOf('--append-system-prompt-file') + 1], '/m/system-prompt.md');
+      assert.equal(argv.indexOf(resume ? '--resume' : '--session-id') >= 0, true);
+      assert.ok(argv.includes('--permission-prompt-tool'));
+      // The machine flags come last, so a control can never smuggle one in before them.
+      assert.deepEqual(argv.slice(-6), ['--settings', '/m/settings.json', '--plugin-dir', '/m/plugin', '--append-system-prompt-file', '/m/system-prompt.md']);
+      for (const f of ['--bare', '--allowedTools', '--append-system-prompt', '--strict-mcp-config', '--fork-session']) assert.ok(!argv.includes(f), f);
+    }
+    // --plugin-dir is always passed; --settings only when the machine has settings.
+    const noSettings = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json', machine: { ...machine, settings: null } });
+    assert.ok(!noSettings.includes('--settings'));
+    assert.equal(noSettings[noSettings.indexOf('--plugin-dir') + 1], '/m/plugin');
+    // A picker control named like a machine flag is dropped, not forwarded.
+    const smuggled = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json', controls: { '--settings': '/evil.json', '--plugin-dir': '/evil' } });
+    assert.ok(!smuggled.includes('/evil.json') && !smuggled.includes('/evil'));
+  });
+
   test('a chat never gets --allowedTools; only the internal ticket fetch does, with the Jira search tools alone', () => {
     assert.ok(FORBIDDEN_FLAGS.includes('--allowedTools'));
     const withControls = buildArgs({ sessionId: 'abc', mcpConfig: '/x.json', controls: { model: 'haiku', allowedTools: 'Bash', '--allowedTools': 'Bash' } });
@@ -1401,6 +1426,40 @@ describe('chat log over the API (C1.1, C1.2)', () => {
       const p = (await page(id)).json;
       assert.deepEqual(p.entries.find((e) => e.text === 'look').images, entry.images);
       await ev.waitFor(isEventType(id, 'result'), 10_000, m);
+    } finally {
+      await stopChat(ui, ev, id);
+    }
+  });
+});
+
+describe('minimap anchors and the chat total (plan B)', () => {
+  test('GET anchors lists every user message with its timeline id, a 3-line label and a time; the page carries activeMs', async () => {
+    fake.script('normal-turn');
+    const since = ev.mark();
+    const id = await startChat(ui, ev, 'first line\nsecond\nthird\nfourth line is left out');
+    try {
+      await ev.waitFor(isEventType(id, 'result'), 10_000, since);
+      for (const text of ['yes', 'and one more']) {
+        const m = ev.mark();
+        assert.equal((await sendMessage(id, text)).status, 200);
+        await ev.waitFor(isEventType(id, 'result'), 10_000, m);
+      }
+      const p = (await page(id)).json;
+      const users = p.entries.filter((e) => e.type === 'user');
+      assert.equal(users.length, 3);
+      const r = await api(ui, 'GET', `/api/chats/${id}/anchors`);
+      assert.equal(r.status, 200);
+      assert.deepEqual(
+        r.json.anchors.map((a) => [a.id, a.label]),
+        [
+          [`e${users[0].pos}`, 'first line\nsecond\nthird'],
+          [`e${users[1].pos}`, 'yes'],
+          [`e${users[2].pos}`, 'and one more'],
+        ],
+      );
+      for (const a of r.json.anchors) assert.ok(!Number.isNaN(Date.parse(a.at)), 'an ISO time');
+      assert.equal(typeof p.chat.activeMs, 'number');
+      assert.equal((await api(ui, 'GET', `/api/chats/${OTHER_SESSION_ID}/anchors`)).status, 404);
     } finally {
       await stopChat(ui, ev, id);
     }

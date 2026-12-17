@@ -3,6 +3,7 @@
 // only work while a Shipline tab is open.
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { desktop } from '@/lib/desktop';
 import { queryKeys, subscribeChat } from '@/lib/events';
 import { chatHash } from '@/lib/routes';
 import type { ChatListItem, PrFollowup, PromptEvent } from '@/lib/types';
@@ -145,6 +146,8 @@ export function notify(kind: NotifyKind, o: NotifyOptions): boolean {
   try {
     const n = new Notification(o.title, { body: o.body, tag: o.tag });
     n.onclick = () => {
+      // In the desktop app the window may be hidden (only the menu-bar icon is left): show it first.
+      desktop()?.showWindow();
       window.focus();
       window.location.hash = chatHash(o.chatId);
       n.close();
@@ -191,6 +194,14 @@ function describePrompt(
   p: PromptEvent,
   chatTitle: string,
 ): { kind: NotifyKind; title: string; body: string } {
+  if (p.kind === 'project') {
+    const reason = (p.input as { reason?: unknown } | null)?.reason;
+    return {
+      kind: 'prompt',
+      title: 'Create a project?',
+      body: [chatTitle, typeof reason === 'string' ? reason : ''].filter(Boolean).join(' · '),
+    };
+  }
   if (p.tool === 'AskUserQuestion') {
     const qs = (p.input as { questions?: unknown } | null)?.questions;
     const first = Array.isArray(qs)

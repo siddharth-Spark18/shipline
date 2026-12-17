@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { createAgents } from './agents.mjs';
 import { createChatLog, createFolder, DEFAULT_PAGE } from './chat-log.mjs';
 import { MCP_TOOL_TIMEOUT_ENV, buildArgs, findClaude, startSpec } from './claude.mjs';
 import {
@@ -20,7 +21,7 @@ import {
 import { HttpError } from './http.mjs';
 import { stateDir } from '../store.mjs';
 import { log } from './log.mjs';
-import { stop as stopDevServer } from './dev-server.mjs';
+import { autoDev, autoDevResult, stop as stopDevServer } from './dev-server.mjs';
 import { stopAll as stopShells } from './shell.mjs';
 import {
   acquireLock,
@@ -58,6 +59,7 @@ const TRUST_MESSAGE = /this workspace has not been trusted/;
 const TRUST_PATH = /projects\["([^"]+)"\]/;
 const CONTROL_LABEL = { model: 'model', effort: 'effort', permissionMode: 'mode' };
 const CONTROL_KEYS = Object.keys(CONTROL_LABEL);
+const ASK_TIMEOUT_MS = 120_000; // `ask`: Claude's answer to a message sent by the server itself
 const MAX_LOGS = 12; // chat logs kept in memory; the one of a running chat is never dropped
 
 const pickKeys = (o) => {
@@ -93,6 +95,14 @@ export function killProcessTree(pid, signal, child) {
     }
   }
 }
+
+// The text of a tool_result block (a string, or a list of { type: 'text', text } blocks).
+const toolResultText = (b) =>
+  typeof b.content === 'string'
+    ? b.content
+    : Array.isArray(b.content)
+      ? b.content.map((x) => (x && typeof x.text === 'string' ? x.text : '')).join('\n')
+      : '';
 
 export const resumeCommand = (id) => `claude --resume ${id}`;
 
@@ -131,13 +141,30 @@ export function createChats(app) {
   // chat's process (an ended chat shows it as "not sent"), not the server.
   const queues = new Map();
   let queueSeq = 0;
+  // chatId -> { resolve, reject, timer }: an `ask` waiting for the end of its turn (the brief a folderless chat writes).
+  const asks = new Map();
+
+  const state = (id) => (active && active.id === id ? active : null);
+
+  // The agents (sub-agents) of each chat, read from Claude Code's files (agents.mjs). A chat's list is re-read while one of
+  // its agents runs and a tab is connected; `agents` events carry it. The process is alive while the chat is not
+  // stopping or done: an agent still unfinished after that is "stopped".
+  const agents = createAgents({
+    root,
+    send: (payload) => app.hub.send('agents', payload),
+    open: () => app.hub.size() > 0,
+    alive: (chatId) => {
+      const c = state(chatId);
+      return Boolean(c && !c.done && !c.stopping);
+    },
+  });
 
   function buildLog(id, { running, busy }) {
-    const t = readEntries(root, id, { running, busy });
+    const t = readEntries(root, id, { running, busy, withTimes: true });
     const log = createChatLog({ history: t.unavailable ? [] : t.entries });
     return {
       log,
-      folder: createFolder(log),
+      folder: createFolder(log, { onAgentActivity: () => agents.activity(id) }),
       sig: transcriptSignature(root, id),
       live: running,
       unavailable: Boolean(t.unavailable),
@@ -217,8 +244,6 @@ export function createChats(app) {
     o.first.unref();
   }
 
-  const state = (id) => (active && active.id === id ? active : null);
-
   // Sets busy and busySince together and tells the UI (SSE `busy`) when busy changed.
   function setBusy(chat, busy) {
     clearTimeout(chat.interruptTimer);
@@ -252,11 +277,16 @@ export function createChats(app) {
     const notices = [];
     if (event.type === 'assistant' && event.message && Array.isArray(event.message.content)) {
       for (const b of event.message.content)
-        if (b && b.type === 'tool_use' && b.id) chat.toolNames.set(b.id, b.name);
+        if (b && b.type === 'tool_use' && b.id) {
+          chat.toolNames.set(b.id, b.name);
+          // Claude starting the dev server: Preview starts (or adopts) it. Never blocks or throws.
+          if (b.name === 'Bash') void autoDev({ app, onEvent: emit }, chat, b);
+        }
     }
     if (event.type === 'user' && event.message && Array.isArray(event.message.content)) {
       for (const b of event.message.content) {
         if (!b || b.type !== 'tool_result') continue;
+        void autoDevResult({ app, onEvent: emit }, chat, b.tool_use_id, toolResultText(b));
         const text = guardDenial(b);
         if (text) notices.push({ kind: 'shipline-block', toolUseId: b.tool_use_id, text });
         else if (app.prompts.takeDenied(chat.id, b.tool_use_id, chat.toolNames.get(b.tool_use_id)))
@@ -319,8 +349,24 @@ export function createChats(app) {
     const payload = { chatId: chat.id, kind: 'event', event };
     if (notices.length) payload.notices = notices;
     const entry = logs.get(chat.id);
-    emitChat(chat, payload, entry ? entry.folder.ingest(event, notices) : []);
-    if (isResult(event)) afterTurn(chat);
+    const changes = entry ? entry.folder.ingest(event, notices) : [];
+    // The chat's total working time, now including this turn (the header shows it while idle).
+    if (isResult(event) && entry) payload.activeMs = entry.log.activeMs;
+    emitChat(chat, payload, changes);
+    if (isResult(event)) {
+      settleAsk(chat.id, event);
+      afterTurn(chat);
+    }
+  }
+
+  // The turn of an `ask` ended: its answer is the result's text.
+  function settleAsk(chatId, event) {
+    const a = asks.get(chatId);
+    if (!a) return;
+    asks.delete(chatId);
+    clearTimeout(a.timer);
+    if (event.is_error === true) a.reject(new Error('Claude could not answer'));
+    else a.resolve(typeof event.result === 'string' ? event.result : '');
   }
 
   // ---------- chat controls: control_request / control_response ----------
@@ -556,6 +602,12 @@ export function createChats(app) {
     const stderrTail = chat.stderr.toString('utf8');
     log('chat-exit', { chatId: chat.id, code, signal, stopping: chat.stopping, stderrTail });
     failWaiters(chat);
+    const pendingAsk = asks.get(chat.id);
+    if (pendingAsk) {
+      asks.delete(chat.id);
+      clearTimeout(pendingAsk.timer);
+      pendingAsk.reject(new Error('The chat has ended'));
+    }
     cancelOpenTools(chat);
     const entry = logs.get(chat.id);
     if (entry) {
@@ -579,6 +631,7 @@ export function createChats(app) {
       if (app.onChatError) app.onChatError(chat); // an Auto review checkpoint
     }
     changed();
+    agents.activity(chat.id); // an agent that never finished is "stopped" now
     if (chat.fatal) emit({ chatId: chat.id, ...chat.fatal });
     else if (chat.stopping) emit({ chatId: chat.id, kind: 'ended' });
     else if (chat.resume && !chat.sawInit)
@@ -706,7 +759,13 @@ export function createChats(app) {
       chat.controls = { ...chat.picked };
       chat.models = defaults.models;
       const mcpConfig = app.prompts.writeMcpConfig(id, app.port);
-      const argv = buildArgs({ sessionId: id, resume, mcpConfig, controls: chat.picked });
+      const argv = buildArgs({
+        sessionId: id,
+        resume,
+        mcpConfig,
+        controls: chat.picked,
+        machine: app.machineFlags ? app.machineFlags() : null,
+      });
       // SHIPLINE_UI_CHAT: the session-start hook doesn't bind a UI chat to the branch's open task on its own; the chat
       // gets a task when it starts or resumes one (the Resume button asks for that).
       const env = { ...process.env, SHIPLINE_SESSION: id, SHIPLINE_UI_CHAT: '1' };
@@ -932,8 +991,62 @@ export function createChats(app) {
       writeUser(chat, text, images);
     },
 
+    // Sends one message to an idle running chat and resolves with Claude's answer text when the turn ends (the folderless
+    // chat's brief, Detailed design 12). Rejects when the chat is busy or ends, or after `timeoutMs`.
+    ask(id, text, timeoutMs = ASK_TIMEOUT_MS) {
+      const chat = state(id);
+      if (!chat || chat.stopping || chat.done)
+        return Promise.reject(new HttpError(409, 'chat-ended', 'This chat has ended.'));
+      if (chat.busy || chat.applying > 0 || asks.has(id))
+        return Promise.reject(
+          new HttpError(409, 'busy', 'Claude is still answering the last message.'),
+        );
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          asks.delete(id);
+          reject(new Error('No answer from Claude in time'));
+        }, timeoutMs);
+        timer.unref();
+        asks.set(id, { resolve, reject, timer });
+        try {
+          writeUser(chat, text, []);
+        } catch (e) {
+          asks.delete(id);
+          clearTimeout(timer);
+          reject(e);
+        }
+      });
+    },
+
+    // After a resume: true once claude has reported its init (it came up), false when it exited first, true again when
+    // `ms` pass with it still starting (slow, not failed).
+    async waitStarted(id, ms) {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        if (inits.has(id)) return true;
+        const chat = state(id);
+        if (!chat || chat.done) return false;
+        if (Date.now() >= deadline) return true;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    },
+
+    // Resolves true when the chat is idle (no turn running, or it has ended), false when `ms` pass first.
+    async waitIdle(id, ms) {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        const chat = state(id);
+        if (!chat || chat.done || !chat.busy) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    },
+
     // The chat's ordered log, built from its transcript when it has none yet: { log, unavailable }.
     log: (id) => logFor(id),
+
+    // The chat's agents: list(id), steps(id, agentId, { before, limit }) and step(id, agentId, index).
+    agents,
 
     // Entries before `pos` (the last `limit` of them), from memory and, below it, from the transcript again.
     // { entries, hasEarlier }
@@ -1064,6 +1177,7 @@ export function createChats(app) {
     async close() {
       for (const id of [...orphans.keys()]) clearOrphans(id, false); // left running: the developer decides
       if (active) await stopChat(active);
+      agents.close();
       releaseLock(root, app.port);
     },
   };

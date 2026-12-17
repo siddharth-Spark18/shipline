@@ -9,6 +9,7 @@ import { shiplineHome } from '../store.mjs';
 import { killProcessTree } from './chat.mjs';
 import { fetchArgs, findClaude, probeArgs, startSpec } from './claude.mjs';
 import { HttpError } from './http.mjs';
+import { configFileOf } from './repo.mjs';
 import { initMcpServers, jiraServer, parseLine } from './stream.mjs';
 
 export const FRESH_MS = 15 * 60 * 1000;
@@ -253,7 +254,7 @@ export function createTickets(app, opts = {}) {
   // The project filter from .shipline/config.yml, read now: a valid Jira project key, else null (all projects).
   function projectFilter() {
     try {
-      const raw = readFileSync(path.join(app.repo.root, '.shipline', 'config.yml'), 'utf8');
+      const raw = readFileSync(configFileOf(app.repo.root, app.repo.mode), 'utf8');
       const v = app.repo.lib.parseYaml(raw).jira_project;
       return typeof v === 'string' && JIRA_KEY_RE.test(v) ? v : null;
     } catch {

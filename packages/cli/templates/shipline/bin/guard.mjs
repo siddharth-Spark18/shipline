@@ -9,6 +9,9 @@
 // Every deny/ask is also written to state/<session>.decision.json (for `stage.mjs explain`). With
 // SHIPLINE_NONINTERACTIVE=1 an ask is returned as a deny (nobody is there to answer).
 // A config.yml that can't be read => the rails use their built-in defaults, and every call says so.
+// In a chat started from the Shipline UI or app (SHIPLINE_UI_CHAT=1), a Bash command that starts the dev server is denied:
+// the UI starts it in its Preview tab (or adopts a running one), and the deny tells Claude the URL. It waits up to 30 s
+// (SHIPLINE_DEV_WAIT_MS shortens it) for the UI's entry in <store>/ui/dev-servers.json. A terminal session is unchanged.
 // Any other unexpected error => fails open with a visible warning.
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -17,8 +20,25 @@ import {
   findRoot, loadConfig, readSession, readStdinJson, stateDir, storeDir, shiplineHome, isInside, listOpenTasks,
   currentBranch, safeId, out, failOpen, parseCommand, makeMatchCtx, matchRailTier, matchInstallPackages, bashWriteTargets,
   resolveTarget, repoRelative, globMatches, globNamesCredential, credentialTier, defaultConfig, touchOwner, writeJson,
-  decisionPath, railReason, RAIL_IDS,
+  decisionPath, railReason, RAIL_IDS, isDevCommand, devServerFor,
 } from './lib.mjs';
+
+const DEV_WAIT_MS = () => {
+  const n = Number(process.env.SHIPLINE_DEV_WAIT_MS);
+  return Number.isFinite(n) && n >= 0 && process.env.SHIPLINE_DEV_WAIT_MS !== undefined && process.env.SHIPLINE_DEV_WAIT_MS !== '' ? n : 30_000;
+};
+
+// Waits (every 500 ms, up to DEV_WAIT_MS) for the UI's dev server entry for this checkout; the entry, or null.
+async function waitForDevServer(root) {
+  const deadline = Date.now() + DEV_WAIT_MS();
+  for (;;) {
+    const e = devServerFor(root);
+    if (e) return e;
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, left)));
+  }
+}
 
 const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 
@@ -267,6 +287,27 @@ try {
       process.exit(0);
     }
     pendingAsk = d.ask;
+  }
+
+  // The dev server belongs to the UI's Preview tab (UI chats only): deny Claude's own copy and say where it is.
+  if (root && cfg0 && process.env.SHIPLINE_UI_CHAT === '1' && String(input.tool_name || '') === 'Bash') {
+    const ti1 = input.tool_input || {};
+    let isDev = false;
+    try {
+      isDev = typeof ti1.command === 'string' && isDevCommand(ti1.command, cfg0.commands && cfg0.commands.dev, { root, cwd: input.cwd || root });
+    } catch {
+      // A matching problem never blocks the call.
+    }
+    if (isDev) {
+      const found = await waitForDevServer(root);
+      const file = path.join(storeDir(root), 'ui', 'dev-servers.json');
+      deny(
+        found
+          ? `Shipline started the dev server in its Preview: ${found.url}. It's already running; use that URL and don't start another copy. Its output is in the Preview tab.`
+          : `Shipline is starting the dev server in its Preview; it isn't up yet. Wait, then check ${file} or ask the user for the URL.`,
+      ); // no decision record: `stage.mjs explain` has no rule to name for this one
+      process.exit(0);
+    }
   }
   const finishAsk = () => {
     if (pendingAsk) ask(pendingAsk.text, pendingAsk);

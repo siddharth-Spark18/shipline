@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ChatAgent } from '@/lib/types';
 import { toMs, type Item, type ToolItem } from '@/pages/chat/timeline';
 
 const COMMAND_CHARS = 40;
@@ -64,6 +65,21 @@ export function activityOf(items: Item[]): string {
   return streaming ? 'Writing' : 'Thinking';
 }
 
+/**
+ * "Running 2 agents · qa-bug-hunter: Bash npm test": how many agents run and what the first of them is doing (its latest
+ * tool call), or '' when none runs.
+ */
+export function agentsActivity(agents: ChatAgent[]): string {
+  const running = agents.filter((a) => a.state === 'running');
+  if (running.length === 0) return '';
+  const head = `Running ${running.length === 1 ? '1 agent' : `${running.length} agents`}`;
+  const doing = running.find((a) => a.current);
+  if (!doing || !doing.current) return head;
+  const { tool, summary } = doing.current;
+  const what = summary ? `${tool} ${summary}` : tool;
+  return `${head} · ${doing.type}: ${what}`.slice(0, 120);
+}
+
 /** `12s` under a minute, `1m 05s` after. */
 export function formatElapsed(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
@@ -105,12 +121,15 @@ function useThrottled(value: string, ms: number): string {
 export function WorkingIndicator({
   items,
   busySince,
+  agents = [],
 }: {
   items: Item[];
   busySince: string | null;
+  /** The chat's agents: while any runs, the line says so instead of what Claude itself is doing. */
+  agents?: ChatAgent[];
 }) {
   const elapsed = useElapsed(busySince);
-  const activity = activityOf(items);
+  const activity = agentsActivity(agents) || activityOf(items);
   const spoken = useThrottled(activity, 5000);
   return (
     <div className="flex min-w-0 items-center gap-2 py-1 text-[13px]">

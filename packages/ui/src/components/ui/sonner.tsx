@@ -43,7 +43,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           toast:
             'cn-toast !bg-card !text-card-foreground !border !border-border border-l-4 shadow-lg font-sans',
           title: '!text-sm !font-medium',
-          description: '!text-muted-foreground !text-sm',
+          description: '!text-muted-foreground !text-sm line-clamp-3 break-words',
           success: '!border-l-primary [&_[data-icon]]:text-primary',
           info: '!border-l-primary [&_[data-icon]]:text-primary',
           warning: '!border-l-notice-reminder [&_[data-icon]]:text-notice-reminder',

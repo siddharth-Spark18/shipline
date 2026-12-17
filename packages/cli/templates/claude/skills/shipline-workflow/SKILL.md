@@ -19,7 +19,7 @@ Every task follows one path. Each step scales to the size of the task, you skip 
 | `pr` | Commit & PR | Always ask "Ready to commit and raise the PR?", then commit and open the PR. | none |
 | `followup` | PR follow-up | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, conflicts); address it, ask before pushing as the developer chose, and reply on the threads. Finish the task when the PR is merged. | none |
 
-The documents live in the task folder (outside the repo, under `~/.shipline`; `stage.mjs` prints its path). Read them instead of relying on memory. To look at the task folder use `stage.mjs status` and the Read or Glob tools (pre-allowed for `~/.shipline`), not `ls` or `cat` through Bash, which would ask the developer for permission.
+The documents live in the task folder (outside the repo, under `~/.shipline`; `stage.mjs` prints its path), except the plan and the wireframes: they go at the Document and Wireframes paths `stage.mjs` prints, by default `docs/plans/` in the repo (committed with the PR), or the task folder when `plans_dir: false`. Read them instead of relying on memory. To look at the task folder use `stage.mjs status` and the Read or Glob tools (pre-allowed for `~/.shipline`), not `ls` or `cat` through Bash, which would ask the developer for permission.
 
 ## 1. Is it a task?
 

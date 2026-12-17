@@ -1,0 +1,58 @@
+{
+  "name": "@shipline/desktop",
+  "version": "4.0.0",
+  "private": true,
+  "description": "Shipline for macOS: the Shipline UI in a native window, with a machine-wide setup that writes nothing to your repos.",
+  "author": "Shipline",
+  "license": "MIT",
+  "type": "module",
+  "main": "src/main.mjs",
+  "scripts": {
+    "dev": "electron .",
+    "dist": "node scripts/dist.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@forgeyard/shipline": "workspace:*"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.forgeyard.shipline",
+    "productName": "Shipline",
+    "asar": false,
+    "directories": {
+      "output": "../../dist",
+      "buildResources": "build"
+    },
+    "mac": {
+      "identity": null,
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "dmg"
+      ]
+    },
+    "dmg": {
+      "title": "Shipline ${version}"
+    },
+    "electronVersion": "45.7.0",
+    "extraResources": [
+      {
+        "from": "build/trayTemplate.png",
+        "to": "trayTemplate.png"
+      },
+      {
+        "from": "build/trayTemplate@2x.png",
+        "to": "trayTemplate@2x.png"
+      }
+    ]
+  },
+  "files": [
+    "src",
+    "build/icon.png",
+    "build/trayTemplate.png",
+    "build/trayTemplate@2x.png"
+  ]
+}

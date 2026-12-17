@@ -8,16 +8,19 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DiffView } from '@/components/diff-view';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { AllowedCommands } from '@/pages/setup/allowed-commands';
 import { AgentsSkills } from '@/pages/setup/agents-skills';
 import { PhoneAccess } from '@/pages/setup/phone-access';
 import { ConfigForm } from '@/pages/setup/config-form';
 import { buildEntries } from '@/pages/setup/config-edits';
+import { MachineBanner } from '@/pages/setup/machine-setup';
 import { MaintenancePage } from '@/pages/setup/maintenance-page';
 import { GuardrailsSection } from '@/pages/setup/guardrails-section';
 import { SaveDialog, fileLabel } from '@/pages/setup/save-dialog';
 import { SetupHub, SetupHubSkeleton } from '@/pages/setup/setup-hub';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { setupHash, type SetupSub } from '@/lib/routes';
 import type { ConfigModel, ValidationIssue, VersionState } from '@/lib/types';
@@ -31,7 +34,22 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
+/** Shown in the desktop app on a repo that has Shipline committed: the app uses that setup and never edits it. */
+function ManagedNote() {
+  return (
+    <Alert>
+      <AlertTitle>Managed by the Shipline CLI in this repo</AlertTitle>
+      <AlertDescription>
+        Shipline is committed in this repo, so chats here use the repo&apos;s own setup. It can be
+        looked at here, and changed with the Shipline CLI.
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 const SETUP_MESSAGE = '/shipline-setup';
+/** A machine project's skills come from the `shipline` plugin, so the command carries its prefix. */
+const MACHINE_SETUP_MESSAGE = '/shipline:shipline-setup';
 
 const PAGE_TITLE = {
   guardrails: 'Guardrails',
@@ -39,6 +57,7 @@ const PAGE_TITLE = {
   phone: 'Phone access',
   config: 'Commands',
   maintenance: 'Maintenance',
+  allowed: 'Allowed commands',
 } as const;
 
 export default function SetupPage({
@@ -47,6 +66,7 @@ export default function SetupPage({
   navigate,
   versionState,
   versionMessage = null,
+  managedByCli = false,
   onChatStarted,
 }: {
   repoId: string;
@@ -57,12 +77,14 @@ export default function SetupPage({
   versionState: VersionState | undefined;
   /** The server's text for a repo that is read-only here. */
   versionMessage?: string | null;
+  /** The desktop app, and Shipline is committed in this repo: the CLI owns the setup, so every page is read-only. */
+  managedByCli?: boolean;
   /** Called with the id of the chat started by "Tailor with Claude", so the app can show it. */
   onChatStarted: (id: string) => void;
 }) {
   const queryClient = useQueryClient();
   const mobile = useIsMobile();
-  const readOnly = versionState === 'repo-newer' || versionState === 'pre-1.0';
+  const readOnly = versionState === 'repo-newer' || versionState === 'pre-1.0' || managedByCli;
 
   const { data, dataUpdatedAt, error, isPending, refetch } = useQuery({
     queryKey: queryKeys.setup,
@@ -106,7 +128,11 @@ export default function SetupPage({
     mutationFn: () => api.saveSetup({ files: entries }),
     onSuccess: async () => {
       setDialogOpen(false);
-      toast.success('Saved. Commit these files so teammates get the change.');
+      toast.success(
+        data?.mode === 'machine'
+          ? 'Saved. This applies to every repo opened without installing.'
+          : 'Saved. Commit these files so teammates get the change.',
+      );
       await queryClient.invalidateQueries({ queryKey: queryKeys.setup });
       await queryClient.invalidateQueries({ queryKey: queryKeys.tasks });
     },
@@ -130,11 +156,12 @@ export default function SetupPage({
     );
   }
   if (!data) return null;
+  const machine = data.mode === 'machine';
 
   const startSetupChat = async () => {
     setStartingChat(true);
     try {
-      const { id } = await api.createChat(SETUP_MESSAGE);
+      const { id } = await api.createChat(machine ? MACHINE_SETUP_MESSAGE : SETUP_MESSAGE);
       void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
       onChatStarted(id);
     } catch (e) {
@@ -177,6 +204,8 @@ export default function SetupPage({
             config={config}
             readOnly={readOnly}
             readOnlyMessage={versionMessage}
+            managedByCli={managedByCli}
+            machine={machine}
             startingChat={startingChat}
             onRunSetup={() => void startSetupChat()}
           />
@@ -192,21 +221,42 @@ export default function SetupPage({
         );
       case 'agents':
         return (
-          <AgentsSkills
-            data={data}
-            config={config}
-            onConfigChange={setConfig}
-            readOnly={readOnly}
-            hasOtherEdits={entries.length > 0}
-            onReload={() => void reload()}
-          />
+          <>
+            {machine && (
+              <Alert className="mb-4">
+                <AlertTitle>Shipline&apos;s agents are part of the machine setup</AlertTitle>
+                <AlertDescription>
+                  They come with the app as a plugin and can&apos;t be added or removed per repo.
+                  Your own agents and skills in the repo still work.
+                </AlertDescription>
+              </Alert>
+            )}
+            <AgentsSkills
+              data={data}
+              config={config}
+              onConfigChange={setConfig}
+              readOnly={readOnly || machine}
+              hasOtherEdits={entries.length > 0}
+              onReload={() => void reload()}
+            />
+          </>
         );
       case 'phone':
         return <PhoneAccess />;
       case 'config':
-        return <ConfigForm file={data.config} model={config} onChange={setConfig} />;
+        return (
+          <ConfigForm
+            file={data.config}
+            model={config}
+            onChange={setConfig}
+            readOnly={readOnly}
+            machineRepoId={machine ? repoId : undefined}
+          />
+        );
       case 'maintenance':
-        return <MaintenancePage />;
+        return <MaintenancePage machineRepoId={machine ? repoId : undefined} />;
+      case 'allowed':
+        return <AllowedCommands />;
     }
   };
 
@@ -253,6 +303,8 @@ export default function SetupPage({
         )}
       </div>
 
+      {machine && <MachineBanner />}
+      {managedByCli && isDesktop() && sub.page !== 'hub' && <ManagedNote />}
       <div className="min-w-0">{renderPage()}</div>
 
       {sub.page === 'hub' && entries.length > 0 && (

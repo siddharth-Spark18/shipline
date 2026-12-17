@@ -1,0 +1,42 @@
+name: desktop
+
+# Builds the unsigned, universal macOS .dmg of the Shipline desktop app when a v<major>.<minor>.<patch> tag is pushed, runs
+# the packaged app once against a fixture repo, and attaches the .dmg to the tag's GitHub Release.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+concurrency:
+  group: desktop-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    permissions:
+      contents: write # create or update the GitHub Release and upload the .dmg
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the .dmg
+        run: pnpm desktop:dist
+
+      - name: Smoke test the packaged app
+        run: pnpm desktop:smoke
+
+      - name: Attach the .dmg to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+          gh release upload "${GITHUB_REF_NAME}" packages/desktop/dist/*.dmg --clobber

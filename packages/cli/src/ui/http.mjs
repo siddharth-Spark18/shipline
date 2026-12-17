@@ -73,3 +73,14 @@ export function parseJsonBody(buf) {
     throw new HttpError(400, 'bad-request', 'Request body is not valid JSON');
   }
 }
+
+// Installing software, signing in and creating projects are for the person at this computer, not a paired phone:
+// `who` is what the auth check returned for the request.
+export function laptopOnly(who) {
+  if (who && who.kind === 'device')
+    throw new HttpError(
+      403,
+      'laptop-only',
+      'This can only be done on the computer running Shipline',
+    );
+}

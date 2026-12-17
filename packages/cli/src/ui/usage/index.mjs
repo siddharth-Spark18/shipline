@@ -29,8 +29,10 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { isInside } from '../../../templates/shipline/bin/lib.mjs';
 import { groupNameOf, readRegistry, realRootOf } from '../../registry.mjs';
+import { readMachineRepos } from '../../machine.mjs';
 import { shiplineHome } from '../../store.mjs';
 import { log } from '../log.mjs';
+import { listChats } from '../sessions.mjs';
 import { projectsDir } from '../transcript.mjs';
 import { readTasks } from './attribute.mjs';
 
@@ -85,10 +87,31 @@ const realOf = (p) => {
 };
 
 // The registered repos (a main project and its chat worktrees count as one repo) as
-// { repoId, name, root, paths (real paths that belong to the repo), tasks }. A path is the repo's root, one of its
-// registered worktrees, or a cwd recorded in a task's step log (so a removed worktree still matches).
-export function listRepos() {
+// { repoId, name, root, paths (real paths that belong to the repo), tasks, sessionIds }. A path is the repo's root, one of its
+// registered worktrees, or a cwd recorded in a task's step log (so a removed worktree still matches). `sessionIds` are the
+// ids in the repo's sessions.json: a chat that began in a folderless chat and moved into the repo has its first lines in
+// another folder, and is matched by its id (matchSession).
+// Every project the server knows: the registry's, plus the machine repos opened in the desktop app (repos.json) that the
+// registry does not have. The registry entry wins when both list an id. [{ id, root, group?, worktreeOf? }]
+export function knownProjects() {
   const { projects } = readRegistry();
+  const seen = new Set(projects.map((p) => p.id));
+  const out = [...projects];
+  for (const m of readMachineRepos()) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    out.push({
+      id: m.id,
+      root: m.root,
+      group: m.group,
+      ...(m.worktreeOf ? { worktreeOf: m.worktreeOf } : {}),
+    });
+  }
+  return out;
+}
+
+export function listRepos() {
+  const projects = knownProjects();
   const repos = new Map();
   for (const p of projects) {
     if (p.worktreeOf) continue;
@@ -98,6 +121,7 @@ export function listRepos() {
       root: p.root,
       paths: [realOf(p.root)],
       tasks: [],
+      sessionIds: new Set(),
     });
   }
   for (const p of projects) {
@@ -112,6 +136,11 @@ export function listRepos() {
     }
     for (const t of repo.tasks) for (const c of t.cwds) repo.paths.push(realOf(c));
     repo.paths = [...new Set(repo.paths)];
+    try {
+      for (const c of listChats(repo.root)) repo.sessionIds.add(c.id);
+    } catch {
+      // No session index: nothing to match by id.
+    }
   }
   return [...repos.values()];
 }
@@ -125,6 +154,13 @@ export function matchRepo(repos, cwd) {
     for (const p of repo.paths)
       if (isInside(p, real) && (!best || p.length > best.len)) best = { repo, len: p.length };
   return best ? best.repo : null;
+}
+
+// The repo whose sessions.json holds `sessionId`, or null: where a session whose cwd matches no repo belongs (a chat that
+// moved from a folderless chat into a project keeps its first lines in the private folder).
+export function matchSession(repos, sessionId) {
+  for (const repo of repos) if (repo.sessionIds && repo.sessionIds.has(sessionId)) return repo;
+  return null;
 }
 
 // ---------- reading session files ----------
@@ -572,7 +608,7 @@ export function createUsageIndex(opts = {}) {
       }
       const u = unmatched[src.file];
       const cwd = u && u.cwd ? u.cwd : peekCwd(src.file);
-      const repo = matchRepo(repos, cwd);
+      const repo = matchRepo(repos, cwd) || matchSession(repos, src.sessionId);
       if (repo) work.push({ src, st, repoId: repo.repoId });
       else nextUnmatched[src.file] = { size: st.size, mtime: st.mtimeMs, cwd };
     }

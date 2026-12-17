@@ -29,6 +29,7 @@ import {
   type Attachment,
 } from '@/pages/chat/attachments';
 import { ChatControls } from '@/pages/chat/chat-controls';
+import { isDesktop } from '@/lib/desktop';
 import { filterCommands, SlashMenu, useSlashCommands } from '@/pages/chat/slash-menu';
 
 /** Built-ins that need a terminal or aren't available in `claude -p`. Same list as the server's INTERACTIVE_ONLY. */
@@ -193,7 +194,11 @@ export function Composer({
     if (!value && images.length === 0) return;
     const name = /^\/(\S+)/.exec(value)?.[1];
     if (name && INTERACTIVE_ONLY.includes(name)) {
-      setNote(`/${name} isn't available in the browser chat; use Claude Code in a terminal.`);
+      setNote(
+        isDesktop()
+          ? `/${name} isn't available in Shipline chats.`
+          : `/${name} isn't available in the browser chat; use Claude Code in a terminal.`,
+      );
       return;
     }
     setSending(true);
@@ -356,7 +361,10 @@ export function Composer({
           rows={mobile ? 1 : 2}
           className={cn(
             'min-h-0 resize-none border-0 bg-transparent px-1.5 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent',
-            mobile && 'field-sizing-fixed min-h-11 py-2.5 text-base',
+            mobile
+              ? 'field-sizing-fixed min-h-11 py-2.5 text-base'
+              : // Grows line by line up to 40% of the window, then scrolls inside; the button row below never moves.
+                'max-h-[40vh] overflow-y-auto break-words [overflow-wrap:anywhere]',
             shellMode && 'font-mono',
           )}
           aria-label="Message"

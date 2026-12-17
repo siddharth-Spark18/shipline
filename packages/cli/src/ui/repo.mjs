@@ -11,7 +11,23 @@ import {
   preOneMessage,
   readRepoVersion,
 } from '../interface.mjs';
+import { PACKAGE_VERSION } from '../hashes.mjs';
+import { machineConfigFile, machineDir, markMachineRoot } from '../store.mjs';
 import { HttpError } from './http.mjs';
+
+// A project's setup mode: 'repo' (Shipline committed in the repo) or 'machine' (the desktop app's one setup under
+// $SHIPLINE_HOME/machine, nothing in the repo).
+export const MACHINE = 'machine';
+
+// The config.yml a project reads: the repo's own, or the machine one.
+export const configFileOf = (root, mode = 'repo') =>
+  mode === MACHINE ? machineConfigFile() : path.join(root, '.shipline', 'config.yml');
+
+// The lib.mjs a project is parsed and checked with: the repo's vendored copy, or the machine one.
+export const libFileOf = (root, mode = 'repo') =>
+  mode === MACHINE
+    ? path.join(machineDir(), 'bin', 'lib.mjs')
+    : path.join(root, '.shipline', 'bin', 'lib.mjs');
 
 // Walks up from `dir` to the first folder with .shipline/config.yml. Unlike findRoot in lib.mjs it
 // ignores CLAUDE_PROJECT_DIR.
@@ -92,9 +108,14 @@ export function installRootFor(dir) {
   return gitRootOf(dir) || path.resolve(dir);
 }
 
-// The repo's own vendored lib.mjs (loaded once per path by Node). Used for parseYaml and loadConfig.
-export function loadRepoLib(root) {
-  return import(pathToFileURL(path.join(root, '.shipline', 'bin', 'lib.mjs')).href);
+// The repo's own vendored lib.mjs (loaded once per path by Node). Used for parseYaml and loadConfig. For a machine
+// project it is the machine copy, as a copy of the module whose loadConfig reads the machine config (the server
+// does not run with SHIPLINE_MACHINE) and whose store key scheme is the current one for `root`.
+export async function loadRepoLib(root, mode = 'repo') {
+  const mod = await import(pathToFileURL(libFileOf(root, mode)).href);
+  if (mode !== MACHINE) return mod;
+  mod.markMachineRoot(root);
+  return { ...mod, loadConfig: (r) => mod.loadMachineConfig(r) };
 }
 
 // 'pre-1.0' (set up before 1.0: uninstall, then init), or how the repo's interface compares with this UI's.
@@ -105,7 +126,21 @@ function versionStateOf(version) {
 // What the UI does with a registered repo, from small files only (no context, no lib import):
 // 'ok' (served), 'pre-1.0', 'repo-newer' or 'missing' (the folder or its .shipline/config.yml is gone).
 // `message` is the card text for the states that aren't 'ok'.
-export function probeRepo(root) {
+export function probeRepo(root, mode = 'repo') {
+  if (mode === MACHINE) {
+    let isDir = false;
+    try {
+      isDir = statSync(root).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) return { state: 'missing', version: null, message: 'Folder not found' };
+    return {
+      state: 'ok',
+      version: { package: PACKAGE_VERSION, interface: INTERFACE },
+      message: null,
+    };
+  }
   if (!existsSync(path.join(root, '.shipline', 'config.yml'))) {
     return { state: 'missing', version: null, message: 'Folder not found' };
   }
@@ -123,7 +158,8 @@ export function probeRepo(root) {
   return { state: 'ok', version, message: null };
 }
 
-export async function resolveRepo(dir) {
+export async function resolveRepo(dir, mode = 'repo') {
+  if (mode === MACHINE) return resolveMachineRepo(dir);
   const root = findRepoRoot(dir);
   if (!root) {
     const e = new Error('No .shipline/config.yml found');
@@ -149,6 +185,7 @@ export async function resolveRepo(dir) {
 
   return {
     root,
+    mode: 'repo',
     lib,
     version,
     state,
@@ -169,5 +206,34 @@ export async function resolveRepo(dir) {
         );
       }
     },
+  };
+}
+
+// A project served from the machine setup: `root` is its folder (the git root), the lib is the machine copy, and
+// nothing is ever out of date or too new (the machine setup is rewritten by whatever runs the server).
+async function resolveMachineRepo(root) {
+  const lib = await loadRepoLib(root, MACHINE);
+  markMachineRoot(root);
+  const version = { package: PACKAGE_VERSION, interface: INTERFACE };
+  let current = null;
+  const load = () => {
+    try {
+      current = { cfg: lib.loadConfig(root) };
+    } catch (e) {
+      current = { cfg: null, error: e.message };
+    }
+    return current;
+  };
+  load();
+  return {
+    root,
+    mode: MACHINE,
+    lib,
+    version,
+    state: 'same',
+    versionMessage: null,
+    getConfig: () => current,
+    reloadConfig: load,
+    requireWritable() {},
   };
 }

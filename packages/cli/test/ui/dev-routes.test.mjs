@@ -109,3 +109,54 @@ describe('/api/chats/<id>/dev', () => {
     await waitUntil(() => !pidAlive(pid), 10_000);
   });
 });
+
+// 4.0.0 plan D: the dev-command card's route. It starts Preview with the confirmed command; with save, it remembers it in
+// the app-local override (desktop app, committed repo). The browser UI saves through Setup instead, so the route
+// writes nothing there.
+describe('POST /api/chats/<id>/dev/command and /api/dev/override', () => {
+  const cmd = (u, id, body) => api(u, 'POST', `/api/chats/${id}/dev/command`, { body });
+
+  test('browser UI: an empty command is 400; a command starts Preview; save writes no override; a second is 409', async () => {
+    fake.script('normal-turn');
+    const id = await startChat(ui, ev);
+    try {
+      assert.equal((await cmd(ui, id, { command: '  ' })).status, 400);
+      const since = ev.mark();
+      const r = await cmd(ui, id, { command: APP, save: true });
+      assert.equal(r.status, 200, r.text);
+      await ev.waitFor(isDev(id, 'running'), 10_000, since);
+      assert.equal((await api(ui, 'GET', '/api/dev/override')).json.override, '', 'not the app: no override');
+      const again = await cmd(ui, id, { command: APP });
+      assert.equal(again.status, 409);
+      assert.match(again.text, /dev-running/);
+    } finally {
+      await stopChat(ui, ev, id);
+    }
+  });
+
+  test('desktop app: save keeps the command as the app override; GET shows it, DELETE removes it', async () => {
+    const appDir = makeRepo({ commitInit: true });
+    const appUi = await startUi(appDir, { desktop: true });
+    const appEv = await openEvents(appUi);
+    try {
+      fake.script('normal-turn');
+      const id = await startChat(appUi, appEv);
+      try {
+        const since = appEv.mark();
+        const r = await cmd(appUi, id, { command: APP, save: true });
+        assert.equal(r.status, 200, r.text);
+        await appEv.waitFor(isDev(id, 'running'), 10_000, since);
+        assert.equal((await api(appUi, 'GET', '/api/dev/override')).json.override, APP);
+        const d = await api(appUi, 'DELETE', '/api/dev/override');
+        assert.equal(d.status, 200, d.text);
+        assert.equal((await api(appUi, 'GET', '/api/dev/override')).json.override, '');
+      } finally {
+        await stopChat(appUi, appEv, id);
+      }
+    } finally {
+      appEv.close();
+      await appUi.close();
+      removeDir(appDir);
+    }
+  });
+});

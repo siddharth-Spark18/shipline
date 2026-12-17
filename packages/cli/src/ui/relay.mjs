@@ -1,6 +1,8 @@
 // The permission relay: a standalone MCP stdio server that `claude` starts (--mcp-config). It exposes one
 // tool, `approve`, and passes each call to the UI server and the developer's answer back. It applies no
-// policy: it reads no task progress or config. Node 20+, no dependencies.
+// policy: it reads no task progress or config. A folderless chat (the desktop app) also lists `request_project`
+// (SHIPLINE_UI_RELAY_TOOLS names it), which goes to its own URL (SHIPLINE_UI_PROJECT_URL) and answers with
+// { result: 'created' | 'declined' | 'unavailable' }. Node 20+, no dependencies.
 //
 // The wait uses node:http with no timeout, because the built-in global request API stops waiting for response
 // headers after 300 s and a developer may take longer than that to answer.
@@ -25,6 +27,29 @@ const APPROVE_TOOL = {
     required: ['tool_name', 'input'],
   },
 };
+
+const REQUEST_PROJECT_TOOL = {
+  name: 'request_project',
+  description:
+    'Asks the user to create a project folder for this conversation, in a place they choose, when the work needs files or code. Returns { result: "created" | "declined" | "unavailable" }.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'A short folder name for the project' },
+      reason: { type: 'string', description: 'One sentence on why the work needs files' },
+    },
+    required: ['name', 'reason'],
+  },
+};
+
+const UNAVAILABLE = { result: 'unavailable' };
+
+// The tools this relay lists: `approve` always, `request_project` when SHIPLINE_UI_RELAY_TOOLS names it.
+const toolNames = (env = process.env) =>
+  String(env.SHIPLINE_UI_RELAY_TOOLS || 'approve')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
 
 function packageVersion() {
   try {
@@ -90,11 +115,48 @@ export function askUi(
   });
 }
 
+// POSTs the request_project arguments; resolves with { result }, 'unavailable' when the UI can't be reached.
+export function askProject(
+  args,
+  url = process.env.SHIPLINE_UI_PROJECT_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return new Promise((resolve) => {
+    if (!url || !secret) return resolve(UNAVAILABLE);
+    let body;
+    let options;
+    try {
+      body = JSON.stringify(args);
+      options = relayRequestOptions(url, secret, Buffer.byteLength(body));
+    } catch {
+      return resolve(UNAVAILABLE);
+    }
+    const req = http.request(options, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const answer = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (res.statusCode === 200 && answer && typeof answer.result === 'string')
+            return resolve(answer);
+        } catch {
+          // Falls through to unavailable below.
+        }
+        resolve(UNAVAILABLE);
+      });
+      res.on('error', () => resolve(UNAVAILABLE));
+    });
+    req.setTimeout(0);
+    req.on('error', () => resolve(UNAVAILABLE));
+    req.end(body);
+  });
+}
+
 const reply = (id, result) => ({ jsonrpc: '2.0', id, result });
 const failure = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
 // One JSON-RPC message in, the response out (null for a notification).
-export async function handleMessage(msg, ask = askUi) {
+export async function handleMessage(msg, ask = askUi, askAboutProject = askProject) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg))
     return failure(null, -32600, 'Invalid Request');
   const hasId = msg.id !== undefined && msg.id !== null;
@@ -110,9 +172,18 @@ export async function handleMessage(msg, ask = askUi) {
     case 'ping':
       return hasId ? reply(msg.id, {}) : null;
     case 'tools/list':
-      return reply(msg.id, { tools: [APPROVE_TOOL] });
+      return reply(msg.id, {
+        tools: [
+          APPROVE_TOOL,
+          ...(toolNames().includes('request_project') ? [REQUEST_PROJECT_TOOL] : []),
+        ],
+      });
     case 'tools/call': {
       const p = msg.params || {};
+      if (p.name === 'request_project' && toolNames().includes('request_project')) {
+        const answer = await askAboutProject(p.arguments || {});
+        return reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(answer) }] });
+      }
       if (p.name !== 'approve') return failure(msg.id, -32602, `Unknown tool: ${p.name}`);
       const answer = await ask(p.arguments || {});
       return reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(answer) }] });

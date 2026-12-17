@@ -1,0 +1,10 @@
+{
+  "loggedIn": false,
+  "authMethod": "none",
+  "apiProvider": "firstParty",
+  "analyticsDisabled": false,
+  "projectsDirectory": "/private/tmp/claude-502/s/520193782497/scratchpad/spike/claude/projects",
+  "configDirectory": "/private/tmp/claude-502/s/520193782497/scratchpad/spike/claude",
+  "loginExpiresAt": null,
+  "consoleProfileSignInOffered": true
+}

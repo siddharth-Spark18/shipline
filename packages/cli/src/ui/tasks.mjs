@@ -19,7 +19,7 @@ import {
 } from '../../templates/shipline/bin/lib.mjs';
 import { stateDir, tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
-import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
+import { fileDiff, gitOk, gitRun, looksBinary, mergeBase, clearMergeBaseCache } from './git.mjs';
 import { log } from './log.mjs';
 import { gitBranch } from './repo.mjs';
 
@@ -73,7 +73,11 @@ const gitSync = (root, args) =>
 // doesn't rerun git for every task.
 const diffStats = new Map();
 // Forgets the cached counts (tests change the tree and ask again within the TTL).
-export const clearDiffStatCache = () => diffStats.clear();
+export const clearDiffStatCache = () => {
+  diffStats.clear();
+  branchLists.clear();
+  clearMergeBaseCache();
+};
 export function diffStatSince(root, base) {
   if (typeof base !== 'string' || !/^[0-9a-fA-F]{7,64}$/.test(base)) return null;
   const cacheKey = `${root}\0${base}`;
@@ -400,6 +404,114 @@ export async function collectChanges(root) {
   return out;
 }
 
+// ---------- the whole branch's changes ----------
+
+const NAME_STATUS = { A: 'added', D: 'deleted', R: 'renamed', C: 'renamed' };
+
+// `git diff --name-status -M -z` output -> [{ path, oldPath?, status }] ('added' | 'modified' | 'deleted' | 'renamed').
+export function parseNameStatusZ(out) {
+  const tokens = out.split('\0');
+  const list = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    const letter = code[0];
+    if (letter === 'R' || letter === 'C') {
+      const from = tokens[i + 1];
+      const to = tokens[i + 2];
+      i += 2;
+      if (from !== undefined && to !== undefined)
+        list.push({ path: to, oldPath: from, status: 'renamed' });
+    } else {
+      const file = tokens[++i];
+      if (file !== undefined) list.push({ path: file, status: NAME_STATUS[letter] || 'modified' });
+    }
+  }
+  return list;
+}
+
+// Branch lists per root: { at, key, value }. Same short lifetime as diffStatSince, and dropped at once when HEAD, the
+// base or the uncommitted list changed (the key), so an edit is never hidden behind a stale list.
+const branchLists = new Map();
+
+// The base branch names to try, in order: the open pull request's base (only what GET /api/pr has cached; never a new
+// gh call from here), then the default branch(es).
+function baseNames(app) {
+  const names = [];
+  try {
+    const fromPr = app.pr && typeof app.pr.cachedBase === 'function' ? app.pr.cachedBase() : null;
+    if (fromPr) names.push(fromPr);
+  } catch {
+    // No pull request base.
+  }
+  let defaults = ['main', 'master'];
+  try {
+    const found = app.repo.lib.defaultBranches(app.repo.root);
+    if (Array.isArray(found) && found.length) defaults = found;
+  } catch {
+    // The default names stand.
+  }
+  return [...names, ...defaults];
+}
+
+// The merge-base for the current branch, or null on a base branch itself (a default branch, or the base of its own pull
+// request), a detached HEAD, a repo with no commits or when no merge-base resolves.
+async function branchBase(app) {
+  const { root } = app.repo;
+  const branch = gitBranch(root);
+  if (!branch) return null;
+  const names = baseNames(app);
+  if (names.includes(branch)) return null;
+  return mergeBase(root, names);
+}
+
+// GET /api/tasks `branchChanges`: { base, changes, diffStat } for everything since the branch left its base, committed
+// and uncommitted together (plus untracked files), or null when the panel should show the uncommitted list only.
+export async function branchChangesOf(app, uncommitted) {
+  const { root } = app.repo;
+  const mb = await branchBase(app);
+  if (!mb) return null;
+  const key = `${mb.name}\0${mb.commit}\0${JSON.stringify(uncommitted)}`;
+  const hit = branchLists.get(root);
+  const t = Date.now();
+  if (hit && hit.key === key && t - hit.at < FINGERPRINT_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const [nameStatus, numstat, others] = await Promise.all([
+      gitRun(root, ['diff', '--name-status', '-M', '-z', mb.commit]),
+      gitRun(root, ['diff', '--numstat', '-M', '-z', mb.commit]),
+      gitRun(root, ['ls-files', '--others', '--exclude-standard', '-z']),
+    ]);
+    const counts = parseNumstatZ(numstat.stdout);
+    const changes = parseNameStatusZ(nameStatus.stdout).map((c) => ({
+      ...c,
+      additions: null,
+      deletions: null,
+      ...(counts.get(c.path) || {}),
+    }));
+    const known = new Set(changes.map((c) => c.path));
+    const untracked = others.stdout
+      .split('\0')
+      .filter((f) => f && !known.has(f))
+      .map((f) => ({ path: f, status: 'added', additions: null, deletions: null }));
+    for (let n = 0; n < untracked.length; n += 16) {
+      await Promise.all(
+        untracked
+          .slice(n, n + 16)
+          .map(async (c) => Object.assign(c, await untrackedCounts(root, c.path))),
+      );
+    }
+    const all = [...changes, ...untracked].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    );
+    value = { base: mb.name, changes: all, diffStat: sumCounts(all) };
+  } catch {
+    value = null;
+  }
+  branchLists.set(root, { at: t, key, value });
+  return value;
+}
+
 function storeFiles(dir) {
   try {
     return readdirSync(dir, { withFileTypes: true })
@@ -442,11 +554,12 @@ export async function collectTasks(app) {
   const changes = await collectChanges(root);
   const branch = gitBranch(root);
   const diffStat = sumCounts(changes);
-  if (!cfg) return { tasks: [], changes, branch, diffStat, configError: error };
+  const branchChanges = await branchChangesOf(app, changes);
+  if (!cfg) return { tasks: [], changes, branchChanges, branch, diffStat, configError: error };
 
   const taskView = makeTaskView(app);
   const tasks = readOpenTasks(root).map(taskView);
-  return { tasks, changes, branch, diffStat };
+  return { tasks, changes, branchChanges, branch, diffStat };
 }
 
 // Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the six steps with their status
@@ -871,6 +984,42 @@ function sendRaw(res, real) {
   res.end(body);
 }
 
+// GET /api/file?mode=diff&against=base: one file's diff from the branch's merge-base. The server works out the base; the
+// path must be in the branch list, else 404.
+async function baseDiff(app, requested) {
+  const { root } = app.repo;
+  if (!requested || requested.includes('\0')) throw notFound();
+  const rel = path.posix.normalize(requested.replace(/\\/g, '/'));
+  if (path.posix.isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel === '.')
+    throw notFound();
+  const branchChanges = await branchChangesOf(app, await collectChanges(root));
+  const change = branchChanges && branchChanges.changes.find((c) => c.path === rel);
+  if (!change) throw notFound();
+  const mb = await branchBase(app);
+  if (!mb) throw notFound();
+  let real = null;
+  let untracked = false;
+  if (existsSync(path.join(root, rel))) {
+    try {
+      real = resolveInsideWorktree(root, rel);
+    } catch (e) {
+      if (e instanceof AssetError) throw notFound();
+      throw e;
+    }
+    untracked =
+      change.status === 'added' && !(await gitOk(root, ['ls-files', '--error-unmatch', '--', rel]));
+  }
+  return {
+    path: rel,
+    ...(await fileDiff(
+      root,
+      { path: change.path, ...(change.oldPath ? { oldPath: change.oldPath } : {}), untracked },
+      real,
+      mb.commit,
+    )),
+  };
+}
+
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/tasks', handler: () => collectTasks(app) },
@@ -885,6 +1034,8 @@ export function routes(app) {
       path: '/api/file',
       async handler({ url, res }) {
         const mode = url.searchParams.get('mode') === 'diff' ? 'diff' : 'content';
+        if (mode === 'diff' && url.searchParams.get('against') === 'base')
+          return baseDiff(app, url.searchParams.get('path'));
         const { rel, change, real } = await resolveRequested(app, url.searchParams.get('path'));
         if (mode === 'diff') {
           if (!change) throw notFound(); // task files that aren't changed have no diff

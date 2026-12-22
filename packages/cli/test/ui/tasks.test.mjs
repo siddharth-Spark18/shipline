@@ -8,7 +8,16 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlin
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
-import { changeStatus, clearDiffStatCache, isSecretFile, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
+import {
+  branchChangesOf,
+  changeStatus,
+  clearDiffStatCache,
+  collectChanges,
+  isSecretFile,
+  parseNameStatusZ,
+  parseNumstatZ,
+  parseStatusZ,
+} from '../../src/ui/tasks.mjs';
 
 let TASK; // the absolute store path of the first task
 let dir;
@@ -680,6 +689,229 @@ describe('chat redesign fields: Task.key, branch and diffStat', () => {
       delete m.task.base_commit;
       writeFileSync(manifestFile, JSON.stringify(m, null, 2));
       assert.equal((await get()).task, null, 'a missing base_commit is null too');
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+});
+
+describe('branchChanges: the whole branch against its base (4.2.0)', () => {
+  const put = (d, rel, text) => {
+    mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
+    writeFileSync(path.join(d, rel), text);
+  };
+  const commit = (d, msg) => {
+    git(d, 'add', '-A');
+    git(d, 'commit', '-q', '-m', msg);
+  };
+  // An app stand-in for branchChangesOf: the repo root, the default branch names and the cached PR base.
+  const appOf = (d, prBase = null) => ({
+    repo: { root: d, lib: { defaultBranches: () => ['main'] } },
+    pr: { cachedBase: () => prBase },
+  });
+  const branchOf = async (d, prBase = null) => {
+    clearDiffStatCache();
+    return branchChangesOf(appOf(d, prBase), await collectChanges(d));
+  };
+  const byPath = (bc) => Object.fromEntries(bc.changes.map((c) => [c.path, c]));
+
+  test('parseNameStatusZ reads plain and renamed records', () => {
+    assert.deepEqual(parseNameStatusZ('M\0a.js\0A\0b.js\0D\0c.js\0R100\0old.js\0new.js\0T\0t.js\0'), [
+      { path: 'a.js', status: 'modified' },
+      { path: 'b.js', status: 'added' },
+      { path: 'c.js', status: 'deleted' },
+      { path: 'new.js', oldPath: 'old.js', status: 'renamed' },
+      { path: 't.js', status: 'modified' },
+    ]);
+  });
+
+  test('committed, committed then edited, untracked, deleted, renamed, and changed then reverted', async () => {
+    const d = makeRepo({ commitInit: true });
+    try {
+      put(d, 'keep.txt', 'one\ntwo\nthree\nfour\nfive\n');
+      put(d, 'gone.txt', 'bye\n');
+      put(d, 'was.txt', 'a\nb\nc\nd\ne\nf\n');
+      put(d, 'flip.txt', 'x\n');
+      commit(d, 'base files');
+      git(d, 'checkout', '-q', '-b', 'feat/x');
+      const empty = await branchOf(d);
+      assert.deepEqual(empty && empty.changes, [], 'no changes compared with main');
+      put(d, 'committed.txt', 'c1\nc2\n');
+      put(d, 'keep.txt', 'one\nTWO\nthree\nfour\nfive\n');
+      git(d, 'rm', '-q', 'gone.txt');
+      git(d, 'mv', 'was.txt', 'now.txt');
+      put(d, 'flip.txt', 'y\n');
+      commit(d, 'work');
+      put(d, 'flip.txt', 'x\n');
+      commit(d, 'revert flip');
+      // Edited again after the commit, plus an untracked file.
+      put(d, 'keep.txt', 'one\nTWO\nthree\nfour\nFIVE\n');
+      put(d, 'fresh/new.txt', 'n1\nn2\nn3\n');
+      const bc = await branchOf(d);
+      assert.equal(bc.base, 'main');
+      const rows = byPath(bc);
+      assert.deepEqual(Object.keys(rows).sort(), ['committed.txt', 'fresh/new.txt', 'gone.txt', 'keep.txt', 'now.txt']);
+      assert.equal(rows['committed.txt'].status, 'added');
+      assert.deepEqual([rows['committed.txt'].additions, rows['committed.txt'].deletions], [2, 0]);
+      assert.equal(rows['gone.txt'].status, 'deleted');
+      assert.equal(rows['now.txt'].status, 'renamed');
+      assert.equal(rows['now.txt'].oldPath, 'was.txt');
+      assert.equal(rows['fresh/new.txt'].status, 'added');
+      assert.equal(rows['fresh/new.txt'].additions, 3);
+      assert.equal(rows['keep.txt'].status, 'modified');
+      assert.deepEqual([rows['keep.txt'].additions, rows['keep.txt'].deletions], [2, 2], 'one combined diff');
+      assert.ok(!rows['flip.txt'], 'changed then reverted is not listed');
+      assert.deepEqual(bc.diffStat, {
+        additions: bc.changes.reduce((n, c) => n + c.additions, 0),
+        deletions: bc.changes.reduce((n, c) => n + c.deletions, 0),
+      });
+      // The uncommitted list stays what it was: only the edit and the untracked file.
+      assert.deepEqual((await collectChanges(d)).map((c) => c.path).sort(), ['fresh/new.txt', 'keep.txt']);
+    } finally {
+      removeDir(d);
+    }
+  });
+
+  test('the base moving ahead does not list its new commits; a base only on origin works', async () => {
+    const d = makeRepo({ commitInit: true });
+    const origin = tmpDir();
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/y');
+      put(d, 'mine.txt', 'mine\n');
+      commit(d, 'mine');
+      git(d, 'checkout', '-q', 'main');
+      put(d, 'theirs.txt', 'theirs\n');
+      commit(d, 'theirs on main');
+      git(d, 'checkout', '-q', 'feat/y');
+      let bc = await branchOf(d);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['mine.txt']);
+
+      // main exists only as origin/main: the local one is gone.
+      git(origin, 'init', '-q', '--bare');
+      git(d, 'remote', 'add', 'origin', origin);
+      git(d, 'push', '-q', 'origin', 'main');
+      git(d, 'fetch', '-q', 'origin');
+      git(d, 'branch', '-q', '-D', 'main');
+      bc = await branchOf(d);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['mine.txt']);
+    } finally {
+      removeDir(d);
+      removeDir(origin);
+    }
+  });
+
+  test('the pull request base wins over the default branch', async () => {
+    const d = makeRepo({ commitInit: true });
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/parent');
+      put(d, 'parent.txt', 'p\n');
+      commit(d, 'parent work');
+      git(d, 'checkout', '-q', '-b', 'feat/child');
+      put(d, 'child.txt', 'c\n');
+      commit(d, 'child work');
+      assert.deepEqual((await branchOf(d)).changes.map((c) => c.path), ['child.txt', 'parent.txt'], 'no PR: the default branch');
+      const bc = await branchOf(d, 'feat/parent');
+      assert.equal(bc.base, 'feat/parent');
+      assert.deepEqual(bc.changes.map((c) => c.path), ['child.txt']);
+      assert.equal((await branchOf(d, '--upload-pack=x')).base, 'main', 'an unsafe name is ignored');
+    } finally {
+      removeDir(d);
+    }
+  });
+
+  test('null on the base branch, on a detached HEAD, and in a repo with no commits', async () => {
+    const d = makeRepo({ commitInit: true });
+    const empty = tmpDir();
+    try {
+      put(d, 'wip.txt', 'w\n');
+      assert.equal(await branchOf(d), null, 'on main');
+      git(d, 'checkout', '-q', '-b', 'feat/z');
+      put(d, 'z.txt', 'z\n');
+      commit(d, 'z');
+      assert.ok(await branchOf(d));
+      git(d, 'checkout', '-q', '--detach');
+      assert.equal(await branchOf(d), null, 'detached HEAD');
+      git(empty, 'init', '-q');
+      git(empty, 'checkout', '-q', '-b', 'feat/none');
+      put(empty, 'a.txt', 'a\n');
+      assert.equal(await branchOf(empty), null, 'no commits');
+    } finally {
+      removeDir(d);
+      removeDir(empty);
+    }
+  });
+
+  describe('through the API', () => {
+    let d;
+    let u;
+    before(async () => {
+      d = makeRepo({ commitInit: true });
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 2;\n');
+      put(d, 'old.txt', 'old\n');
+      commit(d, 'base');
+      git(d, 'checkout', '-q', '-b', 'feat/api');
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 3;\nexport const c = 4;\n');
+      git(d, 'rm', '-q', 'old.txt');
+      put(d, 'added.txt', 'added\n');
+      commit(d, 'work');
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 3;\nexport const c = 5;\n');
+      put(d, 'loose.txt', 'l1\nl2\n');
+      u = await startUi(d);
+    });
+    after(async () => {
+      if (u) await u.close();
+      removeDir(d);
+    });
+    const diff = (p) => api(u, 'GET', `/api/file?path=${encodeURIComponent(p)}&mode=diff&against=base`);
+
+    test('GET /api/tasks: branchChanges next to the uncommitted changes, counts matching the list', async () => {
+      clearDiffStatCache();
+      const r = await api(u, 'GET', '/api/tasks');
+      assert.equal(r.status, 200);
+      const { branchChanges: bc, changes } = r.json;
+      assert.equal(bc.base, 'main');
+      assert.deepEqual(changes.map((c) => c.path).sort(), ['loose.txt', 'src/a.js']);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['added.txt', 'loose.txt', 'old.txt', 'src/a.js']);
+      assert.equal(bc.diffStat.additions, bc.changes.reduce((n, c) => n + c.additions, 0));
+      assert.equal(bc.diffStat.deletions, bc.changes.reduce((n, c) => n + c.deletions, 0));
+    });
+
+    test('against=base: the diff from the merge-base for edited, deleted, committed and untracked files', async () => {
+      const edited = await diff('src/a.js');
+      assert.equal(edited.status, 200);
+      const text = JSON.stringify(edited.json.hunks);
+      assert.match(text, /const c = 5/);
+      assert.match(text, /const b = 2/, 'the base side of the change');
+      const deleted = await diff('old.txt');
+      assert.equal(deleted.status, 200);
+      assert.match(JSON.stringify(deleted.json.hunks), /"type":"del"/);
+      const committed = await diff('added.txt');
+      assert.match(JSON.stringify(committed.json.hunks), /added/);
+      const loose = await diff('loose.txt');
+      assert.match(JSON.stringify(loose.json.hunks), /l2/);
+      // Without against=base the committed-only file has no diff, as before.
+      assert.equal((await file('added.txt', 'diff')).status, 404);
+    });
+
+    test('against=base: a path outside the list is 404, and so are absolute and ../ paths', async () => {
+      assert.equal((await diff('README.md')).status, 404);
+      assert.equal((await diff('../etc/passwd')).status, 404);
+      assert.equal((await diff(path.join(d, 'src/a.js'))).status, 404);
+      assert.equal((await api(u, 'GET', '/api/file?mode=diff&against=base')).status, 404);
+    });
+  });
+
+  test('against=base on the base branch is 404 and branchChanges is null', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      put(d, 'src/a.js', 'export const a = 2;\n');
+      u = await startUi(d);
+      clearDiffStatCache();
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branchChanges, null);
+      const r = await api(u, 'GET', `/api/file?path=${encodeURIComponent('src/a.js')}&mode=diff&against=base`);
+      assert.equal(r.status, 404);
     } finally {
       if (u) await u.close();
       removeDir(d);

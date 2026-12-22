@@ -25,6 +25,7 @@ import type {
   WorktreeResult,
   WorktreeRow,
   HealthData,
+  DiffAgainst,
   FileMode,
   FileResponse,
   ImageData,
@@ -454,8 +455,11 @@ export const api = {
     repoRequest<PrFollowup>('POST', `/api/chats/${encodeURIComponent(chatId)}/pr/close`, {
       finish,
     }),
-  file: (path: string, mode: FileMode) =>
-    repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
+  file: (path: string, mode: FileMode, against: DiffAgainst = 'head') =>
+    repoRequest<FileResponse>(
+      'GET',
+      `/api/file?path=${encodeURIComponent(path)}&mode=${mode}${against === 'base' ? '&against=base' : ''}`,
+    ),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),
   /** The chat and the last page (200) of its log. */
   chat: (id: string) => repoRequest<ChatDetail>('GET', `/api/chats/${encodeURIComponent(id)}`),

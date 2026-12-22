@@ -779,13 +779,7 @@ function scenarios(ctx) {
     if (await tab.isVisible()) return tab.click();
     const back = page.getByRole('button', { name: 'Back', exact: true });
     if (await back.isVisible()) return back.click();
-    // A phone's header with a pill ("Plan ready to review: view") pushes Show panel off the screen: the pill opens the
-    // sheet on its item, and Back goes to the Overview.
-    const pill = page.getByRole('button', { name: /: view$/ });
-    if (isPhone(page) && (await pill.isVisible())) {
-      await pill.first().click();
-      return back.click();
-    }
+    // The panel button is always in the header's first line, with or without a pill (the header states assert it).
     const show = page.getByRole('button', { name: 'Show panel' });
     if (await show.isVisible()) await show.click();
     await page.getByRole('heading', { name: 'Overview', exact: true }).first().waitFor();
@@ -1506,94 +1500,97 @@ function scenarios(ctx) {
     ],
   });
 
+  // The plan-approval chat: the task's documents written, then the fake claude asks the fixed plan question.
+  const preparePlanChat = async (s, api) => {
+    const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
+      message: 'Add a CSV export',
+      inCheckout: true,
+    });
+    s.chatId = r.id;
+    // This chat's own task (an earlier scenario may have left another task in the fixture repo).
+    const taskDir = await api.waitFor(async () => {
+      const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
+      return c.chat.task_dir || null;
+    });
+    // The plan and wireframes go where the task keeps them (task.docs: docs/plans/<task>.md in the repo); the
+    // verification stays in the task folder.
+    const docs = JSON.parse(readFileSync(path.join(taskDir, 'manifest.json'), 'utf8')).task.docs;
+    const target = (f) =>
+      docs && f === 'plan.md'
+        ? path.join(s.fixture, docs.plan)
+        : docs && f === 'wireframes.html'
+          ? path.join(s.fixture, docs.wireframes)
+          : path.join(taskDir, f);
+    for (const f of ['plan.md', 'verification.md', 'wireframes.html']) {
+      mkdirSync(path.dirname(target(f)), { recursive: true });
+      cpSync(path.join(FIXTURE, 'task', f), target(f));
+    }
+    // QA's test cases with the runner's results: one passed, one failed with a screenshot and command output, one not run.
+    mkdirSync(path.join(taskDir, 'evidence'), { recursive: true });
+    writeFileSync(path.join(taskDir, 'evidence', 'TC-2-1.png'), Buffer.from(TINY_PNG, 'base64'));
+    writeFileSync(
+      path.join(taskDir, 'test-cases.json'),
+      JSON.stringify({
+        version: 1,
+        rounds: 1,
+        adjusted: [],
+        cases: [
+          {
+            id: 'TC-1',
+            title: 'Export the list as CSV',
+            criterion: 'The user can export the list as CSV',
+            type: 'api',
+            expected: 'The export command exits 0 and prints a header row',
+            run: [{ step: 'command', command: 'node export.js --csv', expectOutput: 'id,name' }],
+            status: 'passed',
+            round: 1,
+            evidence: [{ kind: 'output', command: 'node export.js --csv', exit: 0, output: 'id,name\n1,Ada\n' }],
+          },
+          {
+            id: 'TC-2',
+            title: 'The Export button downloads the file',
+            criterion: 'Export is one click from the list',
+            type: 'ui',
+            expected: 'A download starts after one click on Export',
+            run: [
+              { step: 'goto', path: '/' },
+              { step: 'click', target: { role: 'button', name: 'Export' } },
+              { step: 'shot', caption: 'After clicking Export' },
+            ],
+            status: 'failed',
+            reason: 'click button "Export": Timed out waiting for the button',
+            round: 1,
+            evidence: [
+              { kind: 'step', text: 'go to /', ok: true },
+              { kind: 'step', text: 'click button "Export"', ok: false, error: 'Timed out waiting for the button' },
+              { kind: 'screenshot', path: 'evidence/TC-2-1.png', caption: 'Failed: click button "Export"' },
+            ],
+          },
+          {
+            id: 'TC-3',
+            title: 'An empty list exports a header only',
+            criterion: 'Edge case: the list is empty',
+            type: 'unit',
+            expected: 'Only the header row is written',
+            run: [{ step: 'command', command: 'pnpm test -- -t "empty export"' }],
+            status: 'not-run',
+            reason: "You didn't approve its commands",
+            evidence: [],
+          },
+        ],
+      }),
+    );
+    writeFileSync(s.release, 'go');
+    await api.waitFor(
+      async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).entries.length > 2,
+    );
+  };
+
   // Plan approval: the task's documents are written first, then the fake claude asks the fixed plan question.
   S.push({
     name: 'plan approval and the review panel',
     env: { FAKE_CLAUDE_SCRIPT: 'a11y-plan-approval', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
-    async prepare(s, api) {
-      const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
-        message: 'Add a CSV export',
-        inCheckout: true,
-      });
-      s.chatId = r.id;
-      // This chat's own task (an earlier scenario may have left another task in the fixture repo).
-      const taskDir = await api.waitFor(async () => {
-        const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
-        return c.chat.task_dir || null;
-      });
-      // The plan and wireframes go where the task keeps them (task.docs: docs/plans/<task>.md in the repo); the
-      // verification stays in the task folder.
-      const docs = JSON.parse(readFileSync(path.join(taskDir, 'manifest.json'), 'utf8')).task.docs;
-      const target = (f) =>
-        docs && f === 'plan.md'
-          ? path.join(s.fixture, docs.plan)
-          : docs && f === 'wireframes.html'
-            ? path.join(s.fixture, docs.wireframes)
-            : path.join(taskDir, f);
-      for (const f of ['plan.md', 'verification.md', 'wireframes.html']) {
-        mkdirSync(path.dirname(target(f)), { recursive: true });
-        cpSync(path.join(FIXTURE, 'task', f), target(f));
-      }
-      // QA's test cases with the runner's results: one passed, one failed with a screenshot and command output, one not run.
-      mkdirSync(path.join(taskDir, 'evidence'), { recursive: true });
-      writeFileSync(path.join(taskDir, 'evidence', 'TC-2-1.png'), Buffer.from(TINY_PNG, 'base64'));
-      writeFileSync(
-        path.join(taskDir, 'test-cases.json'),
-        JSON.stringify({
-          version: 1,
-          rounds: 1,
-          adjusted: [],
-          cases: [
-            {
-              id: 'TC-1',
-              title: 'Export the list as CSV',
-              criterion: 'The user can export the list as CSV',
-              type: 'api',
-              expected: 'The export command exits 0 and prints a header row',
-              run: [{ step: 'command', command: 'node export.js --csv', expectOutput: 'id,name' }],
-              status: 'passed',
-              round: 1,
-              evidence: [{ kind: 'output', command: 'node export.js --csv', exit: 0, output: 'id,name\n1,Ada\n' }],
-            },
-            {
-              id: 'TC-2',
-              title: 'The Export button downloads the file',
-              criterion: 'Export is one click from the list',
-              type: 'ui',
-              expected: 'A download starts after one click on Export',
-              run: [
-                { step: 'goto', path: '/' },
-                { step: 'click', target: { role: 'button', name: 'Export' } },
-                { step: 'shot', caption: 'After clicking Export' },
-              ],
-              status: 'failed',
-              reason: 'click button "Export": Timed out waiting for the button',
-              round: 1,
-              evidence: [
-                { kind: 'step', text: 'go to /', ok: true },
-                { kind: 'step', text: 'click button "Export"', ok: false, error: 'Timed out waiting for the button' },
-                { kind: 'screenshot', path: 'evidence/TC-2-1.png', caption: 'Failed: click button "Export"' },
-              ],
-            },
-            {
-              id: 'TC-3',
-              title: 'An empty list exports a header only',
-              criterion: 'Edge case: the list is empty',
-              type: 'unit',
-              expected: 'Only the header row is written',
-              run: [{ step: 'command', command: 'pnpm test -- -t "empty export"' }],
-              status: 'not-run',
-              reason: "You didn't approve its commands",
-              evidence: [],
-            },
-          ],
-        }),
-      );
-      writeFileSync(s.release, 'go');
-      await api.waitFor(
-        async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).entries.length > 2,
-      );
-    },
+    prepare: preparePlanChat,
     states: [
       {
         // A laptop: the panel opens on plan.md by itself and the question waits in the composer's dock. A phone: the panel
@@ -1871,6 +1868,262 @@ function scenarios(ctx) {
           await page.waitForSelector('[aria-label="Changed files"]', { timeout: 15_000 });
           await settle(page, 300);
         },
+      },
+    ],
+  });
+
+  // The chat header (two lines) and the Changes view on a branch. The chat is the plan-approval one on a feature branch with a
+  // commit, a fake `gh` that finds its pull request (#31, base main), a ticket key and a 120-character title, so every item of the
+  // header is present at once.
+  const branchName = 'feat/csv-export-for-large-files';
+  const ghScript = path.join(path.dirname(fixture), 'fake-gh.mjs');
+  writeFileSync(
+    ghScript,
+    `#!/usr/bin/env node\nconsole.log(JSON.stringify({ number: 31, url: 'https://github.com/acme/app/pull/31', state: 'OPEN', baseRefName: 'main' }));\n`,
+  );
+  chmodSync(ghScript, 0o755);
+  const onBranch = (s) => {
+    try {
+      git(s.fixture, 'rev-parse', '--verify', '-q', branchName);
+      git(s.fixture, 'checkout', '-q', branchName);
+    } catch {
+      git(s.fixture, 'checkout', '-q', '-b', branchName);
+      mkdirSync(path.join(s.fixture, 'docs'), { recursive: true });
+      writeFileSync(
+        path.join(s.fixture, 'docs', 'csv-notes.md'),
+        '# CSV export notes\n\nRows are streamed so large files do not fill memory.\n',
+      );
+      git(s.fixture, 'add', 'docs/csv-notes.md');
+      git(s.fixture, 'commit', '-q', '-m', 'docs: csv export notes');
+    }
+  };
+  const offBranch = (s) => git(s.fixture, 'checkout', '-q', 'main');
+  const LONG_TITLE =
+    'Fix the CSV export so very large files stream to the browser without running out of memory or freezing the page';
+  // Every item of the header must sit inside it: nothing overflows, and no two siblings of a line overlap.
+  const assertHeaderFits = async (page, what) => {
+    const problems = await page.evaluate(() => {
+      const back = [...document.querySelectorAll('button')].find(
+        (b) => b.getAttribute('aria-label') === 'Back to chats',
+      );
+      const root = document.querySelector('main header') || back?.closest('.border-b');
+      if (!root) return ['no header found'];
+      const out = [];
+      const box = (el) => el.getBoundingClientRect();
+      const shown = (el) => {
+        const r = box(el);
+        const st = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && st.visibility !== 'hidden' && st.display !== 'none';
+      };
+      const hr = box(root);
+      if (root.scrollWidth > root.clientWidth + 1) out.push('the header scrolls sideways');
+      for (const el of root.querySelectorAll('*')) {
+        if (!shown(el)) continue;
+        const r = box(el);
+        if (r.left < hr.left - 1 || r.right > hr.right + 1 || r.right > innerWidth + 1)
+          out.push(`${el.tagName} "${(el.textContent || el.getAttribute('aria-label') || '').slice(0, 24)}" is outside the header`);
+        if (getComputedStyle(el).display.includes('flex')) {
+          const kids = [...el.children].filter(shown).map((k) => [k, box(k)]);
+          for (let i = 0; i < kids.length; i++)
+            for (let j = i + 1; j < kids.length; j++) {
+              const a = kids[i][1];
+              const b = kids[j][1];
+              if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1)
+                out.push(`two items overlap: "${(kids[i][0].textContent || '').slice(0, 20)}" and "${(kids[j][0].textContent || '').slice(0, 20)}"`);
+            }
+        }
+      }
+      const panel = [...root.querySelectorAll('button')].find((b) =>
+        /^(Show|Hide) panel$/.test(b.getAttribute('aria-label') || ''),
+      );
+      if (panel) {
+        const r = box(panel);
+        if (r.left < 0 || r.right > innerWidth) out.push('the panel button is off screen');
+      }
+      return out;
+    });
+    if (problems.length) throw new Error(`${what}: ${[...new Set(problems)].slice(0, 4).join('; ')}`);
+  };
+  const closedCard = (page) =>
+    page.addInitScript(() => {
+      try {
+        localStorage.setItem('shipline.chat.card', 'closed');
+      } catch {}
+    });
+  // The card's choice is kept in localStorage, which a browser context shares between pages: states say which they want.
+  const cardPref = (page, value) =>
+    page.addInitScript((v) => {
+      try {
+        localStorage.setItem('shipline.chat.card', v);
+      } catch {}
+    }, value);
+  S.push({
+    name: 'chat header and branch changes',
+    env: {
+      FAKE_CLAUDE_SCRIPT: 'a11y-plan-approval',
+      FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED,
+      SHIPLINE_GH_BIN: ghScript,
+    },
+    async prepare(s, api) {
+      await preparePlanChat(s, api);
+      await api('PATCH', `/api/repos/${s.repoId}/chats/${s.chatId}`, { title: LONG_TITLE });
+      const c = await api('GET', `/api/repos/${s.repoId}/chats/${s.chatId}`);
+      const file = path.join(c.chat.task_dir, 'manifest.json');
+      const m = JSON.parse(readFileSync(file, 'utf8'));
+      m.task.key = 'SHIP-42';
+      writeFileSync(file, JSON.stringify(m, null, 2));
+    },
+    states: [
+      {
+        // The panel is hidden, so the plan question shows the pill: everything is in the header, at its widest.
+        name: 'header: every item, pill, hidden panel, long title',
+        phone: true,
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await closedCard(page);
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByRole('button', { name: /^Plan ready/ }).first().waitFor({ timeout: 15_000 });
+          await settle(page, 300);
+          await assertHeaderFits(page, `${page.viewportSize().width}px`);
+          if (isPhone(page)) {
+            // The pill no longer pushes Show panel off the screen, at 390px or at 360px.
+            for (const width of [390, 360]) {
+              await page.setViewportSize({ width, height: 844 });
+              await page.waitForTimeout(200);
+              const box = await page.getByRole('button', { name: 'Show panel' }).boundingBox();
+              if (!box || box.x < 0 || box.x + box.width > width)
+                throw new Error(`Show panel is outside the ${width}px screen`);
+              await assertHeaderFits(page, `${width}px`);
+            }
+            await page.setViewportSize({ width: 390, height: 844 });
+          }
+        },
+        after: async (_page, s) => offBranch(s),
+      },
+      {
+        // The panel open beside the chat: the header's one panel button hides it, and the panel has no Hide button of its own.
+        name: 'header: panel open, one Hide panel in the header, the ⋯ menu',
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await cardPref(page, 'open');
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.waitForSelector('text=Plan: add a CSV export');
+          await settle(page, 300);
+          await assertHeaderFits(page, 'panel open');
+          const hide = await page.locator('main header').getByRole('button', { name: 'Hide panel' }).count();
+          if (hide !== 1) throw new Error(`expected one Hide panel button, found ${hide}`);
+          const inPanel = await page.locator('[data-review-panel]').getByRole('button', { name: 'Hide panel' }).count();
+          if (inPanel) throw new Error('the open panel has its own Hide panel button');
+          await page.locator('main header').getByRole('button', { name: 'More', exact: true }).click();
+          await page.waitForSelector('[role="menu"]');
+        },
+        after: async (_page, s) => offBranch(s),
+      },
+      {
+        name: 'header: sidebar collapsed, the one sidebar button at the far left',
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await closedCard(page);
+          await go(page, s, `#/chat/${s.chatId}`);
+          const header = page.locator('main header');
+          const hide = header.getByRole('button', { name: 'Hide sidebar' });
+          await hide.waitFor();
+          const x = (await hide.boundingBox()).x - (await header.boundingBox()).x;
+          if (x > 24) throw new Error(`the sidebar button is ${x}px from the header's left edge`);
+          await hide.click();
+          const show = header.getByRole('button', { name: 'Show sidebar' });
+          await show.waitFor();
+          if ((await show.getAttribute('aria-expanded')) !== 'false')
+            throw new Error('Show sidebar should be aria-expanded=false');
+          if ((await header.getByRole('button', { name: /sidebar/i }).count()) !== 1)
+            throw new Error('the header has more than one sidebar button');
+          await page.waitForTimeout(300);
+          await assertHeaderFits(page, 'sidebar collapsed');
+        },
+        after: async (page, s) => {
+          // The sidebar's state is a cookie the next states share.
+          await page
+            .locator('main header')
+            .getByRole('button', { name: 'Show sidebar' })
+            .click()
+            .catch(() => {});
+          offBranch(s);
+        },
+      },
+      {
+        name: 'changes: All changes on a branch (a committed file, the uncommitted ones, the count)',
+        phone: true,
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await cardPref(page, 'open');
+          await go(page, s, `#/chat/${s.chatId}`);
+          await openRow(page, /^Changes/);
+          const scope = page.locator('[role="group"][aria-label="Which changes"]');
+          await scope.waitFor({ timeout: 15_000 });
+          if ((await scope.getByRole('button', { name: 'All changes' }).getAttribute('aria-pressed')) !== 'true')
+            throw new Error('All changes is not the default');
+          await page.getByText('Compared with main').first().waitFor();
+          await page.locator('[aria-label="Changed files"] button[title="docs/csv-notes.md"]').waitFor();
+          await page.locator('[aria-label="Changed files"] button[title="src/format.js"]').waitFor();
+          await settle(page, 300);
+        },
+        after: async (_page, s) => offBranch(s),
+      },
+      {
+        name: 'changes: Uncommitted on a branch, the committed file is gone from the list',
+        phone: true,
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await cardPref(page, 'open');
+          await go(page, s, `#/chat/${s.chatId}`);
+          await openRow(page, /^Changes/);
+          await page.getByRole('button', { name: 'Uncommitted', exact: true }).click();
+          await page.locator('[aria-label="Changed files"] button[title="src/format.js"]').waitFor();
+          if (await page.locator('[aria-label="Changed files"] button[title="docs/csv-notes.md"]').count())
+            throw new Error('a committed file is listed under Uncommitted');
+          await settle(page, 300);
+        },
+        after: async (_page, s) => offBranch(s),
+      },
+      {
+        // A window under 976px wide leaves the header under 720px: the cost and the ticket leave line 2, Live review is an icon.
+        name: 'header: narrow window (cost and ticket hidden, Live review an icon)',
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await cardPref(page, 'closed');
+          await page.setViewportSize({ width: 940, height: 800 });
+          await go(page, s, `#/chat/${s.chatId}`);
+          const header = page.locator('main header');
+          await header.getByRole('link', { name: 'Live review' }).waitFor();
+          if (await header.getByText('SHIP-42').count()) throw new Error('the ticket is still on line 2');
+          if (await header.getByText('Live review', { exact: true }).count())
+            throw new Error('Live review still has its text');
+          await settle(page, 300);
+          await assertHeaderFits(page, '940px window');
+        },
+        after: async (_page, s) => offBranch(s),
+      },
+      {
+        name: 'header: an ended chat',
+        async run(page, s) {
+          onBranch(s);
+          await freshPanel(page);
+          await closedCard(page);
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.locator('main header').getByRole('button', { name: 'More', exact: true }).click();
+          await page.getByRole('menuitem', { name: 'End chat' }).click();
+          await page.getByRole('dialog').getByRole('button', { name: 'End chat' }).click();
+          await page.locator('main header').getByText('Ended', { exact: true }).waitFor({ timeout: 15_000 });
+          await settle(page, 300);
+          await assertHeaderFits(page, 'ended');
+        },
+        after: async (_page, s) => offBranch(s),
       },
     ],
   });

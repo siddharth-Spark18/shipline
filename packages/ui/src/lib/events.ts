@@ -48,6 +48,7 @@ export const keysFor = (repoId: string) => ({
   /** One agent's steps (loaded when its row is opened). */
   chatAgentSteps: (id: string, agentId: string) =>
     ['chat-agent-steps', repoId, id, agentId] as const,
+  /** `mode` is 'content', 'diff' (against HEAD) or 'diff-base' (against the branch's merge-base). */
   file: (path: string, mode: string) => ['file', repoId, path, mode] as const,
 });
 

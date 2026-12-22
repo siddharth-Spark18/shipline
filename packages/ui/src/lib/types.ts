@@ -585,9 +585,20 @@ export interface Change {
   deletions: number | null;
 }
 
+/** Everything since the branch left its base, committed and uncommitted together; the Changes view's "All changes". */
+export interface BranchChanges {
+  /** The branch it is compared with (the open pull request's base, else the default branch). */
+  base: string;
+  changes: Change[];
+  diffStat: DiffStat;
+}
+
 export interface TasksData {
   tasks: Task[];
+  /** The uncommitted changes. */
   changes: Change[];
+  /** The whole branch against its base; null on the base branch, a detached HEAD, a repo with no commits or no merge-base. */
+  branchChanges?: BranchChanges | null;
   /** The repo's checked-out branch (null on a detached HEAD). */
   branch?: string | null;
   /** The uncommitted totals against HEAD. */
@@ -665,6 +676,9 @@ export interface PrFollowup {
 }
 
 export type FileMode = 'content' | 'diff';
+
+/** What a diff compares with: HEAD (the uncommitted changes) or the branch's merge-base with its base branch. */
+export type DiffAgainst = 'head' | 'base';
 
 export type FileResponse =
   | { path: string; content: string }

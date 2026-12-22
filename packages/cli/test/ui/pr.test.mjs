@@ -1,4 +1,4 @@
-// GET /api/pr (3.0.0, part 2): `gh pr view --json number,url,state` for the repo's current branch, cached for 2 minutes
+// GET /api/pr (3.0.0, part 2): `gh pr view --json number,url,state,baseRefName` for the repo's current branch, cached for 2 minutes
 // per repo and branch, 10 s timeout, null when gh is missing, signed out or finds no PR. A fake `gh` stands in for the
 // real one (SHIPLINE_GH_BIN). Node 20+.
 import { test, before, after, beforeEach, describe } from 'node:test';
@@ -25,6 +25,8 @@ if (mode === 'hang') setInterval(() => {}, 1000);
 else if (mode === 'none') { console.error('no pull requests found for branch'); process.exit(1); }
 else if (mode === 'signed-out') { console.error('gh auth login'); process.exit(4); }
 else if (mode === 'junk') console.log('<html>');
+else if (mode === 'pr-base') console.log(JSON.stringify({ ...${JSON.stringify(PR)}, baseRefName: 'develop' }));
+else if (mode === 'pr-base-bad') console.log(JSON.stringify({ ...${JSON.stringify(PR)}, baseRefName: '--upload-pack=x' }));
 else console.log(JSON.stringify(${JSON.stringify(PR)}));
 `;
 
@@ -61,6 +63,9 @@ beforeEach(() => {
 describe('parsePr', () => {
   test('keeps number, url and state; anything else is null', () => {
     assert.deepEqual(parsePr(JSON.stringify({ ...PR, title: 'x' })), PR);
+    assert.deepEqual(parsePr(JSON.stringify({ ...PR, baseRefName: 'develop' })), { ...PR, baseRefName: 'develop' });
+    assert.deepEqual(parsePr(JSON.stringify({ ...PR, baseRefName: '--upload-pack=x' })), PR, 'an unsafe base name is dropped');
+    assert.deepEqual(parsePr(JSON.stringify({ ...PR, baseRefName: 'a..b' })), PR);
     assert.equal(parsePr('{}'), null);
     assert.equal(parsePr('<html>'), null);
     assert.equal(parsePr(JSON.stringify({ number: 1, url: 'javascript:alert(1)' })), null);
@@ -71,7 +76,25 @@ describe('createPr', () => {
   test('a PR found for the current branch', async () => {
     const pr = createPr(fakeApp());
     assert.deepEqual(await pr.lookup(), PR);
-    assert.deepEqual(JSON.parse(readFileSync(count, 'utf8').trim()), ['pr', 'view', '--json', 'number,url,state']);
+    assert.deepEqual(JSON.parse(readFileSync(count, 'utf8').trim()), ['pr', 'view', '--json', 'number,url,state,baseRefName']);
+  });
+
+  test('cachedBase: the cached PR base, never a gh run', async () => {
+    process.env.FAKE_GH_MODE = 'pr-base';
+    const pr = createPr(fakeApp());
+    assert.equal(pr.cachedBase(), null, 'nothing cached yet');
+    assert.equal(calls(), 0, 'and no gh run for asking');
+    await pr.lookup();
+    assert.equal(pr.cachedBase(), 'develop');
+    assert.equal(calls(), 1);
+    process.env.FAKE_GH_MODE = 'pr-base-bad';
+    const other = createPr(fakeApp());
+    await other.lookup();
+    assert.equal(other.cachedBase(), null, 'an unsafe base name is not kept');
+    process.env.FAKE_GH_MODE = 'pr';
+    const plain = createPr(fakeApp());
+    await plain.lookup();
+    assert.equal(plain.cachedBase(), null, 'gh without baseRefName');
   });
 
   test('no PR, a signed-out gh and unreadable output are all null', async () => {

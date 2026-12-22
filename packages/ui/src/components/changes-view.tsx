@@ -17,7 +17,7 @@ import { DiffView } from '@/components/diff-view';
 import { api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import { reviewPanel } from '@/lib/review-panel';
-import type { Change, ChangeStatus, DiffHunk } from '@/lib/types';
+import type { Change, ChangeStatus, DiffAgainst, DiffHunk } from '@/lib/types';
 
 /** A change, optionally with its diff already in hand (the Setup save preview); otherwise it is loaded when expanded. */
 export interface ChangeEntry extends Change {
@@ -91,11 +91,15 @@ function buildTree(entries: ChangeEntry[]): FolderNode {
 
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
-function LazyDiff({ entry }: { entry: ChangeEntry }) {
-  // The counts are part of the key: when the file changes again, the diff is fetched again.
+function LazyDiff({ entry, against }: { entry: ChangeEntry; against: DiffAgainst }) {
+  // The counts and what it compares against are part of the key: when the file changes again, the diff is fetched again.
   const { data, error, isPending, refetch, isFetching } = useQuery({
-    queryKey: [...queryKeys.file(entry.path, 'diff'), entry.additions, entry.deletions],
-    queryFn: () => api.file(entry.path, 'diff'),
+    queryKey: [
+      ...queryKeys.file(entry.path, against === 'base' ? 'diff-base' : 'diff'),
+      entry.additions,
+      entry.deletions,
+    ],
+    queryFn: () => api.file(entry.path, 'diff', against),
     staleTime: Infinity,
   });
 
@@ -116,11 +120,11 @@ function LazyDiff({ entry }: { entry: ChangeEntry }) {
   return <DiffView hunks={data.hunks} />;
 }
 
-function DiffBody({ entry }: { entry: ChangeEntry }) {
+function DiffBody({ entry, against }: { entry: ChangeEntry; against: DiffAgainst }) {
   if (entry.hunks) return <DiffView hunks={entry.hunks} />;
   if (entry.additions === null && entry.deletions === null)
     return <p className="text-xs text-muted-foreground">Binary file, no preview</p>;
-  return <LazyDiff entry={entry} />;
+  return <LazyDiff entry={entry} against={against} />;
 }
 
 function Counts({ entry }: { entry: ChangeEntry }) {
@@ -142,11 +146,13 @@ function FileRow({
   entry,
   depth,
   defaultExpanded,
+  against,
   onOpenFile,
 }: {
   entry: ChangeEntry;
   depth: number;
   defaultExpanded: boolean;
+  against: DiffAgainst;
   onOpenFile?: (path: string) => void;
 }) {
   const s = STATUS[entry.status];
@@ -186,7 +192,7 @@ function FileRow({
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="min-w-0 py-1" style={{ paddingLeft: `${depth * 0.875 + 1.5}rem` }}>
-          <DiffBody entry={entry} />
+          <DiffBody entry={entry} against={against} />
         </div>
       </CollapsibleContent>
     </Collapsible>
@@ -197,11 +203,13 @@ function FolderRow({
   node,
   depth,
   defaultExpanded,
+  against,
   onOpenFile,
 }: {
   node: FolderNode;
   depth: number;
   defaultExpanded: boolean;
+  against: DiffAgainst;
   onOpenFile?: (path: string) => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -224,6 +232,7 @@ function FolderRow({
           node={node}
           depth={depth + 1}
           defaultExpanded={defaultExpanded}
+          against={against}
           onOpenFile={onOpenFile}
         />
       </CollapsibleContent>
@@ -235,11 +244,13 @@ function TreeChildren({
   node,
   depth,
   defaultExpanded,
+  against,
   onOpenFile,
 }: {
   node: FolderNode;
   depth: number;
   defaultExpanded: boolean;
+  against: DiffAgainst;
   onOpenFile?: (path: string) => void;
 }) {
   return (
@@ -250,6 +261,7 @@ function TreeChildren({
           node={f}
           depth={depth}
           defaultExpanded={defaultExpanded}
+          against={against}
           onOpenFile={onOpenFile}
         />
       ))}
@@ -259,6 +271,7 @@ function TreeChildren({
           entry={e}
           depth={depth}
           defaultExpanded={defaultExpanded}
+          against={against}
           onOpenFile={onOpenFile}
         />
       ))}
@@ -274,10 +287,13 @@ function TreeChildren({
 export function ChangesView({
   changes,
   defaultExpanded = false,
+  against = 'head',
   className,
   onOpenFile,
 }: {
   changes: ChangeEntry[];
+  /** What the lazily loaded diffs compare with: HEAD (uncommitted changes) or the branch's merge-base. */
+  against?: DiffAgainst;
   /** Open every file's diff at first (the save preview). */
   defaultExpanded?: boolean;
   className?: string;
@@ -292,6 +308,7 @@ export function ChangesView({
         node={tree}
         depth={0}
         defaultExpanded={defaultExpanded}
+        against={against}
         onOpenFile={onOpenFile}
       />
     </div>

@@ -260,6 +260,7 @@ export const reviewPanel = {
     closed = new Set();
     lastInteraction = 0;
     chatKey = `${repoId ?? '-'}.${chatId}`;
+    changesScopeStore.set('all');
     state = withItem({ ...INITIAL, ...(phone ? {} : load(chatKey)) });
     save();
     listeners.forEach((fn) => fn());
@@ -397,6 +398,27 @@ export const reviewPanel = {
     setWidth(width + delta);
   },
 };
+
+/** Which list the Changes view shows when the branch has one: everything since the base, or only the uncommitted files. */
+export type ChangesScope = 'all' | 'uncommitted';
+let changesScope: ChangesScope = 'all';
+const scopeListeners = new Set<() => void>();
+/** The Changes view's scope, kept while the app runs (a new chat starts on "all"). */
+export const changesScopeStore = {
+  get: () => changesScope,
+  set(next: ChangesScope) {
+    if (next === changesScope) return;
+    changesScope = next;
+    scopeListeners.forEach((fn) => fn());
+  },
+  subscribe(fn: () => void) {
+    scopeListeners.add(fn);
+    return () => scopeListeners.delete(fn);
+  },
+};
+export function useChangesScope(): ChangesScope {
+  return useSyncExternalStore(changesScopeStore.subscribe, changesScopeStore.get);
+}
 
 /** The panel's state, re-rendered when it changes. */
 export function useReviewPanel(): PanelState & { width: number } {

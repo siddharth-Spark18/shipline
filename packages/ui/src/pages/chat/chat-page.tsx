@@ -51,6 +51,7 @@ import {
 import {
   OVERVIEW,
   cardDefaultOpen,
+  changesScopeStore,
   reviewPanel,
   useReviewPanel,
   type PanelItem,
@@ -850,8 +851,11 @@ function ChatView({
         { kind: 'doc', path: docPath('plan.md'), name: 'plan.md' },
         'Plan ready to review',
       );
-    else if (fixedKind === 'commit')
+    else if (fixedKind === 'commit') {
+      // "All changes" is what the pull request will contain.
+      changesScopeStore.set('all');
       reviewPanel.autoOpen({ kind: 'changes' }, 'Ready to commit: the changes are open for review');
+    }
   }, [fixedId, fixedKind, taskDir]);
   // verification.md and wireframes.html being written (or rewritten) open too. The first load of the task's files is
   // only the baseline: documents that were already there are history.
@@ -1223,6 +1227,7 @@ function ChatView({
     tasks: chatTasks,
     currentDir: chat?.task_dir,
     changes: tasksQuery.data?.changes ?? [],
+    branchChanges: tasksQuery.data?.branchChanges ?? null,
     chatId: id,
     fallbackStat: tasksQuery.data?.diffStat ?? null,
     waiting: prompts.length > 0 && !ended,

@@ -48,6 +48,7 @@ import { stepLabel } from '@/pages/chat/chat-top-bar';
 import { fmtCost, fmtTokens, totalTokens, unknownNote, usageLine } from '@/lib/usage';
 import type {
   BackgroundTask,
+  BranchChanges,
   Change,
   ChatAgent,
   DiffStat,
@@ -821,6 +822,7 @@ export function ChatRightCard({
   tasks,
   currentDir,
   changes,
+  branchChanges = null,
   chatId,
   fallbackStat,
   waiting,
@@ -842,7 +844,10 @@ export function ChatRightCard({
   agents?: ChatAgent[];
   /** The chat's current task folder (`task_dir`). */
   currentDir: string | null | undefined;
+  /** The uncommitted changes. */
   changes: Change[];
+  /** Everything since the branch left its base (the Changes view's "All changes"), or null. */
+  branchChanges?: BranchChanges | null;
   /** The chat's own session id, to tell its own ownership from another session's, and to read its agents and tasks. */
   chatId?: string | null;
   /** The uncommitted totals against HEAD, for a chat without a task. */
@@ -858,7 +863,7 @@ export function ChatRightCard({
   onAddressPr?: () => void;
   /** The chat has ended: Address them is "Resume and address". */
   prEnded?: boolean;
-  /** Hides the panel (the header's panel button does the same). */
+  /** Hides the panel. Only the full view shows its own Hide button (it covers the header's panel button); otherwise the header's does it. */
   onHide: () => void;
   /** "Ask Claude about this": the quote goes into the composer. */
   onQuote: (text: string) => void;
@@ -879,7 +884,8 @@ export function ChatRightCard({
   const bgQuery = useChatBackground(chatId ?? null, !folderless);
   const background = bgQuery.data?.tasks ?? [];
   const devState = useChatLive(chatId ?? '').dev?.state;
-  const stat = currentTask?.diffStat ?? fallbackStat;
+  // The Changes row counts the whole branch when the panel lists it.
+  const stat = branchChanges?.diffStat ?? currentTask?.diffStat ?? fallbackStat;
   const docFile =
     item?.kind === 'doc'
       ? tasks
@@ -937,6 +943,7 @@ export function ChatRightCard({
       <ReviewViewer
         item={it}
         changes={changes}
+        branchChanges={branchChanges}
         version={version}
         onQuote={onQuote}
         chatId={chatId ?? undefined}
@@ -1019,7 +1026,7 @@ export function ChatRightCard({
           full={panel.size === 'full'}
           onToggleFull={() => reviewPanel.setSize(panel.size === 'full' ? 'expanded' : 'full')}
           pill={pill}
-          trailing={hideButton}
+          trailing={panel.size === 'full' ? hideButton : undefined}
         />
       ) : (
         <div className="flex shrink-0 items-center border-b pr-1 pl-3">
@@ -1034,7 +1041,6 @@ export function ChatRightCard({
           >
             <Maximize2Icon />
           </Button>
-          {hideButton}
         </div>
       )}
       <div ref={body} className="relative flex min-h-0 flex-1 flex-col">
@@ -1053,6 +1059,7 @@ export function ChatRightCard({
                 <ReviewViewer
                   item={side.item}
                   changes={changes}
+                  branchChanges={branchChanges}
                   version={side.version}
                   onQuote={onQuote}
                 />

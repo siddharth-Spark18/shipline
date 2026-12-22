@@ -8,6 +8,8 @@
 - Added: a reviewer (the strongest model, a fresh context) reads the diff at Verify and shows its findings as a table in the chat.
 - Added: Settings > Workflow > Steps customizes the flow of new tasks: add your own steps between the built-in ones (with guidance, an agent and skills), set PR follow-up to run, ask or off, turn on a plan review before approval and a security review at Verify, pick Shipline's agent or one of your own (`~/.claude/agents` or a project's) for each agent-driven step, and tie skills to steps. A task keeps the steps it started with and its panel shows them by name. "Commit workflow to repo..." copies the flow.
 - Added: stricter plans (stakes, alternatives, assumptions, questions before approval) and security rules for every task, with a Security section for sensitive ones.
+- Fixed: the side panel's Changes show everything the branch changed compared with its base (the open pull request's base, else the default branch), committed and uncommitted together, not only the uncommitted files. A switch, All changes and Uncommitted, narrows the list; the Changes row counts the whole branch, and the commit question opens All changes. On the base branch only the uncommitted changes show, as before.
+- Changed: the chat header has two lines. The title has the first line to itself, with the sidebar button at the far left and the panel button at the far right; the project, branch, pull request and ticket are on the second line, with the step, time, cost and context ring at its right. There is one sidebar button and one panel button (the open panel no longer has its own Hide button, except in full view), and on a phone the pill no longer pushes the panel button off the screen.
 
 ## [4.1.0] - 2026-12-22
 

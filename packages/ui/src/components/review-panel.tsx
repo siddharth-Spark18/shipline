@@ -16,11 +16,13 @@ import {
   isHtml,
   isImagePath,
   isMarkdown,
+  changesScopeStore,
   reviewPanel,
   shortPath,
+  useChangesScope,
   type PanelItem,
 } from '@/lib/review-panel';
-import type { Change, FileResponse } from '@/lib/types';
+import type { BranchChanges, Change, DiffAgainst, FileResponse } from '@/lib/types';
 
 /** What "Ask Claude about this" puts in the composer: the selection as a quote, then where it came from. */
 export function quoteText(selection: string, source: string, lines: string | null): string {
@@ -278,15 +280,22 @@ function OpenInEditor({ path }: { path: string }) {
 function DiffBody({
   entry,
   mode,
+  against = 'head',
   onQuote,
 }: {
   entry: Change;
   mode: DiffMode;
+  /** HEAD for the uncommitted changes, the branch's merge-base for All changes. */
+  against?: DiffAgainst;
   onQuote: (t: string) => void;
 }) {
   const q = useQuery({
-    queryKey: [...queryKeys.file(entry.path, 'diff'), entry.additions, entry.deletions],
-    queryFn: () => api.file(entry.path, 'diff'),
+    queryKey: [
+      ...queryKeys.file(entry.path, against === 'base' ? 'diff-base' : 'diff'),
+      entry.additions,
+      entry.deletions,
+    ],
+    queryFn: () => api.file(entry.path, 'diff', against),
     staleTime: Infinity,
   });
   if (q.isPending) return <Note>Loading diff...</Note>;
@@ -331,25 +340,43 @@ const isTyping = (t: EventTarget) =>
 
 /**
  * The Changes view of the panel: the changed files in a list, one file's diff (unified or split), and next / previous
- * to step through all of them. `j` and `k` do the same from the keyboard while focus is inside the panel.
+ * to step through all of them. `j` and `k` do the same from the keyboard while focus is inside the panel. On a branch it
+ * lists everything since the branch left its base ("All changes", the default) or only the uncommitted files, with a
+ * switch; on the base branch it lists the uncommitted files only.
  */
 function ChangesViewer({
   changes,
+  branch,
   path,
   onQuote,
 }: {
+  /** The uncommitted changes. */
   changes: Change[];
+  /** The whole branch against its base, or null. */
+  branch: BranchChanges | null;
   path?: string;
   onQuote: (t: string) => void;
 }) {
   const [mode, setMode] = useState<DiffMode>('unified');
+  const stored = useChangesScope();
+  const scope = branch ? stored : 'uncommitted';
+  // A file link opens the view that contains the file.
+  useEffect(() => {
+    if (!branch || !path) return;
+    const inAll = branch.changes.some((c) => c.path === path);
+    const inUncommitted = changes.some((c) => c.path === path);
+    if (stored === 'all' && !inAll && inUncommitted) changesScopeStore.set('uncommitted');
+    else if (stored === 'uncommitted' && !inUncommitted && inAll) changesScopeStore.set('all');
+  }, [branch, changes, path, stored]);
+  const list = scope === 'all' && branch ? branch.changes : changes;
+  const against: DiffAgainst = scope === 'all' ? 'base' : 'head';
   const index = Math.max(
     0,
-    changes.findIndex((c) => c.path === path),
+    list.findIndex((c) => c.path === path),
   );
-  const entry = changes[index];
+  const entry = list[index];
   const step = (d: number) => {
-    const next = changes[index + d];
+    const next = list[index + d];
     if (next) reviewPanel.open({ kind: 'changes', path: next.path });
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -359,9 +386,45 @@ function ChangesViewer({
     else return;
     e.preventDefault();
   };
-  if (changes.length === 0) return <Note>No uncommitted changes.</Note>;
+  const scopeSwitch = branch ? (
+    <>
+      <Switch
+        label="Which changes"
+        value={scope}
+        options={[
+          { value: 'all', label: 'All changes' },
+          { value: 'uncommitted', label: 'Uncommitted' },
+        ]}
+        onChange={(v) => changesScopeStore.set(v)}
+      />
+      <span className="min-w-0 truncate text-xs text-muted-foreground" title={branch.base}>
+        Compared with {branch.base}
+      </span>
+    </>
+  ) : null;
+  if (list.length === 0) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {scopeSwitch && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
+            {scopeSwitch}
+          </div>
+        )}
+        <Note>
+          {scope === 'all' && branch
+            ? `No changes compared with ${branch.base}.`
+            : 'No uncommitted changes.'}
+        </Note>
+      </div>
+    );
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+      {scopeSwitch && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
+          {scopeSwitch}
+        </div>
+      )}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
         <Button
           variant="outline"
@@ -376,13 +439,13 @@ function ChangesViewer({
           variant="outline"
           size="icon-xs"
           aria-label="Next changed file"
-          disabled={index >= changes.length - 1}
+          disabled={index >= list.length - 1}
           onClick={() => step(1)}
         >
           <ChevronRightIcon />
         </Button>
         <span className="text-xs text-muted-foreground" aria-live="polite">
-          File {index + 1} of {changes.length}
+          File {index + 1} of {list.length}
           <span className="hidden sm:inline"> (j next, k previous)</span>
         </span>
         <span className="flex-1" />
@@ -401,7 +464,7 @@ function ChangesViewer({
           aria-label="Changed files"
           className="max-h-36 shrink-0 overflow-y-auto border-b p-1 lg:max-h-none lg:w-56 lg:border-r lg:border-b-0"
         >
-          {changes.map((c) => (
+          {list.map((c) => (
             <li key={c.path}>
               <button
                 type="button"
@@ -428,7 +491,13 @@ function ChangesViewer({
           >
             {entry.path}
           </p>
-          <DiffBody key={entry.path} entry={entry} mode={mode} onQuote={onQuote} />
+          <DiffBody
+            key={`${against}:${entry.path}`}
+            entry={entry}
+            mode={mode}
+            against={against}
+            onQuote={onQuote}
+          />
         </div>
       </div>
     </div>
@@ -439,15 +508,23 @@ function ChangesViewer({
 function FileBody({
   path,
   changes,
+  branch,
   onQuote,
   onClose,
 }: {
   path: string;
   changes: Change[];
+  branch: BranchChanges | null;
   onQuote: (t: string) => void;
   onClose?: () => void;
 }) {
-  const changed = changes.find((c) => c.path === path);
+  // The diff comes from the list the Changes view is showing when it holds the file, else from the other one.
+  const stored = useChangesScope();
+  const inAll = branch ? branch.changes.find((c) => c.path === path) : undefined;
+  const inUncommitted = changes.find((c) => c.path === path);
+  const useAll = branch && (stored === 'all' ? Boolean(inAll) : !inUncommitted && Boolean(inAll));
+  const changed = useAll ? inAll : (inUncommitted ?? undefined);
+  const against: DiffAgainst = useAll ? 'base' : 'head';
   const [view, setView] = useState<'file' | 'diff'>(changed ? 'diff' : 'file');
   const [mode, setMode] = useState<DiffMode>('unified');
   const image = isImagePath(path);
@@ -485,7 +562,7 @@ function FileBody({
         <OpenInEditor path={path} />
       </div>
       {changed && view === 'diff' ? (
-        <DiffBody entry={changed} mode={mode} onQuote={onQuote} />
+        <DiffBody entry={changed} mode={mode} against={against} onQuote={onQuote} />
       ) : content.isPending ? (
         <Note>Loading...</Note>
       ) : content.error instanceof ApiError && content.error.status === 404 ? (
@@ -541,13 +618,17 @@ export function itemTitle(item: PanelItem): string {
 export function ReviewViewer({
   item,
   changes,
+  branchChanges = null,
   version = 0,
   onQuote,
   chatId,
   onClose,
 }: {
   item: PanelItem;
+  /** The uncommitted changes. */
   changes: Change[];
+  /** The whole branch against its base (the Changes view's "All changes"), or null. */
+  branchChanges?: BranchChanges | null;
   version?: number;
   onQuote: (text: string) => void;
   /** The chat the Subagent and Background task tabs belong to. */
@@ -568,13 +649,21 @@ export function ReviewViewer({
         />
       );
     case 'changes':
-      return <ChangesViewer changes={changes} path={item.path} onQuote={onQuote} />;
+      return (
+        <ChangesViewer
+          changes={changes}
+          branch={branchChanges}
+          path={item.path}
+          onQuote={onQuote}
+        />
+      );
     case 'file':
       return (
         <FileBody
           key={item.path}
           path={item.path}
           changes={changes}
+          branch={branchChanges}
           onQuote={onQuote}
           onClose={onClose}
         />

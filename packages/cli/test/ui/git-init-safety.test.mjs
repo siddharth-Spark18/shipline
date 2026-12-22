@@ -130,7 +130,8 @@ describe('symlinks are resolved', { skip: IS_WIN ? 'macOS paths' : false }, () =
     symlinkSync('/etc', toEtc);
     assert.equal(initBlocked(path.join(toEtc, 'ssh'), { home }).reason, 'system');
     assert.equal(initBlocked('/etc', { home }).reason, 'system');
-    assert.equal(initBlocked('/private/etc', { home }) && initBlocked('/private/etc', { home }).reason, 'system');
+    // /private/etc is where /etc resolves on macOS; elsewhere it does not exist and is not a system folder.
+    if (process.platform === 'darwin') assert.equal(initBlocked('/private/etc', { home })?.reason, 'system');
   });
 
   test('a path that does not exist yet is checked as given', () => {

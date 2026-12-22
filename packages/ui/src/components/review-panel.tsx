@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronLeftIcon, ChevronRightIcon, CodeIcon, QuoteIcon } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { DiffView, type DiffMode } from '@/components/diff-view';
 import { Markdown } from '@/components/markdown';
-import { api } from '@/lib/api';
+import { AgentView } from '@/components/side-panel/agent-view';
+import { BackgroundView } from '@/components/side-panel/background-view';
+import { FilesTree } from '@/components/side-panel/files-tree';
+import { Gone } from '@/components/side-panel/tab-strip';
+import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import { editorUrl, isLocalBrowser, useEditor, useRepoRoot } from '@/lib/queries';
 import {
@@ -214,11 +218,13 @@ function DocBody({
   name,
   version,
   onQuote,
+  onClose,
 }: {
   path: string;
   name: string;
   version: number;
   onQuote: (t: string) => void;
+  onClose?: () => void;
 }) {
   const html = isHtml(path);
   const q = useQuery({
@@ -237,6 +243,7 @@ function DocBody({
     );
   }
   if (q.isPending) return <Note>Loading...</Note>;
+  if (q.error instanceof ApiError && q.error.status === 404) return <Gone onClose={onClose} />;
   if (q.error) return <Note error>{fileError(q.error.message)}</Note>;
   const data = q.data;
   if (!('content' in data)) return <Note>Binary file, not shown.</Note>;
@@ -433,10 +440,12 @@ function FileBody({
   path,
   changes,
   onQuote,
+  onClose,
 }: {
   path: string;
   changes: Change[];
   onQuote: (t: string) => void;
+  onClose?: () => void;
 }) {
   const changed = changes.find((c) => c.path === path);
   const [view, setView] = useState<'file' | 'diff'>(changed ? 'diff' : 'file');
@@ -479,6 +488,8 @@ function FileBody({
         <DiffBody entry={changed} mode={mode} onQuote={onQuote} />
       ) : content.isPending ? (
         <Note>Loading...</Note>
+      ) : content.error instanceof ApiError && content.error.status === 404 ? (
+        <Gone onClose={onClose} />
       ) : content.error ? (
         <Note error>{fileError(content.error.message)}</Note>
       ) : !('content' in content.data) ? (
@@ -498,9 +509,17 @@ function FileBody({
   );
 }
 
-/** The title of what the panel shows (its file name), for the panel's heading and its accessible name. */
+/** The title of what the panel shows (its file name), for the tab and the panel's accessible name. */
 export function itemTitle(item: PanelItem): string {
   switch (item.kind) {
+    case 'files':
+      return 'Files';
+    case 'preview':
+      return 'Preview';
+    case 'agent':
+      return 'Subagent';
+    case 'background':
+      return 'Background task';
     case 'doc':
       // A document in the repo (docs/plans/<task>.md) shows where it lives; one in the task folder, its name.
       return /^(\/|[A-Za-z]:)/.test(item.path) ? item.name : shortPath(item.path);
@@ -514,20 +533,27 @@ export function itemTitle(item: PanelItem): string {
 }
 
 /**
- * What the expanded panel shows for one item: a task document, the Changes diff (with its file list and stepper), any
- * file (with a File / Diff switch) or an image. Read-only: selecting text offers "Ask Claude about this".
- * `version` (a document's mtime) refreshes a document Claude rewrote.
+ * What a tab shows for one item: a task document, the Changes diff (with its file list and stepper), the Files tree, any file
+ * (with a File / Diff switch), an image, a subagent's work or a background command's output. Read-only: selecting text
+ * offers "Ask Claude about this". `version` (a document's mtime) refreshes a document Claude rewrote. The Task and
+ * Preview tabs are drawn by the panel host (they need the task and the dev server); here they render nothing.
  */
 export function ReviewViewer({
   item,
   changes,
   version = 0,
   onQuote,
+  chatId,
+  onClose,
 }: {
   item: PanelItem;
   changes: Change[];
   version?: number;
   onQuote: (text: string) => void;
+  /** The chat the Subagent and Background task tabs belong to. */
+  chatId?: string;
+  /** The Close button of "This item is gone". */
+  onClose?: () => void;
 }) {
   switch (item.kind) {
     case 'doc':
@@ -538,13 +564,38 @@ export function ReviewViewer({
           name={item.name}
           version={version}
           onQuote={onQuote}
+          onClose={onClose}
         />
       );
     case 'changes':
       return <ChangesViewer changes={changes} path={item.path} onQuote={onQuote} />;
     case 'file':
-      return <FileBody key={item.path} path={item.path} changes={changes} onQuote={onQuote} />;
+      return (
+        <FileBody
+          key={item.path}
+          path={item.path}
+          changes={changes}
+          onQuote={onQuote}
+          onClose={onClose}
+        />
+      );
     case 'image':
       return <ImageBody src={item.src} name={item.name} />;
+    case 'files':
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <FilesTree />
+        </div>
+      );
+    case 'agent':
+      return chatId ? (
+        <AgentView key={item.agentId} chatId={chatId} agentId={item.agentId} onClose={onClose} />
+      ) : null;
+    case 'background':
+      return chatId ? (
+        <BackgroundView key={item.taskId} chatId={chatId} taskId={item.taskId} onClose={onClose} />
+      ) : null;
+    case 'preview':
+      return null;
   }
 }

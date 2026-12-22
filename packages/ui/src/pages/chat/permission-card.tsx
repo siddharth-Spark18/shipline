@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ShieldQuestionIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { ChoiceRows, type ChoiceOption } from '@/components/choice-rows';
@@ -10,7 +10,6 @@ import { Input } from '@/components/ui/input';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import { LAST_MINUTE_MS } from '@/lib/notifications';
 import { ruleToast } from '@/lib/rule-toast';
 import type { PromptAnswer, PromptEvent } from '@/lib/types';
 import { inputSummary, toMs } from '@/pages/chat/timeline';
@@ -29,29 +28,36 @@ function useCountdown(expiresAt: number | string): number | null {
   return secs;
 }
 
-/** "Denied automatically in 12:34"; in the last minute it turns warning-coloured. */
+/** What happens to the prompt when the time runs out: a permission is denied, a question skipped, and so on. */
+export type CountdownOutcome = 'Deny' | 'Skip' | 'Not now' | 'Cancel';
+
+// The countdown only shows in the last two minutes, and turns amber in the last 30 seconds.
+const SHOW_COUNTDOWN_MS = 120_000;
+const WARN_COUNTDOWN_MS = 30_000;
+
+/** "No answer in 1:59 → Deny": only in the last 2 minutes, muted, amber under 30 seconds. */
 export function Countdown({
   expiresAt,
-  outcome = 'Denied automatically',
+  outcome = 'Deny',
 }: {
   expiresAt: number | string;
-  /** What happens when the time runs out (a project card is only declined). */
-  outcome?: string;
+  /** What happens when the time runs out. */
+  outcome?: CountdownOutcome;
 }) {
   const secs = useCountdown(expiresAt);
-  if (secs === null) return null;
-  if (secs === 0) return <span className="text-xs text-muted-foreground">Timing out...</span>;
+  if (secs === null || secs * 1000 > SHOW_COUNTDOWN_MS) return null;
+  if (secs === 0) return <span className="text-xs text-muted-foreground">Timing out…</span>;
   const m = Math.floor(secs / 60);
   const s = String(secs % 60).padStart(2, '0');
   return (
     <span
       className={cn(
         'text-xs tabular-nums',
-        secs * 1000 <= LAST_MINUTE_MS ? 'font-medium text-enf-warn' : 'text-muted-foreground',
+        secs * 1000 <= WARN_COUNTDOWN_MS ? 'font-medium text-warning' : 'text-muted-foreground',
       )}
       title={`${outcome} when the time runs out`}
     >
-      {outcome} in {m}:{s}
+      No answer in {m}:{s} → {outcome}
     </span>
   );
 }

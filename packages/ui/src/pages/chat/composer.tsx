@@ -4,11 +4,14 @@ import {
   useRef,
   useState,
   type ClipboardEvent,
+  type ComponentProps,
   type DragEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ArrowUpIcon, PlusIcon, SquareIcon } from 'lucide-react';
+import { IconButton } from '@/components/icon-button';
 import { Button } from '@/components/ui/button';
 import {
   Sheet,
@@ -20,15 +23,17 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { api } from '@/lib/api';
-import type { ChatCommand, ImageData } from '@/lib/types';
+import type { ChatCommand, ImageData, PickedControls, UploadedFile } from '@/lib/types';
 import {
+  ALLOWED_TYPES,
   AttachButton,
   AttachmentStrip,
   MAX_IMAGES,
   readImages,
+  useFileDrafts,
   type Attachment,
 } from '@/pages/chat/attachments';
-import { ChatControls } from '@/pages/chat/chat-controls';
+import { ChatControls, useControlsNote } from '@/pages/chat/chat-controls';
 import { isDesktop } from '@/lib/desktop';
 import { filterCommands, SlashMenu, useSlashCommands } from '@/pages/chat/slash-menu';
 
@@ -52,13 +57,105 @@ const IS_WINDOWS = typeof navigator !== 'undefined' && /windows/i.test(navigator
 /** About 6 lines of the phone's message box; past this it scrolls. */
 const MAX_FIELD_PX = 160;
 
+/**
+ * The new-chat message typed so far, shared by the screens that start a chat (a project's and "No folder"), so switching the
+ * folder chip does not lose it. Kept in memory only; cleared once the message is sent.
+ */
+let newChatDraft = '';
+
+/** Forgets the shared draft (a message was sent from outside the box, e.g. by a retry). */
+export const clearNewChatDraft = () => {
+  newChatDraft = '';
+};
+
+/** What a send carries besides the text and images: uploaded files (their ids), the New chat screen's picks, `inCheckout`. */
+export interface SendExtra {
+  files?: string[];
+  controls?: PickedControls;
+  inCheckout?: boolean;
+}
+
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
 
+/** The message field's classes inside the shell: no border, no fill (the shell is the card). */
+export const COMPOSER_FIELD_CLASS =
+  'min-h-0 resize-none border-0 bg-transparent px-1.5 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent';
+
 /**
- * The floating composer: one rounded card with the message box on top and, under it, the + button (attach images), the
+ * The one composer look, shared by the chat's box and Live review's: a rounded card with the message field on top (`top` holds
+ * what sits over it inside the card: attachments, the command menu) and, under it, one row: `leading` (the + button), `chips`
+ * (the controls; a generic slot) and `action` (the round send or stop button). `attached` joins a prompt card's bottom edge
+ * (square top corners); `dragging` shows the drop highlight.
+ */
+export function ComposerShell({
+  top,
+  field,
+  leading,
+  chips,
+  action,
+  attached = false,
+  dragging = false,
+  className,
+}: {
+  top?: ReactNode;
+  field: ReactNode;
+  leading?: ReactNode;
+  chips?: ReactNode;
+  action?: ReactNode;
+  attached?: boolean;
+  dragging?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        'relative flex flex-col gap-1.5 border bg-card p-2.5 shadow-lg transition-shadow',
+        attached ? 'rounded-b-2xl rounded-t-none border-t-0' : 'rounded-2xl',
+        dragging && 'border-ring ring-2 ring-ring/40',
+        className,
+      )}
+    >
+      {top}
+      {field}
+      <div className="flex items-center gap-1.5">
+        {leading}
+        {chips}
+        {action}
+      </div>
+    </div>
+  );
+}
+
+/** The round send button of the composer look (an arrow up); `mobile` makes it a touch target. */
+export function SendButton({
+  label,
+  mobile = false,
+  className,
+  ...props
+}: Omit<ComponentProps<typeof Button>, 'children' | 'size' | 'variant'> & {
+  label: string;
+  mobile?: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      size="icon"
+      className={cn('shrink-0 rounded-full', mobile ? 'size-11' : 'size-8', className)}
+      aria-label={label}
+      title={label}
+      {...props}
+    >
+      <ArrowUpIcon />
+    </Button>
+  );
+}
+
+/**
+ * The floating composer: one rounded card with the message box on top and, under it, the + button (attach files), the
  * permission mode and model chips, the context ring and one round button: Send, or Stop (it interrupts the turn) while
  * Claude works and nothing is typed. Enter sends, Shift+Enter adds a line. A leading `/` opens the command menu, a
- * leading `!` runs a shell command in the chat's repo. Images come from paste, drop or +.
+ * leading `!` runs a shell command in the chat's repo. Files come from paste, drop or +: images (PNG, JPEG, GIF, WebP) travel
+ * in the message, every other file Claude can read (PDF, notebook, text and code) is uploaded at once; Send waits for the uploads.
  *
  * `onSend` resolves true when the message was accepted (the box is cleared) and false when it
  * failed (the text stays so nothing is lost). `disabled` turns the whole box off. While `busy` (Claude is
@@ -70,6 +167,8 @@ const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Fi
  * Attach and the model / effort / mode / context controls.
  *
  * `attached`: a waiting prompt's card is joined to the top edge, so the composer's top corners are square.
+ * `above` and `below`: slots over and under the card (the new-chat screen's chip row is `below`). `sharedDraft` keeps the typed text in memory across the
+ * new-chat screens. `hideControls` leaves out the model, effort and mode chips (no project to hold them).
  */
 export function Composer({
   disabled,
@@ -82,6 +181,13 @@ export function Composer({
   fill,
   focusNonce,
   attached = false,
+  hideMode = false,
+  above,
+  below,
+  controls,
+  sharedDraft = false,
+  hideControls = false,
+  prepareUpload,
   interrupting = false,
   onInterrupt,
   onSend,
@@ -97,22 +203,40 @@ export function Composer({
   placeholder?: string;
   /** Shown under the box, e.g. "Claude is working...". */
   hint?: string;
-  /** Puts this text in the box (an edit of the queued message); a new `nonce` puts it again. `append` keeps what is typed. */
-  fill?: { text: string; nonce: number; append?: boolean };
+  /** Puts this text (and the files it carried) in the box (an edit of the queued message); a new `nonce` puts it again. `append` keeps what is typed. */
+  fill?: { text: string; nonce: number; append?: boolean; files?: UploadedFile[] };
   /** A new value moves focus into the box without touching its text ("Not yet" on the plan approval). */
   focusNonce?: number;
   /** A prompt card is attached to the top edge. */
   attached?: boolean;
+  /** Leaves out the permission mode picker. */
+  hideMode?: boolean;
+  /** Shown above the message box. */
+  above?: ReactNode;
+  /** Shown under the message box (the New chat screen's chip row: the folder, changes and Jira chips). */
+  below?: ReactNode;
+  /** Replaces the mode / model / effort chips inside the box (the No folder screen's own Model chip). */
+  controls?: ReactNode;
+  /** The typed text outlives this screen: the new-chat screens share one draft. */
+  sharedDraft?: boolean;
+  /** Leaves out the model, effort, mode and context controls. */
+  hideControls?: boolean;
+  /** Before an upload, for a screen with no chat yet (No folder): makes the chat and answers its project id. */
+  prepareUpload?: () => Promise<string | undefined>;
   /** An interrupt request is in flight. */
   interrupting?: boolean;
   /** Stops the running turn (the round button while Claude works and nothing is typed). */
   onInterrupt?: () => void;
-  onSend: (text: string, images: ImageData[]) => Promise<boolean>;
+  onSend: (text: string, images: ImageData[], extra?: SendExtra) => Promise<boolean>;
   onShellError?: (e: unknown) => void;
 }) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => (sharedDraft ? newChatDraft : ''));
   const [images, setImages] = useState<Attachment[]>([]);
   const [note, setNote] = useState<string | null>(null);
+  const drafts = useFileDrafts(setNote, prepareUpload);
+  // The New chat screen's pickers (model, effort, mode): kept here until the first message, which sends them.
+  const [draft, setDraft] = useState<PickedControls>({});
+  const startNote = useControlsNote(chatId, ended);
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [dismissed, setDismissed] = useState(false);
@@ -123,12 +247,17 @@ export function Composer({
   const field = useRef<HTMLTextAreaElement>(null);
   const cycleRef = useRef<(() => void) | null>(null);
 
+  useEffect(() => {
+    if (sharedDraft) newChatDraft = text;
+  }, [sharedDraft, text]);
+
   const nonce = fill?.nonce;
   useEffect(() => {
     if (!fill || nonce === undefined) return;
     setText((prev) =>
       fill.append && prev.trim() ? `${prev.replace(/\s+$/, '')}\n\n${fill.text}` : fill.text,
     );
+    if (fill.files && fill.files.length > 0) drafts.addUploaded(fill.files);
     field.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nonce]);
@@ -155,9 +284,9 @@ export function Composer({
   );
   const at = Math.min(index, Math.max(0, matches.length - 1));
 
-  const canSend = shellMode
-    ? Boolean(chatId) && shellCommand !== ''
-    : text.trim() !== '' || images.length > 0;
+  const hasContent = text.trim() !== '' || images.length > 0 || drafts.files.length > 0;
+  // Send waits while an upload is in flight, and while a failed one is still there (retry or remove it).
+  const canSend = shellMode ? Boolean(chatId) && shellCommand !== '' : hasContent && drafts.ready;
 
   const change = (value: string) => {
     setText(value);
@@ -191,7 +320,7 @@ export function Composer({
       return;
     }
     const value = text.trim();
-    if (!value && images.length === 0) return;
+    if ((!value && images.length === 0 && drafts.files.length === 0) || !drafts.ready) return;
     const name = /^\/(\S+)/.exec(value)?.[1];
     if (name && INTERACTIVE_ONLY.includes(name)) {
       setNote(
@@ -203,14 +332,22 @@ export function Composer({
     }
     setSending(true);
     try {
+      const extra: SendExtra = {};
+      if (drafts.ids.length > 0) extra.files = drafts.ids;
+      if (!chatId && Object.keys(draft).length > 0) extra.controls = draft;
       if (
         await onSend(
           value,
           images.map(({ media_type, data }) => ({ media_type, data })),
+          extra,
         )
       ) {
+        // This screen may already be gone (the chat opened): the draft is cleared here, not only by the effect.
+        if (sharedDraft) newChatDraft = '';
         setText('');
         setImages([]);
+        drafts.clear();
+        setDraft({});
         setNote(null);
       }
     } finally {
@@ -237,11 +374,16 @@ export function Composer({
     }
   };
 
-  const addFiles = async (files: File[]) => {
-    if (off || !allowImages || files.length === 0) return;
-    const { added, error } = await readImages(files, images.length);
+  const addFiles = async (picked: File[]) => {
+    if (off || !allowImages || picked.length === 0) return;
+    // The four image types travel in the message; every other file is uploaded.
+    const pics = picked.filter((f) => ALLOWED_TYPES.includes(f.type));
+    const others = picked.filter((f) => !ALLOWED_TYPES.includes(f.type));
+    const fileError = drafts.add(others);
+    const { added, error } =
+      pics.length > 0 ? await readImages(pics, images.length) : { added: [], error: null };
     if (added.length > 0) setImages((prev) => [...prev, ...added].slice(0, MAX_IMAGES));
-    setNote(error);
+    setNote([error, fileError].filter(Boolean).join(' ') || null);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -321,116 +463,131 @@ export function Composer({
       }}
       onDrop={onDrop}
     >
-      <div
-        className={cn(
-          'relative flex flex-col gap-1.5 border bg-card p-2.5 shadow-lg transition-shadow',
-          attached ? 'rounded-b-2xl rounded-t-none border-t-0' : 'rounded-2xl',
-          dragging && 'border-ring ring-3 ring-ring/50',
-        )}
-      >
-        <AttachmentStrip
-          items={images}
-          disabled={off}
-          onRemove={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
-        />
-        {slashOpen && (
-          <SlashMenu
-            items={matches}
-            index={at}
-            loading={slash.loading}
-            error={slash.error}
-            onPick={complete}
-            onHover={setIndex}
+      {above}
+      {startNote && Object.keys(draft).length === 0 && (
+        <p className="px-2 text-xs text-muted-foreground">{startNote}</p>
+      )}
+      <ComposerShell
+        attached={attached}
+        dragging={dragging}
+        top={
+          <>
+            <AttachmentStrip
+              items={images}
+              files={drafts.files}
+              disabled={off}
+              onRemove={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
+              onRemoveFile={drafts.remove}
+              onRetryFile={drafts.retry}
+            />
+            {slashOpen && (
+              <SlashMenu
+                items={matches}
+                index={at}
+                loading={slash.loading}
+                error={slash.error}
+                onPick={complete}
+                onHover={setIndex}
+              />
+            )}
+          </>
+        }
+        field={
+          <Textarea
+            ref={field}
+            value={text}
+            onChange={(e) => change(e.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            disabled={disabled}
+            readOnly={sending}
+            placeholder={
+              shellMode
+                ? 'Shell command'
+                : busy && !ended
+                  ? 'Type the next message; it is sent when Claude is done'
+                  : (placeholder ?? 'Ask Claude to work on something')
+            }
+            rows={mobile ? 1 : 2}
+            className={cn(
+              COMPOSER_FIELD_CLASS,
+              mobile
+                ? 'field-sizing-fixed min-h-11 py-2.5 text-base'
+                : // Grows line by line up to 40% of the window, then scrolls inside; the button row below never moves.
+                  'max-h-[40vh] overflow-y-auto break-words [overflow-wrap:anywhere]',
+              shellMode && 'font-mono',
+            )}
+            aria-label="Message"
           />
-        )}
-        <Textarea
-          ref={field}
-          value={text}
-          onChange={(e) => change(e.target.value)}
-          onKeyDown={onKeyDown}
-          onPaste={onPaste}
-          disabled={disabled}
-          readOnly={sending}
-          placeholder={
-            shellMode
-              ? 'Shell command'
-              : busy && !ended
-                ? 'Type the next message; it is sent when Claude is done'
-                : (placeholder ?? 'Ask Claude to work on something')
-          }
-          rows={mobile ? 1 : 2}
-          className={cn(
-            'min-h-0 resize-none border-0 bg-transparent px-1.5 py-1 shadow-none focus-visible:ring-0 dark:bg-transparent',
-            mobile
-              ? 'field-sizing-fixed min-h-11 py-2.5 text-base'
-              : // Grows line by line up to 40% of the window, then scrolls inside; the button row below never moves.
-                'max-h-[40vh] overflow-y-auto break-words [overflow-wrap:anywhere]',
-            shellMode && 'font-mono',
-          )}
-          aria-label="Message"
-        />
-        <div className="flex items-center gap-1.5">
-          {mobile ? (
-            <Button
-              type="button"
+        }
+        leading={
+          mobile ? (
+            <IconButton
               variant="ghost"
               size="icon"
               className="size-11 shrink-0 rounded-full border"
-              aria-label="Chat settings"
+              label="Chat settings"
+              icon={<PlusIcon />}
               onClick={() => setControlsOpen(true)}
-            >
-              <PlusIcon />
-            </Button>
+            />
           ) : (
             allowImages && (
               <AttachButton
                 variant="ghost"
                 icon={<PlusIcon />}
                 className="size-7 shrink-0 rounded-full border"
-                disabled={off || images.length >= MAX_IMAGES}
+                disabled={off}
                 onFiles={(f) => void addFiles(f)}
               />
             )
-          )}
-          {!mobile && (
+          )
+        }
+        chips={
+          controls ? (
+            <>
+              {controls}
+              <span className="flex-1" />
+            </>
+          ) : mobile || hideControls ? (
+            <span className="flex-1" />
+          ) : (
             <ChatControls
               chatId={chatId}
               ended={ended}
               busy={busy}
               disabled={disabled}
               onCompact={() => void compact()}
+              hideMode={hideMode}
               cycleRef={cycleRef}
+              draft={draft}
+              onDraft={(patch) => setDraft((d) => ({ ...d, ...patch }))}
             />
-          )}
-          {mobile && <span className="flex-1" />}
-          {stopMode ? (
-            <Button
-              type="button"
+          )
+        }
+        action={
+          stopMode ? (
+            <IconButton
+              variant="default"
               size="icon"
               className={cn('shrink-0 rounded-full', mobile ? 'size-11' : 'size-8')}
-              aria-label={interrupting ? 'Stopping' : 'Stop'}
-              title="Stop (Esc)"
+              label={interrupting ? 'Stopping' : 'Stop'}
+              shortcut={<span className="ml-1 text-background/70">Esc</span>}
+              icon={<SquareIcon className="fill-current" />}
               disabled={interrupting}
               onClick={() => onInterrupt?.()}
-            >
-              <SquareIcon className="fill-current" />
-            </Button>
+            />
           ) : (
-            <Button
-              type="button"
-              size="icon"
+            <SendButton
+              mobile={mobile}
               data-send=""
-              className={cn('shrink-0 rounded-full', mobile ? 'size-11' : 'size-8')}
+              label={sendLabel}
               onClick={() => void send()}
               disabled={off || !canSend}
-              aria-label={sendLabel}
-              title={sendLabel}
-            >
-              <ArrowUpIcon />
-            </Button>
-          )}
-        </div>
-      </div>
+            />
+          )
+        }
+      />
+      {below}
       {mobile && (
         <Sheet open={controlsOpen} onOpenChange={setControlsOpen}>
           <SheetContent
@@ -440,36 +597,37 @@ export function Composer({
             <SheetHeader className="p-0 pb-3 pr-10">
               <SheetTitle>Chat settings</SheetTitle>
               <SheetDescription className="sr-only">
-                Attach images, and the model, effort, permission mode and context for this chat.
+                Attach files, and the model, effort, permission mode and context for this chat.
               </SheetDescription>
             </SheetHeader>
             {allowImages && (
               <AttachButton
-                label={
-                  images.length >= MAX_IMAGES
-                    ? `Attach images (limit of ${MAX_IMAGES} reached)`
-                    : 'Attach images'
-                }
+                label="Attach files"
                 className="mb-3 h-11 w-full justify-start"
-                disabled={off || images.length >= MAX_IMAGES}
+                disabled={off}
                 onFiles={(f) => {
                   setControlsOpen(false);
                   void addFiles(f);
                 }}
               />
             )}
-            <ChatControls
-              stacked
-              chatId={chatId}
-              ended={ended}
-              busy={busy}
-              disabled={disabled}
-              onCompact={() => {
-                setControlsOpen(false);
-                void compact();
-              }}
-              cycleRef={cycleRef}
-            />
+            {!hideControls && (
+              <ChatControls
+                stacked
+                chatId={chatId}
+                ended={ended}
+                busy={busy}
+                disabled={disabled}
+                onCompact={() => {
+                  setControlsOpen(false);
+                  void compact();
+                }}
+                hideMode={hideMode}
+                cycleRef={cycleRef}
+                draft={draft}
+                onDraft={(patch) => setDraft((d) => ({ ...d, ...patch }))}
+              />
+            )}
           </SheetContent>
         </Sheet>
       )}

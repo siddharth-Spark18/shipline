@@ -27,7 +27,7 @@ const readText = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null
 // ---------- small helpers ----------
 
 // Line diff (LCS) of two texts, printed with 2 lines of context. Returns indented lines.
-function lineDiff(a, b) {
+export function lineDiff(a, b) {
   let x = a.split('\n');
   let y = b.split('\n');
   // Lines both texts share at the start and end are context only: trim them so a few edits in a long file still diff.
@@ -79,13 +79,16 @@ function lineDiff(a, b) {
 
 // ---------- planning ----------
 
-function isUnedited(cur, to, record) {
+export function isUnedited(cur, to, record) {
   const recorded = record && record[to];
   if (recorded) return cur === recorded;
   return Object.prototype.hasOwnProperty.call(KNOWN[to] || {}, cur);
 }
 
-function planFiles(root, version, force) {
+// source ({ <path>: Buffer }): files written with this content in place of the shipped one, replacing the repo's copy whatever
+// it holds (they are recorded by the shipped file's hash, so a later upgrade sees them as edited). keep ([path]): files the
+// repo already has that are left as they are. Both are for the workflow export.
+function planFiles(root, version, force, { source = null, keep = [] } = {}) {
   const record = version.files || null;
   const plan = { add: [], replace: [], remove: [], skip: [], same: [], hashes: {} };
   const owned = ownedTemplateFiles();
@@ -94,22 +97,29 @@ function planFiles(root, version, force) {
 
   for (const f of owned) {
     if (excluded.has(f.to)) continue; // the team's own (or deliberately absent): never added or replaced
-    const data = readFileSync(f.from);
+    const shipped = readFileSync(f.from);
+    const over = source && source[f.to];
+    const data = over || shipped;
     const newHash = sha256(data);
+    const recordHash = sha256(shipped);
     const abs = path.join(root, f.to);
     if (!existsSync(abs)) {
       plan.add.push({ to: f.to, data });
-      plan.hashes[f.to] = newHash;
+      plan.hashes[f.to] = recordHash;
+      continue;
+    }
+    if (keep.includes(f.to)) {
+      if (record && record[f.to]) plan.hashes[f.to] = record[f.to];
       continue;
     }
     const current = readFileSync(abs);
     const curHash = sha256(current);
     if (curHash === newHash) {
       plan.same.push(f.to);
-      plan.hashes[f.to] = newHash;
-    } else if (isUnedited(curHash, f.to, record) || force) {
+      plan.hashes[f.to] = recordHash;
+    } else if (isUnedited(curHash, f.to, record) || force || over) {
       plan.replace.push({ to: f.to, data, forced: !isUnedited(curHash, f.to, record) });
-      plan.hashes[f.to] = newHash;
+      plan.hashes[f.to] = recordHash;
     } else {
       plan.skip.push({ to: f.to, data, newHash, diff: lineDiff(current.toString('utf8'), data.toString('utf8')) });
       if (record && record[f.to]) plan.hashes[f.to] = record[f.to];
@@ -378,7 +388,7 @@ function openLegacyTasks(root) {
 // -> { remove: [{ to }] (files under the dropped folders, plus ci-check and workflow-check), dirs: [folder], workflowNotes,
 //      ci: { action: 'remove' | 'keep' } | null, carry: { items, dropped } , rulesText: new text of rules.md or null,
 //      config: { text, removed } | null, tasks: [...] }
-function planMigration(root, version, force, files) {
+export function planMigration(root, version, force, files) {
   const mig = { remove: [], dirs: [], workflowNotes: [], ci: null, carry: { items: [], dropped: [] }, rulesText: null, config: null, tasks: [] };
   for (const d of MIGRATED_DIRS) {
     const list = listFilesUnder(root, d);
@@ -587,6 +597,32 @@ function apply(root, ctx) {
 
 function sortKeys(o) {
   return Object.fromEntries(Object.keys(o).sort().map((k) => [k, o[k]]));
+}
+
+// ---------- for the workflow export ----------
+
+// The plan to bring a repo's committed Shipline up to this version, as `runUpgrade` would make it, for the workflow export (which
+// applies it in a temporary worktree and commits it). Reads files, writes nothing, asks nothing: an edited file is kept.
+// -> { version, files, shared, migration, excluded, nothingToDo }; the caller checks the repo's version first.
+export function planUpgrade(root, { force = false, source = null, keep = [] } = {}) {
+  const version = readRepoVersion(root);
+  const files = planFiles(root, version, force, { source, keep });
+  const shared = planShared(root, version, force);
+  const migration = planMigration(root, version, force, files);
+  migration.tasks = []; // closing 2.x tasks is the store's business, and the export never touches it
+  const excluded = [...(version.excluded || [])];
+  const newVersion = { package: PACKAGE_VERSION, interface: INTERFACE, files: sortKeys({ ...files.hashes, ...shared.hashes }), excluded };
+  const oldVersion = { package: version.package, interface: version.interface, files: version.files ? sortKeys(version.files) : null, excluded };
+  const sharedActions = [shared.claude, shared.settings].filter((s) => s.action !== 'same' && s.action !== 'skip');
+  const nothingToDo =
+    !files.add.length && !files.replace.length && !files.remove.length && !sharedActions.length && migrationEmpty(migration) &&
+    JSON.stringify(newVersion) === JSON.stringify(oldVersion);
+  return { version, files, shared, migration, excluded, nothingToDo };
+}
+
+// Writes a plan from planUpgrade (VERSION last). Throws a StepError when a write fails.
+export function applyUpgrade(root, plan) {
+  apply(root, { files: plan.files, shared: plan.shared, migration: plan.migration, excluded: plan.excluded, conflicts: [] });
 }
 
 // ---------- entry point ----------

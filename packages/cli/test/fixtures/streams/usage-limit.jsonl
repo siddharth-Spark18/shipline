@@ -5,4 +5,4 @@
 # A turn that ends on a usage limit.
 @wait-user
 {"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Bash","Edit","Write","AskUserQuestion"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
-{"type":"result","subtype":"success","is_error":true,"session_id":"{{SESSION_ID}}","result":"Claude AI usage limit reached|1767225600","total_cost_usd":0}
+{"type":"result","subtype":"success","is_error":true,"session_id":"{{SESSION_ID}}","result":"Claude AI usage limit reached|{{RESET_AT}}","total_cost_usd":0}

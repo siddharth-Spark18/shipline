@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 
@@ -23,7 +23,7 @@ export interface ChoiceOption {
 }
 
 const ROW =
-  'flex w-full min-h-8 items-start gap-3 rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent/70 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 motion-reduce:transition-none';
+  'flex w-full min-h-8 items-start gap-3 rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent/70 focus-visible:bg-accent disabled:opacity-50 motion-reduce:transition-none';
 
 function Hint({ n }: { n: number }) {
   return (

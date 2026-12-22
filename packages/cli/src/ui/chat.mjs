@@ -5,9 +5,21 @@ import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createAgents } from './agents.mjs';
+import {
+  attachedBlock,
+  describePending,
+  ensureChatDir,
+  inlineDocuments,
+  inlineTotals,
+  markQueued,
+  moveToChat,
+  readPending,
+} from './attachments.mjs';
+import { createBackgroundTasks } from './background-tasks.mjs';
 import { createChatLog, createFolder, DEFAULT_PAGE } from './chat-log.mjs';
 import { MCP_TOOL_TIMEOUT_ENV, buildArgs, findClaude, startSpec } from './claude.mjs';
 import {
+  EFFORT_LEVELS,
   controlRequest,
   modeFromControl,
   parseControlResponse,
@@ -19,6 +31,7 @@ import {
   writeDefaults,
 } from './controls.mjs';
 import { HttpError } from './http.mjs';
+import { readChatDefaults } from './preferences.mjs';
 import { stateDir } from '../store.mjs';
 import { log } from './log.mjs';
 import { autoDev, autoDevResult, stop as stopDevServer } from './dev-server.mjs';
@@ -41,6 +54,7 @@ import {
   isResult,
   isUsageLimit,
   parseLine,
+  parseUsageLimit,
   userMessage,
 } from './stream.mjs';
 import { readEntries, transcriptSignature } from './transcript.mjs';
@@ -67,6 +81,47 @@ const pickKeys = (o) => {
   for (const k of CONTROL_KEYS) if (o && o[k]) out[k] = o[k];
   return out;
 };
+
+// Shown above the composer when a chat could not start in the mode that was asked for.
+const AUTO_UNAVAILABLE_NOTE =
+  "Auto isn't available for this account or model, so this chat asks before using tools.";
+// Added to a failed start that was asked to run in Auto (the account may not have it).
+const AUTO_START_HINT =
+  "If your account doesn't support Auto, set the default mode to Manual in Settings > General > New chats.";
+const EFFORT_NAME = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+
+// Fits the picks to what the cached model list says the model can do: Auto on a model without it starts in Manual, and
+// an effort the model doesn't support is lowered to the highest one it does (left out when it takes none). With no cached
+// entry (the first chat ever) the picks pass as they are. -> { picks, note } (note is a line for the UI, or null).
+export function fitPicks(picks, models) {
+  const out = { ...picks };
+  const notes = [];
+  const m = out.model ? (models || []).find((x) => x && x.value === out.model) : null;
+  if (m) {
+    const name = m.displayName || m.value;
+    if (out.permissionMode === 'auto' && m.supportsAutoMode === false) {
+      out.permissionMode = 'manual';
+      notes.push(`${name} doesn't support Auto, so this chat asks before using tools.`);
+    }
+    if (out.effort) {
+      if (m.supportsEffort === false) {
+        delete out.effort;
+        notes.push(`${name} doesn't take an effort level, so none is set.`);
+      } else if (m.supportedEffortLevels.length && !m.supportedEffortLevels.includes(out.effort)) {
+        const want = EFFORT_LEVELS.indexOf(out.effort);
+        const lower = EFFORT_LEVELS.filter(
+          (l, i) => i <= want && m.supportedEffortLevels.includes(l),
+        );
+        const fit = lower.length ? lower[lower.length - 1] : m.supportedEffortLevels[0];
+        notes.push(
+          `${name} doesn't support ${EFFORT_NAME[out.effort]} effort, so this chat starts at ${EFFORT_NAME[fit]}.`,
+        );
+        out.effort = fit;
+      }
+    }
+  }
+  return { picks: out, note: notes.length ? notes.join(' ') : null };
+}
 
 // Signals a process group (POSIX, the child leads its own group) or tree (Windows). `child` is the fallback handle.
 export function killProcessTree(pid, signal, child) {
@@ -137,7 +192,7 @@ export function createChats(app) {
   // not running keeps its log only while its transcript file is unchanged (sig), so a terminal session in between
   // shows up on the next open.
   const logs = new Map();
-  // chatId -> { id, text, images }: the one message typed ahead while the chat works. In memory; it outlives the
+  // chatId -> { id, text, images, files }: the one message typed ahead while the chat works. In memory; it outlives the
   // chat's process (an ended chat shows it as "not sent"), not the server.
   const queues = new Map();
   let queueSeq = 0;
@@ -159,9 +214,26 @@ export function createChats(app) {
     },
   });
 
+  // The background commands of each chat, read from the chat's own session file (background-tasks.mjs). annotate() calls
+  // `background.activity(id)` for a background Bash call, its result and a task notification; `background` events carry
+  // the list when it changed.
+  const background = createBackgroundTasks({
+    root,
+    send: (payload) => app.hub.send('background', payload),
+    open: () => app.hub.size() > 0,
+    alive: (chatId) => {
+      const c = state(chatId);
+      return Boolean(c && !c.done && !c.stopping);
+    },
+  });
+
   function buildLog(id, { running, busy }) {
     const t = readEntries(root, id, { running, busy, withTimes: true });
-    const log = createChatLog({ history: t.unavailable ? [] : t.entries });
+    const known = getChat(root, id);
+    const log = createChatLog({
+      history: t.unavailable ? [] : t.entries,
+      usageLimit: known && known.usageLimit ? known.usageLimit : null,
+    });
     return {
       log,
       folder: createFolder(log, { onAgentActivity: () => agents.activity(id) }),
@@ -211,7 +283,10 @@ export function createChats(app) {
       emitChat(chat, { chatId: chat.id, kind: 'tools_cancelled', ids: changes[0].ids }, changes);
   }
 
-  const queueView = (q) => (q ? { id: q.id, text: q.text, images: q.images.length } : null);
+  const queueView = (q) =>
+    q
+      ? { id: q.id, text: q.text, images: q.images.length, files: describePending(q.files || []) }
+      : null;
   const emitQueue = (chatId) =>
     emit({ chatId, kind: 'queue', queue: queueView(queues.get(chatId)) });
 
@@ -281,18 +356,28 @@ export function createChats(app) {
           chat.toolNames.set(b.id, b.name);
           // Claude starting the dev server: Preview starts (or adopts) it. Never blocks or throws.
           if (b.name === 'Bash') void autoDev({ app, onEvent: emit }, chat, b);
+          if (b.name === 'Bash' && b.input && b.input.run_in_background === true)
+            background.activity(chat.id);
         }
     }
     if (event.type === 'user' && event.message && Array.isArray(event.message.content)) {
       for (const b of event.message.content) {
         if (!b || b.type !== 'tool_result') continue;
         void autoDevResult({ app, onEvent: emit }, chat, b.tool_use_id, toolResultText(b));
+        if (chat.toolNames.get(b.tool_use_id) === 'Bash' && /background/i.test(toolResultText(b)))
+          background.activity(chat.id);
         const text = guardDenial(b);
         if (text) notices.push({ kind: 'shipline-block', toolUseId: b.tool_use_id, text });
         else if (app.prompts.takeDenied(chat.id, b.tool_use_id, chat.toolNames.get(b.tool_use_id)))
           notices.push({ kind: 'you-denied', toolUseId: b.tool_use_id });
       }
     }
+    // A background command ended: its notification comes as a stream event (a user or system message).
+    if (
+      (event.type === 'user' || event.type === 'system') &&
+      JSON.stringify(event).includes('<task-notification>')
+    )
+      background.activity(chat.id);
     const hook = hookSystemMessage(event);
     if (hook) {
       const c = classifyHookMessage(hook);
@@ -305,8 +390,16 @@ export function createChats(app) {
           text: hook,
         });
     }
-    if (isResult(event) && isUsageLimit(event))
-      app.addBanner({ id: 'usage-limit', kind: 'usage-limit', text: String(event.result) });
+    if (isResult(event) && isUsageLimit(event)) {
+      // Saved on the chat (the transcript never holds it) so a rebuilt log and a restart still show it; resetAt is
+      // worked out once, here, from the time the result arrived.
+      const at = new Date().toISOString();
+      const parsed = parseUsageLimit(String(event.result), Date.parse(at));
+      const record = { at, text: parsed.text, resetAt: parsed.resetAt };
+      updateChat(root, chat.id, { usageLimit: record });
+      if (app.noteUsageLimit) app.noteUsageLimit(chat.id, record);
+      notices.push({ kind: 'usage-limit', text: record.text, resetAt: record.resetAt });
+    }
     return notices;
   }
 
@@ -339,7 +432,8 @@ export function createChats(app) {
       setBusy(chat, false);
       // A failed turn is an Auto review checkpoint (a usage limit is not: the review would hit the same limit).
       if (event.is_error === true && !isUsageLimit(event) && app.onChatError) app.onChatError(chat);
-      updateChat(root, chat.id, { last_active: new Date().toISOString() });
+      const now = new Date().toISOString();
+      updateChat(root, chat.id, { last_active: now, last_turn_at: now });
     }
     if (!KNOWN_TYPES.has(event.type)) {
       log('unknown-event-type', { chatId: chat.id, type: event.type });
@@ -420,6 +514,7 @@ export function createChats(app) {
       controls: { ...chat.controls },
       models: chat.models,
       pending: pendingOrNull(chat),
+      note: chat.note || null,
     };
     if (error) payload.error = error;
     emit(payload);
@@ -462,6 +557,15 @@ export function createChats(app) {
         ? event.terminal_slash_commands
         : [],
     });
+    // Auto was asked for and claude started in another mode: the chat keeps that mode and says so.
+    if (chat.picked.permissionMode === 'auto' && typeof event.permissionMode === 'string') {
+      const reported = modeFromControl(event.permissionMode);
+      if (reported !== 'auto') {
+        chat.picked.permissionMode = reported;
+        chat.note = AUTO_UNAVAILABLE_NOTE;
+        persistControls(chat);
+      }
+    }
     setObserved(chat, {
       model: typeof event.model === 'string' ? modelValue(chat, event.model) : null,
       permissionMode:
@@ -538,6 +642,7 @@ export function createChats(app) {
       await sendControl(chat, request[key](value));
       chat.controls[key] = value;
       chat.picked[key] = value;
+      chat.note = null; // a change the user made answers the note
       return true;
     } catch (e) {
       log('control-failed', { chatId: chat.id, what: key, message: e && e.message });
@@ -584,7 +689,7 @@ export function createChats(app) {
     if (app.prompts.pendingFor(chat.id).length > 0) return false;
     queues.delete(chat.id);
     emitQueue(chat.id);
-    writeUser(chat, q.text, q.images, 'queue');
+    writeUser(chat, q.text, q.images, 'queue', q.files);
     return true;
   }
 
@@ -599,7 +704,7 @@ export function createChats(app) {
     chat.done = true;
     clearTimeout(chat.exitTimer);
     clearTimeout(chat.killTimer);
-    const stderrTail = chat.stderr.toString('utf8');
+    let stderrTail = chat.stderr.toString('utf8');
     log('chat-exit', { chatId: chat.id, code, signal, stopping: chat.stopping, stderrTail });
     failWaiters(chat);
     const pendingAsk = asks.get(chat.id);
@@ -632,6 +737,10 @@ export function createChats(app) {
     }
     changed();
     agents.activity(chat.id); // an agent that never finished is "stopped" now
+    background.activity(chat.id); // a command with no end notice is "unknown" now
+    // A start that failed before init while Auto was asked for: the account may not have it.
+    if (!chat.sawInit && !chat.stopping && chat.picked.permissionMode === 'auto')
+      stderrTail = `${stderrTail.trimEnd()}\n${AUTO_START_HINT}`.trimStart();
     if (chat.fatal) emit({ chatId: chat.id, ...chat.fatal });
     else if (chat.stopping) emit({ chatId: chat.id, kind: 'ended' });
     else if (chat.resume && !chat.sawInit)
@@ -696,6 +805,8 @@ export function createChats(app) {
     message,
     title,
     images,
+    files = [],
+    controls: startControls,
     claudeVersion,
     sendQueued: withQueue,
   }) {
@@ -731,6 +842,7 @@ export function createChats(app) {
       controlSeq: 0,
       waiters: new Map(), // request_id -> { resolve, reject, timer }
       applying: 0,
+      note: null, // a line for the UI when the chat didn't start as asked (no Auto, an effort the model lacks)
       controls: {}, // what the UI shows: picks plus what claude reported
       picked: {}, // what was chosen: passed as flags on the next start or continue
       pending: {}, // picked during a turn, sent after its result
@@ -749,13 +861,21 @@ export function createChats(app) {
         throw new HttpError(412, 'claude-missing', 'Install Claude Code and sign in, then reload.');
       const defaults = readDefaults(root);
       const entry = resume ? getChat(root, id) : null;
-      // A new chat starts with the repo's last picks; a continued one uses its own entry (pending changes included).
-      chat.picked = resume
-        ? {
-            ...pickKeys(entry && entry.controls),
-            ...pickKeys(entry && entry.controls && entry.controls.pending),
-          }
-        : pickKeys(defaults);
+      // A new chat starts with the Settings defaults (and the picks of the New chat screen); a continued one uses its own
+      // entry (pending changes included), the Settings defaults filling what it never saved.
+      const settings = readChatDefaults();
+      const fitted = fitPicks(
+        resume
+          ? {
+              ...settings,
+              ...pickKeys(entry && entry.controls),
+              ...pickKeys(entry && entry.controls && entry.controls.pending),
+            }
+          : { ...settings, ...pickKeys(startControls) },
+        defaults.models,
+      );
+      chat.picked = fitted.picks;
+      chat.note = fitted.note;
       chat.controls = { ...chat.picked };
       chat.models = defaults.models;
       const mcpConfig = app.prompts.writeMcpConfig(id, app.port);
@@ -765,10 +885,14 @@ export function createChats(app) {
         mcpConfig,
         controls: chat.picked,
         machine: app.machineFlags ? app.machineFlags() : null,
+        // The chat's attachments folder, made now so a file added later to a running chat can be read.
+        addDirs: [ensureChatDir(id)],
       });
       // SHIPLINE_UI_CHAT: the session-start hook doesn't bind a UI chat to the branch's open task on its own; the chat
       // gets a task when it starts or resumes one (the Resume button asks for that).
       const env = { ...process.env, SHIPLINE_SESSION: id, SHIPLINE_UI_CHAT: '1' };
+      // SHIPLINE_APP_CHAT: hooks committed in the repo step aside in the app, which runs its own (run-hook.mjs, stage.mjs).
+      if (app.desktop) env.SHIPLINE_APP_CHAT = '1';
       // Verified 2026-11-05 (claude 2.1.317): Bash sees SHIPLINE_SESSION with the UI's value under -p.
       if (MCP_TOOL_TIMEOUT_ENV) env.MCP_TOOL_TIMEOUT = MCP_TOOL_TIMEOUT_ENV;
       log('spawn', { argv, claudeVersion, sessionId: id, resume });
@@ -803,10 +927,12 @@ export function createChats(app) {
     else
       addChat(root, {
         id,
-        title: ((title ?? message).replace(/\r\n|\r|\n/g, ' ').trim() || 'Image').slice(
-          0,
-          TITLE_LIMIT,
-        ),
+        // A message of only files or images is titled by its first file name, else "Image".
+        title: (
+          (title ?? message).replace(/\r\n|\r|\n/g, ' ').trim() ||
+          (files.length && readPending(files[0]) ? readPending(files[0]).name : '') ||
+          'Image'
+        ).slice(0, TITLE_LIMIT),
         created: now,
         last_active: now,
         task_dir: null,
@@ -847,8 +973,15 @@ export function createChats(app) {
     startupControls(chat).catch((e) =>
       log('control-failed', { chatId: id, what: 'startup', message: e && e.message }),
     );
-    if (!resume) writeUser(chat, message, images);
-    else if (withQueue) sendQueued(chat);
+    if (!resume) {
+      try {
+        writeUser(chat, message, images, 'composer', files);
+      } catch (e) {
+        // The files were gone after all (they were checked a moment ago): nothing was written, so the new chat ends again.
+        void stopChat(chat);
+        throw e;
+      }
+    } else if (withQueue) sendQueued(chat);
     return id;
   }
 
@@ -869,16 +1002,36 @@ export function createChats(app) {
     });
   }
 
-  // Writes one user message to claude and tells every tab (stream-json never echoes it).
-  function writeUser(chat, text, images, from = 'composer') {
+  // Writes one user message to claude and tells every tab (stream-json never echoes it). `fileIds` are unsent uploads: they
+  // move into the chat's attachments folder here (after every check of the callers passed) and a block of their paths is
+  // added to the end of the text. A folderless chat can't read by path (Read is denied there), so the files go inside the
+  // message as `document` blocks too.
+  function writeUser(chat, text, images, from = 'composer', fileIds = []) {
+    let sent = text;
+    let documents = [];
+    let inlineUsed = null;
+    if (fileIds.length) {
+      const moved = moveToChat(chat.id, fileIds, [app.id, app.worktreeOf]);
+      const inline = app.projectMode === 'scratch';
+      if (inline) {
+        documents = inlineDocuments(moved);
+        const known = getChat(root, chat.id);
+        inlineUsed = inlineTotals(moved, known && known.inline_bytes);
+      }
+      sent = `${text ? `${text}\n\n` : ''}${attachedBlock(moved, { inline })}`;
+    }
     setBusy(chat, true);
-    chat.child.stdin.write(userMessage(text, images));
+    chat.child.stdin.write(userMessage(sent, images, documents));
+    updateChat(root, chat.id, {
+      last_turn_at: new Date().toISOString(),
+      ...(inlineUsed ? { inline_bytes: inlineUsed } : {}),
+    });
     const entry = logs.get(chat.id);
     if (entry)
       emitChat(
         chat,
         { chatId: chat.id, kind: 'user', from },
-        entry.folder.echo(text, images, from),
+        entry.folder.echo(sent, images, from),
       );
   }
 
@@ -899,7 +1052,8 @@ export function createChats(app) {
     // { at, mcpServers } from the most recent system/init of any chat in this repo, or null.
     latestInit: () => latestInit,
 
-    // GET /api/chat/controls: the chat's values (running, or from its sessions.json entry), else the repo defaults.
+    // GET /api/chat/controls: the chat's values (running, or from its sessions.json entry), else the Settings defaults
+    // (New chats), fitted to the cached model list. `note` is the line to show when the chat started as it was not asked to.
     getControls(id) {
       const defaults = readDefaults(root);
       const chat = id ? state(id) : null;
@@ -909,6 +1063,7 @@ export function createChats(app) {
           ...pickKeys(chat.controls),
           context: chat.context,
           pending: pendingOrNull(chat),
+          note: chat.note || null,
         };
       const entry = id ? getChat(root, id) : null;
       if (entry) {
@@ -916,19 +1071,25 @@ export function createChats(app) {
         const pending = pickKeys(c.pending);
         return {
           models: defaults.models,
-          ...pickKeys(defaults),
-          ...pickKeys(c),
+          ...fitPicks({ ...readChatDefaults(), ...pickKeys(c) }, defaults.models).picks,
           context: null,
           pending: Object.keys(pending).length ? pending : null,
+          note: null,
         };
       }
-      return { models: defaults.models, ...pickKeys(defaults), context: null, pending: null };
+      const fitted = fitPicks(readChatDefaults(), defaults.models);
+      return {
+        models: defaults.models,
+        ...fitted.picks,
+        context: null,
+        pending: null,
+        note: fitted.note,
+      };
     },
 
-    // POST /api/chat/controls. `patch` is already validated. The repo defaults always take it. Returns
-    // { controls, applied: 'now' | 'after-turn' | 'next-start' }.
+    // POST /api/chat/controls. `patch` is already validated. It applies to this chat only (the next chat starts with the
+    // Settings defaults). Returns { controls, applied: 'now' | 'after-turn' | 'next-start' }.
     setControls(id, patch) {
-      writeDefaults(root, patch);
       const chat = id ? state(id) : null;
       const usable = chat && !chat.stopping && !chat.done;
       if (usable && !chat.busy && chat.applying === 0) {
@@ -953,22 +1114,25 @@ export function createChats(app) {
           controls: { ...picks, ...patch, ...(Object.keys(rest).length ? { pending: rest } : {}) },
         });
         return {
-          controls: { ...pickKeys(readDefaults(root)), ...pickKeys(picks), ...patch },
+          controls: { ...readChatDefaults(), ...pickKeys(picks), ...patch },
           applied: 'next-start',
         };
       }
-      return { controls: pickKeys(readDefaults(root)), applied: 'next-start' };
+      return { controls: { ...readChatDefaults(), ...patch }, applied: 'next-start' };
     },
 
     // New chat; the UI makes the session uuid.
     // `id` (a uuid) and `title` are given for a worktree chat, whose message starts with a note.
-    start({ message, images, claudeVersion, id, title }) {
+    // `files` are upload ids (checked by the route), `controls` the picks of the New chat screen (validated by the route).
+    start({ message, images, files, controls, claudeVersion, id, title }) {
       return begin({
         id: id || crypto.randomUUID(),
         resume: false,
         message,
         title,
         images,
+        files,
+        controls,
         claudeVersion,
       });
     },
@@ -978,7 +1142,7 @@ export function createChats(app) {
       return begin({ id, resume: true, claudeVersion, sendQueued });
     },
 
-    send(id, text, images) {
+    send(id, text, images, files) {
       const chat = state(id);
       if (!chat) {
         if (getChat(root, id)) throw new HttpError(409, 'chat-ended', 'This chat has ended.');
@@ -988,7 +1152,7 @@ export function createChats(app) {
         throw new HttpError(409, 'chat-ended', 'This chat has ended.');
       if (chat.busy || chat.applying > 0)
         throw new HttpError(409, 'busy', 'Claude is still answering the last message.');
-      writeUser(chat, text, images);
+      writeUser(chat, text, images, 'composer', files);
     },
 
     // Sends one message to an idle running chat and resolves with Claude's answer text when the turn ends (the folderless
@@ -1047,6 +1211,8 @@ export function createChats(app) {
 
     // The chat's agents: list(id), steps(id, agentId, { before, limit }) and step(id, agentId, index).
     agents,
+    // The chat's background commands: list(id) and find(id, taskId).
+    background,
 
     // Entries before `pos` (the last `limit` of them), from memory and, below it, from the transcript again.
     // { entries, hasEarlier }
@@ -1077,7 +1243,7 @@ export function createChats(app) {
     // PUT queue: stores (or replaces) the one queued message while the chat works. `expect` is the id of the queued
     // message being edited; when it was already sent (or cancelled) this is 409 queue-sent. When the turn has just
     // ended the message is sent at once. Returns { queued, sent, queue }.
-    setQueue(id, { text, images }, expect) {
+    setQueue(id, { text, images, files = [] }, expect) {
       const chat = state(id);
       if (!chat || chat.stopping || chat.done)
         throw new HttpError(409, 'chat-ended', 'This chat has ended.');
@@ -1085,10 +1251,11 @@ export function createChats(app) {
       if (expect !== undefined && (!cur || cur.id !== expect))
         throw new HttpError(409, 'queue-sent', 'The queued message was already sent.');
       if (!cur && !chat.busy && chat.applying === 0) {
-        writeUser(chat, text, images, 'composer');
+        writeUser(chat, text, images, 'composer', files);
         return { queued: false, sent: true, queue: null };
       }
-      const q = { id: ++queueSeq, text, images };
+      const q = { id: ++queueSeq, text, images, files };
+      markQueued(files); // the uploads of a queued message are kept for a week
       queues.set(id, q);
       emitQueue(id);
       return { queued: true, sent: false, queue: queueView(q) };
@@ -1105,7 +1272,7 @@ export function createChats(app) {
           'A message is already queued. Send or cancel it first.',
         );
       if (!state(id) && getChat(root, id)) {
-        const q = { id: ++queueSeq, text, images: [] };
+        const q = { id: ++queueSeq, text, images: [], files: [] };
         queues.set(id, q);
         emitQueue(id);
         return { queued: true, sent: false, queue: queueView(q) };
@@ -1178,6 +1345,7 @@ export function createChats(app) {
       for (const id of [...orphans.keys()]) clearOrphans(id, false); // left running: the developer decides
       if (active) await stopChat(active);
       agents.close();
+      background.close();
       releaseLock(root, app.port);
     },
   };

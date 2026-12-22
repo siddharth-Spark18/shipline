@@ -20,6 +20,7 @@ const IMAGES = 'aaaaaaaa-0000-4000-8000-000000000006';
 const SPECIAL = 'aaaaaaaa-0000-4000-8000-000000000007';
 const OPEN_TOOLS = 'aaaaaaaa-0000-4000-8000-000000000008';
 const LONG = 'aaaaaaaa-0000-4000-8000-000000000009';
+const LIMIT = 'aaaaaaaa-0000-4000-8000-00000000000b';
 
 // Chat input plan, B. History: user entries carrying image blocks (as claude writes them for a stream-json
 // message with images). Image entries come in order, before the text they were sent with, and are served by reference.
@@ -118,8 +119,9 @@ before(async () => {
   fake = useFakeClaude(); // sets CLAUDE_CONFIG_DIR to a temp dir
   dir = makeRepo({ commitInit: true });
   process.env.SHIPLINE_HOME = homeFor(dir); // addChat writes sessions.json in the repo's store, in this process
-  for (const id of [GOOD, BAD, SCANNED, MISSING, EMPTY, IMAGES, SPECIAL, OPEN_TOOLS, LONG]) addChat(dir, entry(id));
+  for (const id of [GOOD, BAD, SCANNED, MISSING, EMPTY, IMAGES, SPECIAL, OPEN_TOOLS, LONG, LIMIT]) addChat(dir, entry(id));
   place('session.jsonl', GOOD);
+  place('usage-limit.jsonl', LIMIT);
   place('corrupted.jsonl', BAD);
   place('session.jsonl', SCANNED, '-some-other-checkout');
   mkdirSync(path.join(projects(), munged()), { recursive: true });
@@ -165,6 +167,15 @@ const numbered = (list) => list.map(({ key, ...e }, i) => ({ ...e, pos: i + 1, v
 describe('readEntries', () => {
   test('the fixture session file parses: user, assistant, tool use and results; sidechain, meta and bad lines skipped', () => {
     assert.deepEqual(readEntries(dir, GOOD), { entries: EXPECTED });
+  });
+
+  test('the synthetic usage-limit message Claude writes into the session is no entry (the saved record shows the notice)', () => {
+    assert.deepEqual(readEntries(dir, LIMIT), {
+      entries: [
+        { type: 'user', text: 'Add a CSV export' },
+        { type: 'text', text: 'Starting on it.', key: 'ul-2:0' },
+      ],
+    });
   });
 
   test('a file where no line parses is unavailable', () => {

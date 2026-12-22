@@ -111,8 +111,8 @@ describe('/api/chats/<id>/dev', () => {
 });
 
 // 4.0.0 plan D: the dev-command card's route. It starts Preview with the confirmed command; with save, it remembers it in
-// the app-local override (desktop app, committed repo). The browser UI saves through Setup instead, so the route
-// writes nothing there.
+// machine.json for a machine project. The browser UI saves through Setup instead, so the route writes nothing there. (4.1.0:
+// the app-local override is gone; /api/dev/override always answers empty.)
 describe('POST /api/chats/<id>/dev/command and /api/dev/override', () => {
   const cmd = (u, id, body) => api(u, 'POST', `/api/chats/${id}/dev/command`, { body });
 
@@ -134,7 +134,7 @@ describe('POST /api/chats/<id>/dev/command and /api/dev/override', () => {
     }
   });
 
-  test('desktop app: save keeps the command as the app override; GET shows it, DELETE removes it', async () => {
+  test('desktop app: save writes no app override any more; GET /api/dev/override is always empty', async () => {
     const appDir = makeRepo({ commitInit: true });
     const appUi = await startUi(appDir, { desktop: true });
     const appEv = await openEvents(appUi);
@@ -146,7 +146,7 @@ describe('POST /api/chats/<id>/dev/command and /api/dev/override', () => {
         const r = await cmd(appUi, id, { command: APP, save: true });
         assert.equal(r.status, 200, r.text);
         await appEv.waitFor(isDev(id, 'running'), 10_000, since);
-        assert.equal((await api(appUi, 'GET', '/api/dev/override')).json.override, APP);
+        assert.equal((await api(appUi, 'GET', '/api/dev/override')).json.override, '');
         const d = await api(appUi, 'DELETE', '/api/dev/override');
         assert.equal(d.status, 200, d.text);
         assert.equal((await api(appUi, 'GET', '/api/dev/override')).json.override, '');

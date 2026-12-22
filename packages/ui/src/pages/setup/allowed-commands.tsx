@@ -21,7 +21,7 @@ import { useAllowedRules } from '@/lib/queries';
  * in full with a Remove. Only that file's permissions.allow is read or changed. The list is re-read on open and after
  * each Remove.
  */
-export function AllowedCommands() {
+export function AllowedCommands({ bare = false }: { bare?: boolean } = {}) {
   const queryClient = useQueryClient();
   const allowed = useAllowedRules();
   const [target, setTarget] = useState<string | null>(null);
@@ -41,16 +41,22 @@ export function AllowedCommands() {
 
   const rules = allowed.data?.rules ?? [];
   return (
-    <section className="flex max-w-4xl flex-col gap-3" aria-labelledby="allowed-title">
-      <div className="flex flex-col gap-1">
-        <h2 id="allowed-title" className="text-base font-semibold">
-          Allowed commands
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Commands you chose &lsquo;Always allow in this repo&rsquo; for. Saved in{' '}
-          <code className="font-mono text-xs">.claude/settings.local.json</code> (not committed).
-        </p>
-      </div>
+    <section
+      className="flex max-w-4xl flex-col gap-3"
+      aria-labelledby={bare ? undefined : 'allowed-title'}
+      aria-label={bare ? 'Allowed commands' : undefined}
+    >
+      {!bare && (
+        <div className="flex flex-col gap-1">
+          <h2 id="allowed-title" className="text-base font-semibold">
+            Allowed commands
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            Commands you chose &lsquo;Always allow in this repo&rsquo; for. Saved in{' '}
+            <code className="font-mono text-xs">.claude/settings.local.json</code> (not committed).
+          </p>
+        </div>
+      )}
       {allowed.isPending ? (
         allowed.error ? null : (
           <Skeleton className="h-16 rounded-lg" aria-busy="true" aria-label="Loading rules" />

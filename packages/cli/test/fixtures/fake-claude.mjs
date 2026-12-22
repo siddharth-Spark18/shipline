@@ -28,6 +28,7 @@
 //   Replays test/fixtures/streams/$FAKE_CLAUDE_SCRIPT.jsonl line by line (when the file $FAKE_CLAUDE_SCRIPT_FILE exists, the script
 //   name in it wins: a run that can't change its environment, like the packaged-app smoke check, switches scripts through it). Template values in emitted lines:
 //   {{SESSION_ID}} (the --session-id / --resume value), {{OTHER_SESSION_ID}} (a fixed different uuid),
+//   {{RESET_AT}} (now + 2 hours, in epoch seconds) and {{PAST_AT}} (now - 1 hour), for a usage-limit result's `|epoch`,
 //   {{CWD}}, {{REPLY}} ($FAKE_CLAUDE_REPLY, default "Done.": the text of a reply, e.g. a Live review verdict line).
 //   Lines starting with '#' are comments. Lines starting with '@' are directives:
 //     @wait-user               wait until the next stream-json user message arrives on stdin
@@ -51,6 +52,13 @@
 //     @request-project <json>  the same handshake, then tools/call request_project (the folderless chat's tool) with <json>
 //                              ({ name, reason, tool_use_id? }). The parsed answer ({ result, root? }) is appended to
 //                              $FAKE_CLAUDE_RELAY_OUT and a tool_result for tool_use_id is emitted (is_error unless created).
+//     @bg-start <json>         a background Bash call ({ toolUseId, taskId, command, description? }): appends the tool_use and
+//                              the "Command running in background" tool_result to the chat's session file (as claude 2.1.351
+//                              writes them), creates <tmpdir>/fake-claude-bg/<session>/tasks/<taskId>.output with "working",
+//                              and emits both as stream events.
+//     @bg-end <json>           the end of one ({ toolUseId, taskId, exitCode?, status? }): appends "done" and the
+//                              "[exited with code N]" line to the output file, writes the <task-notification> (a queued_command
+//                              attachment line) to the session file and emits it as a user stream event.
 //   An `interrupt` control_request (chat reliability, C1.5) is answered with success; the fake then writes the
 //   `[Request interrupted by user]` user event and an error_during_execution result, ends the turn at once (a
 //   @wait-release stops waiting) and skips the rest of the script up to the next @wait-user.
@@ -300,10 +308,24 @@ let resultsEmitted = 0;
 let interrupted = false; // an interrupt was answered: the turn is over, the script skips to the next @wait-user
 let lastInit = null; // the last system/init written, re-sent (with the new model) after set_model
 const out = (obj) => {
-  const line = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  let line = typeof obj === 'string' ? obj : JSON.stringify(obj);
   try {
     const parsed = typeof obj === 'string' ? JSON.parse(obj) : obj;
     if (parsed && parsed.type === 'result') resultsEmitted++;
+    // Like the real claude, a scripted init reports the mode it was started with (--permission-mode), not the mode the
+    // capture was recorded in. $FAKE_CLAUDE_KEEP_INIT_MODE=1 keeps the scripted value (an account without Auto).
+    if (
+      parsed &&
+      parsed.type === 'system' &&
+      parsed.subtype === 'init' &&
+      'permissionMode' in parsed &&
+      flag('--permission-mode') &&
+      !process.env.FAKE_CLAUDE_KEEP_INIT_MODE
+    ) {
+      const m = flag('--permission-mode');
+      parsed.permissionMode = m === 'manual' ? 'default' : m;
+      line = JSON.stringify(parsed);
+    }
     if (parsed && parsed.type === 'system' && parsed.subtype === 'init') lastInit = parsed;
   } catch {
     // An @raw invalid line.
@@ -316,6 +338,8 @@ const fill = (s, json = false) =>
   s
     .replaceAll('{{UUID}}', () => randomUUID())
     .replaceAll('{{SESSION_ID}}', sessionId)
+    .replaceAll('{{RESET_AT}}', () => String(Math.floor(Date.now() / 1000) + 2 * 3600))
+    .replaceAll('{{PAST_AT}}', () => String(Math.floor(Date.now() / 1000) - 3600))
     .replaceAll('{{OTHER_SESSION_ID}}', OTHER_SESSION_ID)
     .replaceAll('{{MCP_SERVERS}}', process.env.FAKE_CLAUDE_MCP_SERVERS || CAPTURED_MCP_SERVERS)
     .replaceAll('{{MODEL}}', current.model || 'claude-opus-5-5')
@@ -556,6 +580,48 @@ async function requestProject(args) {
   });
 }
 
+// ---------- background Bash (the side panel's Background tasks) ----------
+
+const bgSessionFile = () => {
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects', realpathSync(process.cwd()).replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${sessionId}.jsonl`);
+};
+const bgOutputFile = (taskId) => {
+  const dir = path.join(realpathSync(os.tmpdir()), 'fake-claude-bg', sessionId, 'tasks');
+  mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${taskId}.output`);
+};
+const bgAppend = (obj) => appendFileSync(bgSessionFile(), JSON.stringify({ sessionId, timestamp: new Date().toISOString(), ...obj }) + '\n');
+
+// What a task was called when it started: real Claude's end notification names the task by its description (or its command).
+const bgNames = new Map();
+
+function bgStart({ toolUseId, taskId, command, description }) {
+  bgNames.set(taskId, description || command || taskId);
+  const outputFile = bgOutputFile(taskId);
+  writeFileSync(outputFile, 'working\n');
+  const input = { command, ...(description ? { description } : {}), run_in_background: true };
+  const text = `Command running in background with ID: ${taskId}. Output is being written to: ${outputFile}. You will be notified when it completes. To check interim output, use Read on that file path.`;
+  const assistant = { role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input }] };
+  const user = { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: text }] };
+  bgAppend({ type: 'assistant', message: assistant });
+  bgAppend({ type: 'user', message: user, toolUseResult: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: taskId, backgroundOutputPath: outputFile } });
+  out({ type: 'assistant', session_id: sessionId, message: { id: `msg_${toolUseId}`, ...assistant } });
+  out({ type: 'user', session_id: sessionId, message: user });
+}
+
+function bgEnd({ toolUseId, taskId, exitCode = 0, status }) {
+  const outputFile = bgOutputFile(taskId);
+  appendFileSync(outputFile, `done\n\n[exited with code ${exitCode}]\n`);
+  const st = status ?? (exitCode === 0 ? 'completed' : 'failed');
+  const name = bgNames.get(taskId) || taskId;
+  const summary = st === 'completed' ? `Background command "${name}" completed (exit code ${exitCode})` : `Background command "${name}" failed with exit code ${exitCode}`;
+  const note = `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<output-file>${outputFile}</output-file>\n<status>${st}</status>\n<summary>${summary}</summary>\n</task-notification>`;
+  bgAppend({ type: 'attachment', attachment: { type: 'queued_command', prompt: note, commandMode: 'task-notification' } });
+  out({ type: 'user', session_id: sessionId, message: { role: 'user', content: note } });
+}
+
 function finish(code) {
   if (mcp) mcp.child.stdin.end();
   process.exit(code);
@@ -641,6 +707,12 @@ async function main() {
         if (r.code !== 0) process.stderr.write(`stage start failed: ${r.err}\n`);
         break;
       }
+      case '@bg-start':
+        bgStart(JSON.parse(rest));
+        break;
+      case '@bg-end':
+        bgEnd(JSON.parse(rest));
+        break;
       case '@approve':
         await approve(JSON.parse(rest));
         break;

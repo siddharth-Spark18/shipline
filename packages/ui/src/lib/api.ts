@@ -6,7 +6,11 @@ import type {
   AgentsPreviewResponse,
   AgentStep,
   ApiErrorEnvelope,
+  AppInfo,
+  BackgroundOutput,
+  BackgroundTask,
   ChatAgent,
+  FilesTree,
   ChatAnchor,
   ChatCatchUp,
   ChatCommand,
@@ -24,10 +28,12 @@ import type {
   FileMode,
   FileResponse,
   ImageData,
+  UploadedFile,
   InstallBase,
   InstallInfo,
   MachineCommands,
   MachineRepo,
+  MachineAgents,
   MachineSettings,
   MachineSettingsEntry,
   OpenFolderResult,
@@ -69,6 +75,9 @@ import type {
   PullRequest,
   Status,
   TasksData,
+  WorkflowExportPlan,
+  WorkflowExportResult,
+  WorkflowExportStage,
 } from '@/lib/types';
 
 /** The server's error envelope, raised as an exception. */
@@ -160,18 +169,22 @@ function repoPath(path: string): string {
 }
 
 async function request<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
 ): Promise<T> {
+  return send<T>(path, {
+    method,
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+/** One fetch of the server's API: the answer's JSON, or the error envelope raised as an `ApiError`. */
+async function send<T>(path: string, init: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    res = await fetch(path, { ...init, credentials: 'same-origin' });
   } catch {
     throw new ApiError(
       0,
@@ -205,7 +218,7 @@ async function request<T>(
 
 /** A call to the current repo's routes. */
 function repoRequest<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
 ): Promise<T> {
@@ -256,6 +269,32 @@ export const api = {
   deleteFolderlessChat: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/chats-folderless/${encodeURIComponent(id)}`),
   health: () => request<HealthData>('GET', '/api/health'),
+  /** Whether this server is the desktop app's, and the app-wide usage limit (tiny: no process spawns). */
+  appInfo: () => request<AppInfo>('GET', '/api/app-info'),
+  /** Renames a chat of the current project (1 to 120 characters). */
+  renameChat: (id: string, title: string) =>
+    repoRequest<{ ok: true; title: string }>('PATCH', `/api/chats/${encodeURIComponent(id)}`, {
+      title,
+    }),
+  /** Deletes a chat of the current project and its Claude transcript. A worktree chat's worktree goes too when it is clean. */
+  deleteChat: (id: string) =>
+    repoRequest<{ ok: true; worktree?: 'removed' | 'kept'; reason?: string }>(
+      'DELETE',
+      `/api/chats/${encodeURIComponent(id)}`,
+    ),
+  /** `renameChat` for a chat of any project (the sidebar's row menu): `repoId` is the chat's own project (`chat-<id>` without a folder). */
+  renameChatIn: (repoId: string, id: string, title: string) =>
+    request<{ ok: true; title: string }>(
+      'PATCH',
+      `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(id)}`,
+      { title },
+    ),
+  /** `deleteChat` for a chat of any project (the sidebar's row menu). */
+  deleteChatIn: (repoId: string, id: string) =>
+    request<{ ok: true; worktree?: 'removed' | 'kept'; reason?: string }>(
+      'DELETE',
+      `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(id)}`,
+    ),
   /** Unregisters the project (or dismisses a "Not set up" one). The folder and its task data stay. */
   removeProject: (id: string) =>
     request<{ ok: true }>('DELETE', `/api/projects/${encodeURIComponent(id)}`),
@@ -296,6 +335,7 @@ export const api = {
     }),
   /** The machine-wide config.yml and rules.md (Settings > Shipline rules & config). */
   machineSettings: () => request<MachineSettings>('GET', '/api/machine/settings'),
+  machineAgents: () => request<MachineAgents>('GET', '/api/machine/agents'),
   previewMachineSettings: (files: MachineSettingsEntry[]) =>
     request<PreviewResponse>('POST', '/api/machine/settings/preview', { files }),
   saveMachineSettings: (files: MachineSettingsEntry[]) =>
@@ -303,8 +343,12 @@ export const api = {
       files,
     }),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
-  setPreferences: (body: Partial<Preferences>) =>
-    request<Preferences>('POST', '/api/preferences', body),
+  setPreferences: (
+    body: Partial<Omit<Preferences, 'chatDefaults'>> & {
+      dismissCommittedNotice?: string;
+      chatDefaults?: PickedControls;
+    },
+  ) => request<Preferences>('POST', '/api/preferences', body),
   usage: (q: UsageQuery) => request<UsageReport>('GET', `/api/usage?${usageQueryString(q)}`),
   usageTask: (repoId: string, slug: string) =>
     request<UsageTaskDetail>('GET', `/api/usage/task?${idQuery({ repoId, slug })}`),
@@ -428,6 +472,21 @@ export const api = {
       'GET',
       `/api/chats/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}${before === undefined ? '' : `?before=${before}`}`,
     ),
+  /** The chat's background commands, newest first. */
+  chatBackground: (id: string) =>
+    repoRequest<{ tasks: BackgroundTask[] }>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/background`,
+    ),
+  /** A background task's output from byte `since` (the last 256 KB at most). */
+  chatBackgroundOutput: (id: string, taskId: string, since = 0) =>
+    repoRequest<BackgroundOutput>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/background/${encodeURIComponent(taskId)}/output?since=${since}`,
+    ),
+  /** One folder of the checkout: folders first, then files. `dir` is repo-relative ('' is the root). */
+  filesTree: (dir: string) =>
+    repoRequest<FilesTree>('GET', `/api/files/tree?dir=${encodeURIComponent(dir)}`),
   /** One step of an agent with its whole result ("Show all"). */
   chatAgentStep: (id: string, agentId: string, index: number) =>
     repoRequest<{ step: AgentStep }>(
@@ -440,11 +499,39 @@ export const api = {
       'GET',
       `/api/chats/${encodeURIComponent(id)}/images/${encodeURIComponent(ref)}`,
     ),
+  /**
+   * Uploads one file for the next message (any file Claude can read besides an image): the raw bytes, which the server
+   * judges by content. The answer's `id` goes in `files` of the send. 415 `unreadable-file`, 413 `too-large`.
+   * `repoId` names the project (or `chat-<id>`) the upload belongs to when it isn't the current one.
+   */
+  uploadAttachment: (file: File, repoId?: string) => {
+    const query = `?name=${encodeURIComponent(file.name || 'file')}`;
+    return send<UploadedFile>(
+      repoId
+        ? `/api/repos/${encodeURIComponent(repoId)}/attachments${query}`
+        : repoPath(`/api/attachments${query}`),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      },
+    );
+  },
+  /** The download URL of an attached file (a phone's chip, or any browser's), from the chat's own project. */
+  attachmentUrl: (repoId: string, chatId: string, uploadId: string, name: string) =>
+    `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(uploadId)}/${encodeURIComponent(name)}`,
   /** Sets the message typed ahead (`queueId`: the one being edited; 409 `queue-sent` when it already went out). */
-  putQueue: (id: string, text: string, images: ImageData[] = [], queueId?: number) =>
+  putQueue: (
+    id: string,
+    text: string,
+    images: ImageData[] = [],
+    queueId?: number,
+    files: string[] = [],
+  ) =>
     repoRequest<QueueResponse>('PUT', `/api/chats/${encodeURIComponent(id)}/queue`, {
       text,
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
       ...(queueId !== undefined ? { id: queueId } : {}),
     }),
   deleteQueue: (id: string, queueId?: number) =>
@@ -456,16 +543,27 @@ export const api = {
    * `repoId` is the project the chat runs in: a new worktree's when another chat was active or the checkout had
    * uncommitted changes. `inCheckout` keeps it in this checkout (resuming the task whose changes those are).
    */
-  createChat: (message: string, images: ImageData[] = [], { inCheckout = false } = {}) =>
+  createChat: (
+    message: string,
+    images: ImageData[] = [],
+    {
+      inCheckout = false,
+      files = [],
+      controls,
+    }: { inCheckout?: boolean; files?: string[]; controls?: PickedControls } = {},
+  ) =>
     repoRequest<{ id: string; repoId: string }>('POST', '/api/chats', {
       message,
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
+      ...(controls && Object.keys(controls).length > 0 ? { controls } : {}),
       ...(inCheckout ? { inCheckout: true } : {}),
     }),
-  sendMessage: (id: string, text: string, images: ImageData[] = []) =>
+  sendMessage: (id: string, text: string, images: ImageData[] = [], files: string[] = []) =>
     repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/message`, {
       text,
       ...(images.length > 0 ? { images } : {}),
+      ...(files.length > 0 ? { files } : {}),
     }),
   listCommands: (chatId?: string | null) =>
     repoRequest<{ commands: ChatCommand[] }>(
@@ -539,4 +637,21 @@ export const api = {
   /** Create: makes the folder, starts git, and moves the chat there (up to about a minute). */
   createProject: (body: CreateProjectBody) =>
     repoRequest<CreateProjectResult>('POST', '/api/project/create', body),
+  /** Commit the workflow to the repo (the app): the preview, the run, its progress, and the PR retry. */
+  workflowExportPlan: (opts: { base?: string | null; replaceConfig?: boolean } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.base) q.set('base', opts.base);
+    if (opts.replaceConfig) q.set('replaceConfig', '1');
+    const qs = q.toString();
+    return repoRequest<WorkflowExportPlan>('GET', `/api/workflow-export${qs ? `?${qs}` : ''}`);
+  },
+  workflowExportRun: (body: { base?: string | null; replaceConfig?: boolean; promptId?: string }) =>
+    repoRequest<WorkflowExportResult>('POST', '/api/workflow-export', body),
+  workflowExportPr: (body: { base?: string | null; promptId?: string }) =>
+    repoRequest<WorkflowExportResult>('POST', '/api/workflow-export/pr', body),
+  workflowExportProgress: () =>
+    repoRequest<{ running: boolean; stage: WorkflowExportStage | null }>(
+      'GET',
+      '/api/workflow-export/progress',
+    ),
 };

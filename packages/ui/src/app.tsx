@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTheme } from 'next-themes';
 import { toast } from 'sonner';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { AppSidebar, type NavItem } from '@/components/app-sidebar';
 import { Banners, HealthCard, useBanners } from '@/components/banners';
 import { MobileChatList } from '@/components/mobile-chat-list';
@@ -16,7 +17,7 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { useVisualViewport } from '@/hooks/use-visual-viewport';
 import { ApiError, api, isScratchRepo, setCurrentRepo } from '@/lib/api';
 import { startChatSync } from '@/lib/chat-sync';
-import { desktop, isDesktop, registerOpenFolder } from '@/lib/desktop';
+import { desktop, isDesktop, registerOpenFolder, useIsApp } from '@/lib/desktop';
 import { connectEvents, queryKeys } from '@/lib/events';
 import { useChatNotifications, useTitleBadge } from '@/lib/notifications';
 import { usePalette } from '@/lib/palette';
@@ -24,7 +25,9 @@ import {
   useAccessIssue,
   useAccounts,
   useAllChats,
+  useAppInfo,
   useFolderlessChats,
+  useMediaQuery,
   usePreferences,
   useProjects,
 } from '@/lib/queries';
@@ -39,18 +42,24 @@ import {
   USAGE_HASH,
   chatHash,
   lastRepo,
+  lastSettingsProject,
   newHash,
   parseHash,
   rememberRepo,
+  settingsProjectHash,
+  settingsTargetFor,
   setupHash,
   type Route,
   type SetupSub,
 } from '@/lib/routes';
 import { pageForm } from '@/lib/layout';
+import { useReviewPanel } from '@/lib/review-panel';
 import type { ChatListItem, FolderlessChat, Project } from '@/lib/types';
 import { useChatRepo } from '@/lib/use-chat-selection';
 import SetupPage from '@/pages/setup/setup-page';
 import ChatPage from '@/pages/chat/chat-page';
+import { FolderChip } from '@/pages/chat/folder-chip';
+import { NoFolderNewChat } from '@/pages/chat/no-folder-new-chat';
 import { InstallWizard } from '@/pages/install/install-wizard';
 import { OverviewPage } from '@/pages/overview/overview-page';
 import NotPaired from '@/pages/pair/not-paired';
@@ -150,7 +159,7 @@ function redirectFor(
       if (route.view === 'chat' && route.chatId) return { to: chatHash(route.chatId) };
       if (route.view === 'setup') {
         const id = known(route.repoId) ?? known(lastRepo());
-        return { to: id ? setupHash(id) : ALL_HASH };
+        return { to: id ? settingsTargetFor(id) : ALL_HASH };
       }
       if (route.view === null && route.repoId === null && rawHash.replace(/^#\/?/, '') === '') {
         // The desktop app opens on the overview (the first-run flow gate above handled a first launch).
@@ -160,15 +169,27 @@ function redirectFor(
       return { to: ALL_HASH };
     }
     case 'setup':
-      return known(route.repoId)
-        ? null
-        : { to: ALL_HASH, message: 'That project is not in the list.' };
+      if (!known(route.repoId))
+        return { to: ALL_HASH, message: 'That project is not in the list.' };
+      // The desktop app has one Settings: every Setup address opens the matching Settings section.
+      return desk ? { to: settingsTargetFor(route.repoId, route.sub.page) } : null;
+    case 'settings': {
+      // A project address that names no project we have opens the last-used one (the first one if none), on the same section.
+      const p = route.project;
+      if (!desk || !p || known(p.repoId)) return null;
+      const list = projects.filter((x) => !x.worktreeOf);
+      const id =
+        known(lastSettingsProject()) ??
+        known(lastRepo()) ??
+        (list.find((x) => x.state === 'ok') ?? list[0])?.id;
+      return id ? { to: settingsProjectHash(id, p.sub) } : null;
+    }
     case 'new':
       if (!route.repoId) return null;
       if (!known(route.repoId))
         return { to: ALL_HASH, message: 'That project is not in the list.' };
       // A project that can't be served has nothing to chat in: its Setup page says why.
-      return stateOf(route.repoId) === 'ok' ? null : { to: setupHash(route.repoId) };
+      return stateOf(route.repoId) === 'ok' ? null : { to: settingsTargetFor(route.repoId) };
     default:
       return null;
   }
@@ -196,12 +217,62 @@ function scratchProject(c: FolderlessChat): Project {
   };
 }
 
+/**
+ * Where New chat goes in the desktop app: the last-used project's new-chat screen when it is still served, else the screen with
+ * "No folder" (`#/new`). A worktree stands for its main project.
+ */
+function appNewHash(projects: Project[]): string {
+  const last = lastRepo();
+  const p = last ? projects.find((x) => x.id === last && x.state === 'ok') : undefined;
+  return p ? newHash(p.worktreeOf ?? p.id) : NEW_HASH;
+}
+
 /** Everything the views share. */
 interface Nav {
   projects: Project[];
   navigate: (hash: string) => void;
   /** After a project was removed from the list: leave it if it was on screen. */
   removed: (id: string) => void;
+}
+
+const SIDEBAR_OPEN_KEY = 'shipline.sidebar.open';
+
+/**
+ * The sidebar's open state, controlled here. `userOpen` is the user's own choice (kept in localStorage, open by default) and
+ * changes only through the sidebar trigger, its rail and its shortcut. In the app, when the window is under 1100px and the
+ * chat panel is expanded (or full), the sidebar collapses to icons by itself (`autoCollapsed`, never stored); it returns when
+ * the window widens or the panel shrinks, unless the user closed it. A manual toggle while it is auto-collapsed wins until the
+ * window or the panel changes again.
+ */
+function useSidebarState(onChatPage: boolean) {
+  const inApp = useIsApp();
+  const narrow = useMediaQuery('(max-width: 1099px)');
+  const panel = useReviewPanel();
+  const [userOpen, setUserOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_OPEN_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const wantsCollapse = inApp && narrow && onChatPage && panel.size !== 'compact';
+  // The user opened it by hand while it was auto-collapsed: it stays open until the window or the panel changes again.
+  const [overridden, setOverridden] = useState(false);
+  useEffect(() => setOverridden(false), [wantsCollapse]);
+  const autoCollapsed = wantsCollapse && !overridden;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setUserOpen(next);
+      if (autoCollapsed) setOverridden(true);
+      try {
+        window.localStorage.setItem(SIDEBAR_OPEN_KEY, next ? '1' : '0');
+      } catch {
+        // Blocked storage: the choice lasts until the window closes.
+      }
+    },
+    [autoCollapsed],
+  );
+  return { open: userOpen && !autoCollapsed, setOpen };
 }
 
 function MainApp() {
@@ -217,7 +288,10 @@ function MainApp() {
   const prefs = usePreferences(inDesktop && !issue);
   const accounts = useAccounts(inDesktop && !issue);
   usePalette(!issue);
+  // Whether this server is the desktop app's (a phone paired to it has no bridge), and the app-wide usage limit.
+  useAppInfo();
   const [hash, setHash] = useState(() => window.location.hash);
+  const sidebar = useSidebarState(hash.startsWith('#/chat/'));
   // A folder that is not a git repository: the dialog offers to start one (the desktop app).
   const [gitInitDir, setGitInitDir] = useState<string | null>(null);
   // Set when git must not be started in that folder (home, a system folder, a folder of repos).
@@ -242,6 +316,20 @@ function MainApp() {
     });
   }, [inDesktop]);
 
+  // The Mac app's window is a vibrancy material: the `desktop-vibrancy` class makes the page transparent around the sidebar
+  // (index.css). Not in the first-run window, which stays opaque. The window's material follows the app's theme setting.
+  const { theme } = useTheme();
+  const vibrancy = desktop()?.platform === 'darwin' && !hash.startsWith('#/onboarding');
+  useEffect(() => {
+    if (!vibrancy) return;
+    document.documentElement.classList.add('desktop-vibrancy');
+    return () => document.documentElement.classList.remove('desktop-vibrancy');
+  }, [vibrancy]);
+  useEffect(() => {
+    if (theme === 'light' || theme === 'dark' || theme === 'system')
+      desktop()?.setNativeTheme(theme);
+  }, [theme]);
+
   useEffect(() => {
     const onHash = () => setHash(window.location.hash);
     window.addEventListener('hashchange', onHash);
@@ -250,8 +338,10 @@ function MainApp() {
 
   // The desktop app's "Open Folder": the native picker (the button) and the app's menus (Open Recent, the menu-bar icon) both
   // end here, so there is one flow. The server decides: the folder opens as a project, or the install wizard is shown.
+  // It answers the project it opened, or null (cancelled, failed with a toast, or the git-init dialog is up). `navigate: false`
+  // leaves the address alone (the first-run flow finishes through the app instead).
   const openDir = useCallback(
-    async (dir: string) => {
+    async (dir: string, { navigate = true } = {}): Promise<{ repoId: string } | null> => {
       try {
         const r = await api.openFolder(dir);
         await Promise.all([
@@ -259,9 +349,13 @@ function MainApp() {
           queryClient.invalidateQueries({ queryKey: queryKeys.overview }),
           queryClient.invalidateQueries({ queryKey: queryKeys.allChats }),
         ]);
-        if (!('install' in r) && r.mode === 'repo')
-          toast.info("This repo has Shipline committed, so it uses the repo's own setup.");
-        window.location.hash = 'install' in r ? setupHash(r.repoId) : newHash(r.repoId);
+        // Every git folder opens as an app repo in the app, so an `install` answer is not expected; Settings is the safe place.
+        if ('install' in r) {
+          if (navigate) window.location.hash = settingsTargetFor(r.repoId);
+          return null;
+        }
+        if (navigate) window.location.hash = newHash(r.repoId);
+        return { repoId: r.repoId };
       } catch (e) {
         if (e instanceof ApiError && e.code === 'not-git') {
           // Not "Run git init": the app offers to do it (the dialog), or to pick another folder.
@@ -269,14 +363,14 @@ function MainApp() {
           setGitInitBlocked(d.initBlocked ?? null);
           setGitInitDir(d.dir ?? dir);
         } else toast.error(e instanceof ApiError ? e.message : "Couldn't open that folder");
+        return null;
       }
     },
     [queryClient],
   );
   useEffect(() => desktop()?.onOpenDir((dir) => void openDir(dir)), [openDir]);
 
-  // A chat without a folder: made on the server, then opened. From the sidebar's +, the phone's Chats tab and the app menu's
-  // New Chat (Cmd+N, from any page).
+  // A chat without a folder: made on the server, then opened (the phone's Chats tab). The app's New chat opens `#/new` instead.
   const newFolderless = useCallback(async () => {
     try {
       const r = await api.newFolderlessChat();
@@ -286,14 +380,23 @@ function MainApp() {
       toast.error(e instanceof ApiError ? e.message : "Couldn't start a chat");
     }
   }, [queryClient]);
-  useEffect(() => desktop()?.onNewChat(() => void newFolderless()), [newFolderless]);
-  const pickFolder = inDesktop
-    ? async () => {
-        const dir = await desktop()?.pickFolder();
-        if (dir) await openDir(dir);
-      }
-    : undefined;
-  useEffect(() => (pickFolder ? registerOpenFolder(pickFolder) : undefined));
+  // The app menu's New Chat (Cmd+N): the new-chat screen of the last project, or with No folder.
+  const projectList = projectsQuery.data;
+  useEffect(
+    () =>
+      desktop()?.onNewChat(() => {
+        window.location.hash = appNewHash(projectList ?? []);
+      }),
+    [projectList],
+  );
+  const pickFolderWith = async (opts?: { navigate?: boolean }) => {
+    const dir = await desktop()?.pickFolder();
+    return dir ? openDir(dir, opts) : null;
+  };
+  // The git-init dialog reports a folder it initialized and opened here, for the first-run flow that is waiting on it.
+  const gitInitOpened = useRef<((repoId: string) => void) | null>(null);
+  const pickFolder = inDesktop ? () => void pickFolderWith() : undefined;
+  useEffect(() => (pickFolder ? registerOpenFolder(pickFolderWith) : undefined));
 
   const projects = projectsQuery.data ?? [];
   const route = parseHash(hash);
@@ -343,8 +446,25 @@ function MainApp() {
   };
   let repoId: string | null = null;
   if (route.kind === 'chat') repoId = chatRepo.repoId;
-  else if (route.kind === 'new') repoId = preset(route.repoId);
+  else if (route.kind === 'new')
+    // The app's #/new (no project in the address) is the screen with No folder; the browser UI presets a project.
+    repoId = inDesktop
+      ? route.repoId && okProjects.some((p) => p.id === route.repoId)
+        ? route.repoId
+        : null
+      : preset(route.repoId);
   else if (route.kind === 'setup') repoId = route.repoId;
+  else if (route.kind === 'settings') {
+    // Settings' Project group (and Agents & skills) call the API of one project: the one named, the last used, or the first.
+    const named = route.project?.repoId;
+    const usable = (id: string | null) => (id && okProjects.some((p) => p.id === id) ? id : null);
+    repoId =
+      (named && projects.some((p) => p.id === named) ? named : null) ??
+      usable(lastSettingsProject()) ??
+      usable(lastRepo()) ??
+      okProjects.find((p) => !p.worktreeOf)?.id ??
+      null;
+  }
   const scratchEntry =
     repoId && isScratchRepo(repoId) ? folderless?.find((c) => c.repoId === repoId) : undefined;
   const current = repoId
@@ -369,12 +489,12 @@ function MainApp() {
   );
 
   const currentId = current?.id ?? null;
-  // The desktop app on a repo with Shipline committed: the CLI owns its setup, so no upgrade or reinstall banners here.
-  const managed = inDesktop && Boolean(current?.managedByCli);
+  // Settings' fallback project (nothing picked there) isn't a choice: only a picked project counts as the last used.
+  const rememberable = route.kind !== 'settings' || Boolean(route.project);
   useEffect(() => {
-    // The last project used: the chat last opened, or the project picked in New chat or Setup. (Not a chat without a folder.)
-    if (currentId && !isScratchRepo(currentId)) rememberRepo(currentId);
-  }, [currentId]);
+    // The last project used: the chat last opened, or the project picked in New chat, Setup or Settings. (Not a chat without a folder.)
+    if (currentId && rememberable && !isScratchRepo(currentId)) rememberRepo(currentId);
+  }, [currentId, rememberable]);
 
   // A phone the server refuses (not paired, phone access off, wrong Tailscale user, revoked).
   if (issue) return <NotPaired reason={issue} />;
@@ -408,13 +528,12 @@ function MainApp() {
       })
       .catch((e) => toast.error(e instanceof ApiError ? e.message : "Couldn't delete that chat"));
   };
+  // The sidebar's Chats section has no + (New chat covers starting one); the phone's Chats tab keeps its button.
+  const sidebarFolderless = folderless
+    ? { folderless, onOpenFolderless: openFolderless, onDeleteFolderless: deleteFolderless }
+    : {};
   const folderlessProps = folderless
-    ? {
-        folderless,
-        onNewFolderless: () => void newFolderless(),
-        onOpenFolderless: openFolderless,
-        onDeleteFolderless: deleteFolderless,
-      }
+    ? { ...sidebarFolderless, onNewFolderless: () => void newFolderless() }
     : {};
   const waitingTotal = chats.filter((c) => c.waiting).length;
   // Setup's target: the last project used, else any project.
@@ -424,7 +543,7 @@ function MainApp() {
       (last && projects.some((p) => p.id === last) ? last : null) ?? currentId ?? projects[0]?.id;
     return id ? setupHash(id) : ALL_HASH;
   };
-  const newTarget = () => newHash(preset(null));
+  const newTarget = () => (inDesktop ? appNewHash(projects) : newHash(preset(null)));
 
   const sidebarActive: NavItem =
     route.kind === 'chat' ||
@@ -449,7 +568,7 @@ function MainApp() {
             onOpenFolder={pickFolder}
             onOpenChat={(id) => navigate(chatHash(id))}
             onNewChat={(id) => navigate(newHash(id))}
-            onSetup={(id) => navigate(setupHash(id))}
+            onSetup={(id) => navigate(settingsTargetFor(id))}
           />
         </Scroll>
       );
@@ -488,7 +607,16 @@ function MainApp() {
     case 'settings':
       content = (
         <div className="flex min-h-0 flex-1 flex-col">
-          <SettingsPage section={route.section} navigate={navigate} />
+          <SettingsPage
+            section={route.section}
+            project={route.project}
+            tab={route.tab}
+            projects={projects}
+            projectId={currentId}
+            navigate={navigate}
+            onOpenFolder={pickFolder}
+            renderState={(p) => <StateCard project={p} nav={nav} />}
+          />
         </div>
       );
       break;
@@ -525,7 +653,7 @@ function MainApp() {
             {installSeen.current.has(current.id) ? (
               <InstallWizard key={current.id} />
             ) : current.state === 'ok' ? (
-              <RepoScope key={current.id} nav={nav} withBanners hideVersion={managed}>
+              <RepoScope key={current.id} nav={nav} withBanners>
                 {(status) => (
                   <SetupPage
                     repoId={current.id}
@@ -533,7 +661,6 @@ function MainApp() {
                     navigate={navigate}
                     versionState={status?.versionState}
                     versionMessage={status?.versionMessage ?? null}
-                    managedByCli={Boolean(current.managedByCli)}
                     onChatStarted={(id) => navigate(chatHash(id))}
                   />
                 )}
@@ -550,6 +677,21 @@ function MainApp() {
     case 'chat': {
       if (route.kind === 'chat' && !current) {
         content = null; // The chat's project is being looked up.
+        break;
+      }
+      if (!current && inDesktop) {
+        // The app's #/new: no project, so the chip says No folder and sending starts a chat without one.
+        content = (
+          <NoFolderNewChat
+            projects={projects}
+            onPickProject={(id) => {
+              rememberRepo(id);
+              navigate(newHash(id));
+            }}
+            onOpenFolder={pickFolder}
+            onStarted={(chatId) => navigate(chatHash(chatId))}
+          />
+        );
         break;
       }
       if (!current) {
@@ -572,12 +714,7 @@ function MainApp() {
         break;
       }
       content = (
-        <RepoScope
-          key={current.id}
-          nav={nav}
-          withBanners
-          hideVersion={managed || current.mode === 'scratch'}
-        >
+        <RepoScope key={current.id} nav={nav} withBanners hideVersion={current.mode === 'scratch'}>
           {(status, chatsQuery) => (
             <ChatPage
               versionState={status?.versionState}
@@ -588,14 +725,29 @@ function MainApp() {
                 id
                   ? navigate(chatHash(id))
                   : current.mode === 'scratch'
-                    ? void newFolderless()
+                    ? inDesktop
+                      ? navigate(NEW_HASH) // the new-chat screen with No folder
+                      : void newFolderless()
                     : navigate(newHash(current.id))
               }
               onBack={() => navigate(CHATS_HASH)}
               project={shown}
-              onOpenProject={(id) => navigate(setupHash(id))}
+              onOpenProject={(id) => navigate(settingsTargetFor(id))}
+              composerTop={
+                route.kind === 'new' && inDesktop ? (
+                  <FolderChip
+                    projects={projects}
+                    value={current.id}
+                    onOpenFolder={pickFolder}
+                    onChange={(id) => {
+                      if (id) rememberRepo(id);
+                      navigate(newHash(id));
+                    }}
+                  />
+                ) : undefined
+              }
               newChatTop={
-                route.kind === 'new' ? (
+                route.kind === 'new' && !inDesktop ? (
                   <ProjectPicker
                     projects={projects}
                     value={current.id}
@@ -627,11 +779,15 @@ function MainApp() {
         blocked={gitInitBlocked}
         onInitialized={(dir) => {
           setGitInitDir(null);
-          void openDir(dir);
+          // In the first-run flow the address stays: the flow finishes through the app once the folder is open.
+          return openDir(dir, { navigate: route.kind !== 'onboarding' });
         }}
+        onOpened={(repoId) => gitInitOpened.current?.(repoId)}
         onChooseAnother={() => {
           setGitInitDir(null);
-          void pickFolder?.();
+          void pickFolderWith({ navigate: route.kind !== 'onboarding' }).then(
+            (r) => r && gitInitOpened.current?.(r.repoId),
+          );
         }}
         onCancel={() => setGitInitDir(null)}
       />
@@ -651,7 +807,8 @@ function MainApp() {
       <>
         <OnboardingPage
           blocked={route.kind !== 'onboarding'}
-          onOpenFolder={async () => void (await pickFolder?.())}
+          onOpenFolder={() => pickFolderWith({ navigate: false })}
+          gitInitOpened={gitInitOpened}
         />
         {overlays}
       </>
@@ -703,8 +860,9 @@ function MainApp() {
     );
   }
 
+  const ownHeading = route.kind === 'usage' || route.kind === 'all' || route.kind === 'review-list';
   return (
-    <SidebarProvider className="h-svh">
+    <SidebarProvider className="h-svh" open={sidebar.open} onOpenChange={sidebar.setOpen}>
       <AppSidebar
         onOpenFolder={pickFolder}
         active={sidebarActive}
@@ -712,7 +870,7 @@ function MainApp() {
         projects={projects}
         selectedChatId={selectedChatId}
         waitingTotal={waitingTotal}
-        {...folderlessProps}
+        {...sidebarFolderless}
         onNavigate={(t) =>
           navigate(
             typeof t === 'object'
@@ -741,8 +899,9 @@ function MainApp() {
         {!(route.kind === 'chat' && current?.state === 'ok') && (
           <header className="desktop-drag flex h-12 shrink-0 items-center gap-2 border-b px-3">
             <SidebarTrigger />
-            <Separator orientation="vertical" className="h-4" />
-            <h1 className="text-sm font-semibold">
+            {/* Usage, All projects and Live review show their own page heading: the title stays for screen readers only. */}
+            {!ownHeading && <Separator orientation="vertical" className="h-4" />}
+            <h1 className={cn('text-sm font-semibold', ownHeading && 'sr-only')}>
               {route.kind === 'setup' ? SETUP_TITLES[route.sub.page] : TITLES[route.kind]}
             </h1>
           </header>
@@ -806,7 +965,7 @@ function RepoScope({
 }: {
   nav: Nav;
   withBanners?: boolean;
-  /** The desktop app on a repo the CLI manages: no version, upgrade or reinstall banners. */
+  /** No version, upgrade or reinstall banners (a chat without a folder has no repo setup to check). */
   hideVersion?: boolean;
   children: (
     status: Awaited<ReturnType<typeof api.status>> | undefined,

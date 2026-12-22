@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
 import { api } from '@/lib/api';
 import type { ChatCommand } from '@/lib/types';

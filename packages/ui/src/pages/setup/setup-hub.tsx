@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ChevronRightIcon } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -115,7 +115,6 @@ export function SetupHub({
   config,
   readOnly,
   readOnlyMessage,
-  managedByCli = false,
   machine = false,
   startingChat,
   onRunSetup,
@@ -127,8 +126,6 @@ export function SetupHub({
   readOnly: boolean;
   /** Why the repo is read-only (the server's version text), or null for the generic one. */
   readOnlyMessage: string | null;
-  /** The desktop app, and Shipline is committed in this repo: the CLI owns the setup. */
-  managedByCli?: boolean;
   /** A machine project: its commands are the repo's own, and its agents come with the app. */
   machine?: boolean;
   startingChat: boolean;
@@ -242,25 +239,15 @@ export function SetupHub({
           </Button>
         </AlertDescription>
       </Alert>
-      {managedByCli ? (
+      {readOnly && (
         <Alert>
-          <AlertTitle>Managed by the Shipline CLI in this repo</AlertTitle>
+          <AlertTitle>This repo is read-only here</AlertTitle>
           <AlertDescription>
-            Shipline is committed in this repo, so chats here use the repo&apos;s own setup. The
-            cards open so you can look around; changing it is done with the Shipline CLI.
+            {readOnlyMessage ??
+              'It was set up with a different Shipline than this UI, so nothing can be saved from this page.'}{' '}
+            The cards still open so you can look around.
           </AlertDescription>
         </Alert>
-      ) : (
-        readOnly && (
-          <Alert>
-            <AlertTitle>This repo is read-only here</AlertTitle>
-            <AlertDescription>
-              {readOnlyMessage ??
-                'It was set up with a different Shipline than this UI, so nothing can be saved from this page.'}{' '}
-              The cards still open so you can look around.
-            </AlertDescription>
-          </Alert>
-        )
       )}
 
       {mobile ? (

@@ -52,6 +52,15 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
     assert.equal((await api(ui, 'GET', '/api/prereqs')).status, 404);
   });
 
+  test('GET /api/machine/agents: Shipline\'s agents and skills with their descriptions, with no project needed', async () => {
+    const r = await api(ui, 'GET', '/api/machine/agents');
+    assert.equal(r.status, 200, r.text);
+    const names = r.json.agents.map((a) => a.name);
+    assert.deepEqual(names.slice(0, 4), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
+    for (const a of r.json.agents) assert.ok(a.description, `${a.name} has a description`);
+    assert.ok(r.json.skills.some((s) => s.name === 'shipline-setup' && s.description));
+  });
+
   test('GET /api/machine/settings: the machine folder, the config model and the raw rules with a hash', async () => {
     const r = await api(ui, 'GET', '/api/machine/settings');
     assert.equal(r.status, 200, r.text);

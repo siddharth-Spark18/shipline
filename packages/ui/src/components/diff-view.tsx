@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
 import type { DiffHunk, DiffLine } from '@/lib/types';
@@ -92,11 +92,16 @@ export function DiffView({
                     key={side}
                     className={cn(
                       'flex min-w-0',
-                      line?.type === 'add' && 'bg-stage-done/15',
-                      line?.type === 'del' && 'bg-enf-block/15',
+                      line?.type === 'add' && 'bg-diff-add-bg text-diff-add-fg',
+                      line?.type === 'del' && 'bg-diff-del-bg text-diff-del-fg',
                     )}
                   >
-                    <span className="w-10 shrink-0 select-none px-1 text-right text-muted-foreground">
+                    <span
+                      className={cn(
+                        'w-10 shrink-0 select-none px-1 text-right tabular-nums',
+                        (!line || line.type === 'ctx') && 'text-muted-foreground',
+                      )}
+                    >
                       {side === 0 ? (line?.oldNo ?? '') : (line?.newNo ?? '')}
                     </span>
                     <span className="min-w-0 flex-1 pr-2 pl-1 break-words whitespace-pre-wrap">
@@ -149,9 +154,13 @@ export function DiffView({
             </div>
             {hunk.lines.map((line, j) => {
               const tint = cn(
-                line.type === 'add' && 'bg-stage-done/15',
-                line.type === 'del' && !line.comment && 'bg-enf-block/15',
-                line.type === 'del' && line.comment && 'bg-enf-warn/25',
+                line.type === 'add' && 'bg-diff-add-bg text-diff-add-fg',
+                line.type === 'del' && !line.comment && 'bg-diff-del-bg text-diff-del-fg',
+                line.type === 'del' && line.comment && 'bg-warning-bg text-warning',
+              );
+              const num = cn(
+                'w-10 shrink-0 select-none px-1 text-right tabular-nums',
+                line.type === 'ctx' && 'text-muted-foreground',
               );
               return (
                 <div
@@ -161,12 +170,8 @@ export function DiffView({
                 >
                   <span className={cn('sticky left-0 z-[1] flex shrink-0 bg-card')}>
                     <span className={cn('flex', tint)}>
-                      <span className="w-10 shrink-0 select-none px-1 text-right text-muted-foreground">
-                        {line.oldNo ?? ''}
-                      </span>
-                      <span className="w-10 shrink-0 select-none px-1 text-right text-muted-foreground">
-                        {line.newNo ?? ''}
-                      </span>
+                      <span className={num}>{line.oldNo ?? ''}</span>
+                      <span className={num}>{line.newNo ?? ''}</span>
                       <span className="w-4 shrink-0 select-none text-center">
                         {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
                       </span>
@@ -181,7 +186,7 @@ export function DiffView({
                     {line.text}
                   </span>
                   {line.type === 'del' && line.comment && (
-                    <span className="ml-auto shrink-0 pl-3 pr-2 font-sans whitespace-nowrap text-enf-warn select-none">
+                    <span className="ml-auto shrink-0 pl-3 pr-2 font-sans whitespace-nowrap text-warning select-none">
                       comment removed
                     </span>
                   )}

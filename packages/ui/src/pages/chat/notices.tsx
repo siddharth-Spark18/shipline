@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   BanIcon,
   BellIcon,
@@ -11,8 +12,9 @@ import {
   OctagonAlertIcon,
   ShieldAlertIcon,
   ShrinkIcon,
+  TriangleAlertIcon,
 } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -23,9 +25,10 @@ import {
   useNotifyState,
 } from '@/lib/notifications';
 import type { PrFollowup, QueuedMessage } from '@/lib/types';
-import { claudeIssueStore } from '@/lib/api';
-import { isDesktop } from '@/lib/desktop';
-import { useAccounts } from '@/lib/queries';
+import { api, claudeIssueStore } from '@/lib/api';
+import { isDesktop, useIsApp } from '@/lib/desktop';
+import { queryKeys } from '@/lib/events';
+import { useAccounts, useChatBackground, usePreferences, useUsageLimitUntil } from '@/lib/queries';
 import type { FatalInfo } from '@/pages/chat/chat-store';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import type { NoticeLevel } from '@/pages/chat/timeline';
@@ -41,16 +44,180 @@ const NOTICE: Record<NoticeLevel, { title: string; icon: typeof InfoIcon; tone?:
   info: { title: 'Claude', icon: InfoIcon },
 };
 
-/** One notice in the timeline. For "Shipline reminder:" text the prefix is dropped (the title says it). */
-export function NoticeItem({ level, text }: { level: NoticeLevel; text: string }) {
+// "PreToolUse:Bash hook error: " in front of a guard denial is Claude Code's own prefix: the person reads the guard's text.
+const HOOK_ERROR_PREFIX = /^\s*[A-Za-z]+(?::[^\s:]+)? hook error:\s*/;
+
+/** The time a usage limit resets, in this computer's time: "5:40 pm", with the date added when it isn't today. */
+export function formatResetTime(iso: string): string {
+  const d = new Date(iso);
+  const time = d
+    .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    .replace(/\s*([AP])M$/i, (_, a: string) => ` ${a.toLowerCase()}m`);
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return time;
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+const dismissedKey = (chatId: string) => `shipline.usageLimit.dismissed.${chatId}`;
+const readDismissed = (chatId: string): string | null => {
+  try {
+    return localStorage.getItem(dismissedKey(chatId));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * The chat hit Claude's usage limit (the desktop app; the CLI's browser UI has a banner instead). Amber, with a Dismiss that is
+ * remembered per chat. Once the reset time has passed it is a muted line without Dismiss.
+ */
+function UsageLimitNotice({
+  chatId,
+  text,
+  resetAt,
+}: {
+  chatId: string;
+  text: string;
+  resetAt?: string | null;
+}) {
+  const key = `${resetAt ?? ''}|${text}`;
+  const [dismissed, setDismissed] = useState(() => readDismissed(chatId) === key);
+  const [, tick] = useState(0);
+  const resetMs = resetAt ? Date.parse(resetAt) : NaN;
+  const past = Number.isFinite(resetMs) && resetMs <= Date.now();
+  // Re-render at the reset time, so the notice turns into "(it has reset)" while the chat is open.
+  useEffect(() => {
+    if (!Number.isFinite(resetMs)) return;
+    const ms = resetMs - Date.now();
+    if (!(ms > 0)) return;
+    const t = setTimeout(() => tick((n) => n + 1), Math.min(ms + 500, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [resetMs]);
+  if (past)
+    return (
+      <p className="text-[13px] leading-5 text-muted-foreground" role="note">
+        You hit your usage limit here (it has reset).
+      </p>
+    );
+  if (dismissed) return null;
+  const message =
+    resetAt && Number.isFinite(resetMs)
+      ? `You've hit your Claude usage limit. It resets at ${formatResetTime(resetAt)}.`
+      : text;
+  return (
+    <div
+      className="flex items-start gap-2 rounded-md border border-warning/40 border-l-4 border-l-warning bg-warning-bg px-3 py-2 text-[13px] leading-5 text-warning"
+      role="note"
+    >
+      <GaugeIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1 break-words whitespace-pre-wrap">{message}</p>
+      <Button
+        variant="ghost"
+        size="xs"
+        onClick={() => {
+          try {
+            localStorage.setItem(dismissedKey(chatId), key);
+          } catch {
+            // Private mode: dismissed until the page is reloaded.
+          }
+          setDismissed(true);
+        }}
+      >
+        Dismiss
+      </Button>
+    </div>
+  );
+}
+
+/** One slim amber line above the New chat composer while a usage limit is active (the desktop app). */
+export function UsageLimitLine() {
+  const inApp = useIsApp();
+  const until = useUsageLimitUntil();
+  if (!inApp || !until) return null;
+  return (
+    <p className="flex items-center gap-1.5 text-xs text-warning" role="status">
+      <GaugeIcon className="size-3.5 shrink-0" aria-hidden />
+      You&apos;re at your usage limit until {formatResetTime(until)}.
+    </p>
+  );
+}
+
+const BACKGROUND_LINE = /^(Background command|Background agent|Agent) "([^"]+)"([^]*)$/;
+
+/** "Background command "<description>" completed": the description links to that task's Background tab when it is known. */
+function BackgroundLine({
+  chatId,
+  text,
+  onOpenBackground,
+}: {
+  chatId: string;
+  text: string;
+  onOpenBackground: (taskId: string) => void;
+}) {
+  const m = BACKGROUND_LINE.exec(text);
+  const tasks = useChatBackground(chatId, Boolean(m)).data?.tasks ?? [];
+  if (!m) return <>{text}</>;
+  const name = m[2];
+  const task = tasks.find((t) => t.description === name) ?? tasks.find((t) => t.command === name);
+  if (!task) return <>{text}</>;
+  return (
+    <>
+      {m[1]} &ldquo;
+      <button
+        type="button"
+        className="underline underline-offset-2 hover:text-foreground"
+        onClick={() => onOpenBackground(task.taskId)}
+      >
+        {task.description || task.command}
+      </button>
+      &rdquo;{m[3]}
+    </>
+  );
+}
+
+/**
+ * One notice in the timeline. For "Shipline reminder:" text the prefix is dropped (the title says it), and for a guard denial
+ * Claude Code's "PreToolUse:Bash hook error:" prefix. `chatId` (with `resetAt`) is for a usage-limit notice, and a
+ * background-task line links to its tab through `onOpenBackground`.
+ */
+export function NoticeItem({
+  level,
+  text,
+  resetAt,
+  chatId,
+  onOpenBackground,
+}: {
+  level: NoticeLevel;
+  text: string;
+  resetAt?: string | null;
+  chatId?: string;
+  onOpenBackground?: (taskId: string) => void;
+}) {
+  const inApp = useIsApp();
+  if (level === 'usage-limit') {
+    // The CLI's browser UI shows the limit as its banner instead.
+    return inApp && chatId ? (
+      <UsageLimitNotice chatId={chatId} text={text} resetAt={resetAt} />
+    ) : null;
+  }
   const n = NOTICE[level];
   const Icon = n.icon;
-  const body = level === 'reminder' ? text.replace(/^Shipline reminder:\s*/, '') : text;
+  const body =
+    level === 'reminder'
+      ? text.replace(/^Shipline reminder:\s*/, '')
+      : level === 'blocked'
+        ? text.replace(HOOK_ERROR_PREFIX, '')
+        : text;
   return (
     <div className="flex items-start gap-2 text-[13px] leading-5 text-muted-foreground" role="note">
       <Icon className={cn('mt-0.5 size-3.5 shrink-0', n.tone)} aria-hidden />
       <p className="min-w-0 break-words whitespace-pre-wrap">
-        <span className={cn('font-medium', n.tone)}>{n.title}:</span> {body}
+        <span className={cn('font-medium', n.tone)}>{n.title}:</span>{' '}
+        {level === 'info' && chatId && onOpenBackground ? (
+          <BackgroundLine chatId={chatId} text={body} onOpenBackground={onOpenBackground} />
+        ) : (
+          body
+        )}
       </p>
     </div>
   );
@@ -89,6 +256,90 @@ const FATAL_TEXT: Record<NonNullable<FatalInfo['reason']>, string> = {
   'resume-failed': 'Claude could not resume this chat.',
 };
 
+/**
+ * The desktop app, a repo whose committed Shipline is older than 4.1.0: its hooks don't step aside in the app's chats, so they
+ * run next to the app's own. "Update it" opens the workflow export (`onUpdate`, wired by the export dialog); the notice can be
+ * dismissed per repo, and that is remembered on the server.
+ */
+export function CommittedOlderNotice({
+  repoId,
+  onUpdate,
+  line = false,
+}: {
+  repoId: string;
+  /** Opens the workflow export, which makes a PR that updates the committed files. No button without it. */
+  onUpdate?: (repoId: string) => void;
+  /** One slim amber line with Update it and Dismiss (the New chat screen), instead of the card. */
+  line?: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const prefs = usePreferences(isDesktop());
+  const dismiss = useMutation({
+    mutationFn: () => api.setPreferences({ dismissCommittedNotice: repoId }),
+    onSuccess: (saved) => queryClient.setQueryData(queryKeys.preferences, saved),
+    onError: () => toast.error("Couldn't dismiss the notice."),
+  });
+  if (!isDesktop() || !prefs.data || prefs.data.dismissedCommittedNotice?.includes(repoId))
+    return null;
+  if (line)
+    return (
+      <div
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-warning-bg px-3 py-1.5 text-xs text-warning"
+        role="status"
+      >
+        <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 flex-1">
+          This repo&apos;s committed Shipline is older and runs alongside the app&apos;s workflow.
+        </span>
+        {onUpdate && (
+          <Button
+            variant="link"
+            size="xs"
+            className="h-auto px-0 text-warning underline"
+            onClick={() => onUpdate(repoId)}
+          >
+            Update it
+          </Button>
+        )}
+        <Button
+          variant="link"
+          size="xs"
+          className="h-auto px-0 text-warning underline"
+          disabled={dismiss.isPending}
+          onClick={() => dismiss.mutate()}
+        >
+          Dismiss
+        </Button>
+      </div>
+    );
+  return (
+    <Alert>
+      <TriangleAlertIcon />
+      <AlertTitle>Older Shipline in this repo</AlertTitle>
+      <AlertDescription className="flex flex-col gap-2">
+        <p>
+          This repo&apos;s committed Shipline is older and runs alongside the app&apos;s workflow.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {onUpdate && (
+            <Button size="sm" onClick={() => onUpdate(repoId)}>
+              Update it
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={dismiss.isPending}
+            onClick={() => dismiss.mutate()}
+          >
+            Dismiss
+          </Button>
+        </div>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 /** The chat broke: show why and the command to continue in a terminal in the same checkout. */
 export function FatalNotice({
   chatId,
@@ -107,7 +358,7 @@ export function FatalNotice({
     // detail, with the command, sits behind "Show details".
     const signedOut = accounts.data?.claude.state === 'signed-out';
     return (
-      <Alert variant="destructive">
+      <Alert variant="warning">
         <OctagonAlertIcon />
         <AlertTitle>Chat stopped</AlertTitle>
         <AlertDescription className="flex flex-col gap-2">
@@ -147,7 +398,7 @@ export function FatalNotice({
     );
   }
   return (
-    <Alert variant="destructive">
+    <Alert variant="warning">
       <OctagonAlertIcon />
       <AlertTitle>Chat stopped</AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
@@ -252,7 +503,7 @@ export function QueuedNotice({
   onCancel,
 }: {
   queue: QueuedMessage;
-  /** Left out when the message carries attachments (they can't be put back in the box). */
+  /** Left out when the message carries images (they can't be put back in the box; files can). */
   onEdit?: () => void;
   onCancel: () => void;
 }) {
@@ -268,6 +519,12 @@ export function QueuedNotice({
           <span className="text-muted-foreground">
             {' '}
             · {queue.images} image{queue.images > 1 ? 's' : ''}
+          </span>
+        )}
+        {queue.files && queue.files.length > 0 && (
+          <span className="text-muted-foreground">
+            {' '}
+            · {queue.files.map((f) => f.name).join(', ')}
           </span>
         )}
       </span>
@@ -301,6 +558,11 @@ export function NotSentNotice({
       <AlertTitle>Not sent: the chat ended</AlertTitle>
       <AlertDescription className="flex flex-col gap-2">
         <p className="break-words">{queue.text || '(attachments)'}</p>
+        {queue.files && queue.files.length > 0 && (
+          <p className="text-xs break-words text-muted-foreground">
+            {queue.files.map((f) => f.name).join(', ')}
+          </p>
+        )}
         <div className="flex gap-2">
           <Button size="xs" disabled={busy} onClick={onResumeAndSend}>
             Resume and send

@@ -89,6 +89,32 @@ describe('run-hook.mjs', () => {
   });
 });
 
+describe('run-hook.mjs in a chat of the desktop app (4.1.0)', () => {
+  const GUARD = "process.stdout.write(JSON.stringify({ ran: 'guard' }));\n";
+  const launchWith = (dir, name, env) =>
+    run(HOOK_NODE, [path.join(dir, 'run-hook.mjs'), name], { cwd: dir, input: '{}', env });
+
+  test('SHIPLINE_APP_CHAT=1 without machine mode: exit 0 at once, nothing runs and nothing is printed', () => {
+    const dir = fakeBin({ 'guard.mjs': GUARD });
+    const r = launchWith(dir, 'guard', { SHIPLINE_APP_CHAT: '1', SHIPLINE_MACHINE: '' });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, '');
+  });
+
+  test('SHIPLINE_APP_CHAT=1 with SHIPLINE_MACHINE=1 (the app\'s own hooks): the hook runs', () => {
+    const dir = fakeBin({ 'guard.mjs': GUARD });
+    const r = launchWith(dir, 'guard', { SHIPLINE_APP_CHAT: '1', SHIPLINE_MACHINE: '1' });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), { ran: 'guard' });
+  });
+
+  test('without the marker (a terminal) the hook runs as before', () => {
+    const dir = fakeBin({ 'guard.mjs': GUARD });
+    const r = launchWith(dir, 'guard', { SHIPLINE_APP_CHAT: '', SHIPLINE_MACHINE: '' });
+    assert.deepEqual(JSON.parse(r.stdout), { ran: 'guard' });
+  });
+});
+
 describe('settings-hooks.json', () => {
   const settings = JSON.parse(readFileSync(path.join(CLI_ROOT, 'templates', 'settings-hooks.json'), 'utf8'));
   const commands = Object.values(settings.hooks).flatMap((entries) => entries.flatMap((e) => e.hooks.map((h) => h.command)));

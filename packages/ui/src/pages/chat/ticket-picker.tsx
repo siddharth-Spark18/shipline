@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ExternalLinkIcon, RefreshCwIcon, SearchIcon, TicketIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -144,9 +144,12 @@ function Message({
 export function TicketPicker({
   selectedKey,
   onPick,
+  inPopover = false,
 }: {
   selectedKey: string | null;
   onPick: (ticket: Ticket) => void;
+  /** Shown inside the New chat screen's Jira popover: no card border, and a shorter list. */
+  inPopover?: boolean;
 }) {
   const query = useTickets();
   const refresh = useRefreshTickets();
@@ -277,7 +280,12 @@ export function TicketPicker({
     body = <Message title="No ticket matches your search" />;
   } else {
     body = (
-      <ul className="grid max-h-[min(23.5rem,40svh)] grid-cols-1 gap-2 overflow-y-auto p-2.5 md:grid-cols-2">
+      <ul
+        className={cn(
+          'grid grid-cols-1 gap-2 overflow-y-auto p-2.5 md:grid-cols-2',
+          inPopover ? 'max-h-[min(22rem,50svh)]' : 'max-h-[min(23.5rem,40svh)]',
+        )}
+      >
         {tickets.map((t) => (
           <li key={t.key} className="min-w-0">
             <Tile ticket={t} selected={t.key === selectedKey} onPick={() => onPick(t)} />
@@ -291,7 +299,7 @@ export function TicketPicker({
   const showControls = data && (data.status === 'connected' || data.status === 'unknown');
   return (
     <section
-      className="overflow-hidden rounded-2xl border bg-card"
+      className={cn('overflow-hidden', !inPopover && 'rounded-2xl border bg-card')}
       aria-labelledby="ticket-picker-heading"
     >
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">

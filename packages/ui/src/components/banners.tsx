@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { InfoIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { toast } from 'sonner';
@@ -14,8 +14,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
+import { useIsApp } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import type { BannerEvent, BannerKind, ProjectState, Status } from '@/lib/types';
+import { formatResetTime } from '@/pages/chat/notices';
 
 /** What a project that isn't served says about itself; `ok` says nothing. */
 export const STATE_LABEL: Record<ProjectState, string | null> = {
@@ -100,12 +102,15 @@ function BannerItem({
   return (
     <Alert
       variant={destructive ? 'destructive' : 'default'}
-      className={cn('py-2 pr-12', !destructive && 'border-l-4 border-l-notice-reminder')}
+      className={cn('py-2 pr-12', !destructive && 'border-l-4 border-l-warning')}
     >
-      <Icon className={destructive ? undefined : 'text-notice-reminder'} />
+      <Icon className={destructive ? undefined : 'text-warning'} />
       <AlertTitle>{TITLES[banner.kind] ?? 'Shipline'}</AlertTitle>
       <AlertDescription>
         {trusted ? 'Trusted. Takes effect when a chat starts.' : banner.text}
+        {banner.kind === 'usage-limit' &&
+          banner.resetAt &&
+          ` It resets at ${formatResetTime(banner.resetAt)}.`}
         {trustPath && !trusted && (
           <>
             {' '}
@@ -153,9 +158,9 @@ function BannerItem({
 }
 
 /**
- * SSE `banner` events (version, fail-open, lost-task, usage-limit) plus the version banner built
- * from /api/status. They stay until dismissed. `all` ignores dismissal. `hideVersion` drops the version banners (the desktop app
- * on a repo with Shipline committed: the CLI owns its upgrades).
+ * SSE `banner` events (version, fail-open, lost-task, usage-limit: the CLI's browser UI only) plus the version banner built
+ * from /api/status. They stay until dismissed. `all` ignores dismissal. `hideVersion` drops the version banners (a chat
+ * without a folder).
  */
 export function useBanners(status: Status | undefined, hideVersion = false) {
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
@@ -168,8 +173,21 @@ export function useBanners(status: Status | undefined, hideVersion = false) {
     initialData: [],
   });
 
-  // `hideVersion`: the desktop app on a repo the CLI manages. Its upgrade and reinstall commands are the CLI's business.
-  const all = pushed.filter((b) => !(hideVersion && b.kind === 'version'));
+  // `hideVersion`: no version banners (their upgrade and reinstall commands are the CLI's; the app has none of them).
+  // A usage limit is per chat: the app shows it in the chat it happened in (the notice at the foot of the transcript) and
+  // above the New chat composer, never here. The CLI's browser UI shows one banner, the newest.
+  const inApp = useIsApp();
+  const newestLimit = pushed
+    .filter((b) => b.kind === 'usage-limit')
+    .reduce<BannerEvent | null>(
+      (best, b) => (!best || String(b.at ?? '') >= String(best.at ?? '') ? b : best),
+      null,
+    );
+  const all = pushed.filter(
+    (b) =>
+      !(hideVersion && b.kind === 'version') &&
+      (b.kind !== 'usage-limit' || (!inApp && b === newestLimit)),
+  );
   const derived = hideVersion ? null : versionBanner(status);
   if (derived && !all.some((b) => b.kind === 'version')) all.unshift(derived);
 
@@ -275,10 +293,7 @@ export function HealthCard({
       {text && (
         <div className="flex items-start gap-2 text-xs">
           <Icon
-            className={cn(
-              'mt-0.5 size-3.5 shrink-0',
-              bad ? 'text-destructive' : 'text-notice-reminder',
-            )}
+            className={cn('mt-0.5 size-3.5 shrink-0', bad ? 'text-destructive' : 'text-warning')}
           />
           <span className="min-w-0 break-words">{text}</span>
         </div>

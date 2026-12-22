@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Label } from '@/components/ui/label';
 
-/** A card of rows: dividers between them, one corner radius around them. */
+/** A tinted group of rows: no border, hairline dividers between the rows, one corner radius around them. */
 export function SettingsGroup({
   as: Tag = 'div',
   className,
@@ -13,7 +13,12 @@ export function SettingsGroup({
   children: ReactNode;
 }) {
   return (
-    <Tag className={cn('divide-y rounded-lg border bg-card text-card-foreground', className)}>
+    <Tag
+      className={cn(
+        'divide-y divide-border/60 rounded-xl bg-muted/50 text-card-foreground',
+        className,
+      )}
+    >
       {children}
     </Tag>
   );
@@ -46,7 +51,7 @@ export function SettingsRow({
   className?: string;
 }) {
   return (
-    <Tag className={cn('flex flex-col gap-3 px-5 py-4 text-sm', className)}>
+    <Tag className={cn('flex flex-col gap-3 px-4 py-3 text-sm', className)}>
       <div className="flex items-center gap-4">
         {leading}
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -65,5 +70,59 @@ export function SettingsRow({
       </div>
       {below}
     </Tag>
+  );
+}
+
+/**
+ * A segmented control: one of a few options, the selected one raised on a tinted track. Used for the theme and "Open in", so
+ * both have the same selected style.
+ */
+export function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  className,
+}: {
+  /** The group's accessible name. */
+  label: string;
+  value: T;
+  options: {
+    value: T;
+    label: ReactNode;
+    /** Can't be picked (kept so the track doesn't change). */ disabled?: boolean;
+  }[];
+  onChange: (value: T) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className={cn('inline-flex w-fit gap-0.5 rounded-lg bg-muted p-0.5', className)}
+    >
+      {options.map((o) => {
+        const selected = o.value === value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={selected}
+            disabled={o.disabled}
+            onClick={() => {
+              if (!selected) onChange(o.value);
+            }}
+            className={cn(
+              'inline-flex min-h-7 items-center gap-1.5 rounded-md px-3 text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 max-md:min-h-11',
+              selected
+                ? 'bg-background text-foreground shadow-xs'
+                : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }

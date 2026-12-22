@@ -47,6 +47,12 @@
   --color-enf-guide: var(--enf-guide);
   --color-enf-warn: var(--enf-warn);
   --color-enf-block: var(--enf-block);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-add-fg: var(--diff-add-fg);
+  --color-diff-del-fg: var(--diff-del-fg);
   --color-change-added: var(--change-added);
   --color-change-modified: var(--change-modified);
   --color-change-deleted: var(--change-deleted);
@@ -119,6 +125,15 @@
   --notice-blocked: #b3261e;
   --notice-reminder: #8f5700;
   --notice-denied: #8a3f68;
+  /* Warnings that are not errors (a usage limit, "Chat stopped", an older install, uncommitted changes). The amber is the
+     existing --enf-warn (5.6:1 on the palette backgrounds); --warning-bg is its tint, and --warning on it is above 4.5:1. */
+  --warning: var(--enf-warn);
+  --warning-bg: #fdf3e0;
+  /* Added and removed lines in a diff; each foreground is above 4.5:1 on its own background. */
+  --diff-add-bg: #d7f0dc;
+  --diff-del-bg: #f8d9d6;
+  --diff-add-fg: #1a5e2c;
+  --diff-del-fg: #8a1c14;
 }
 
 .dark {
@@ -169,6 +184,12 @@
   --notice-blocked: #ff867b;
   --notice-reminder: #f0b452;
   --notice-denied: #e8a0c8;
+  --warning: var(--enf-warn);
+  --warning-bg: #2a2010;
+  --diff-add-bg: #173a22;
+  --diff-del-bg: #43201d;
+  --diff-add-fg: #8fe3a6;
+  --diff-del-fg: #ffb3aa;
 }
 
 /*
@@ -449,6 +470,33 @@
   --sidebar-active-foreground: #f1e4d6;
 }
 
+/*
+ * The type scale (4.1.0). One heading per page uses page-title; text-meta carries the muted colour with its size, so it is
+ * Tailwind v4 @utility and not a --text-* theme key (text-secondary is the colour utility). Numbers that are compared use
+ * tabular-nums; monospace is for code, commands, paths and diffs only.
+ */
+@utility text-page-title {
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+  font-weight: 600;
+}
+@utility text-section-title {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 600;
+}
+@utility text-body {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 400;
+}
+@utility text-meta {
+  font-size: 0.8125rem;
+  line-height: 1.125rem;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -589,6 +637,11 @@
   outline-color: var(--ring);
   outline-offset: 2px;
 }
+/* A field whose wrapper draws the focus outline (the sidebar search): the inner input draws none, so there is one rounded
+   outline, not a square one inside it. */
+[data-field-ring]:focus-visible {
+  outline: none;
+}
 /* Reduced motion: no shimmer, no panel or sheet animation, no smooth scrolling, no transitions. */
 @media (prefers-reduced-motion: reduce) {
   html {
@@ -615,10 +668,77 @@
   -webkit-app-region: no-drag;
 }
 
-/* Wide chat items (code blocks, tables, tool output; marked `data-wide`) grow past the text column up to 1200px, centred on the
-   column's axis and never wider than the scroll box (the Changes card's reserved space and the gutters are kept clear). */
+/* Wide chat items (code blocks, tables, tool output; marked `data-wide`) keep the text column's edges (4.1.0: they used to
+   grow past it, centred, which pushed them out to the left). Long lines scroll sideways inside the item. */
 [data-chat-log] [data-wide] {
-  --wide-w: max(100%, min(1200px, calc(100cqw - var(--reserve-right, 0px) - 3rem)));
-  width: var(--wide-w);
-  margin-inline: calc((100% - var(--wide-w)) / 2);
+  width: 100%;
+  max-width: 100%;
+  margin-inline: 0;
+}
+
+/* Native feel (4.1.0). Thin overlay scrollbars: 6px, shown on hover or while scrolling (the thumb is transparent until then). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+*:hover {
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 45%, transparent) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: transparent;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
+}
+
+/* Interactive surfaces ease in 150ms, ease-out (panel open, expand and collapse, tab switches, menus, toasts, the save bar). */
+@keyframes save-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+.save-bar-in {
+  animation: save-bar-in 150ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-bar-in {
+    animation: none;
+  }
+}
+
+/*
+ * The desktop app on macOS (the `desktop-vibrancy` class on <html>, set in app.tsx): the window itself is a vibrancy
+ * material, so the page is transparent and only the sidebar lets it show through. The main area stays opaque: SidebarInset is
+ * bg-background, and a full-page route outside it sets its own background. The class is never set in a browser, on a phone
+ * or in the first-run window. Below the mobile breakpoint the sidebar is a Sheet and stays opaque.
+ */
+@media (min-width: 768px) {
+  html.desktop-vibrancy,
+  html.desktop-vibrancy body {
+    background: transparent;
+  }
+  /* A full-page route without the sidebar (a blocked-setup screen, an error) paints its own background. */
+  html.desktop-vibrancy #root:not(:has([data-slot='sidebar-wrapper'])) {
+    background: var(--background);
+    min-height: 100svh;
+  }
+  html.desktop-vibrancy [data-slot='sidebar-inner'] {
+    background: color-mix(in srgb, var(--sidebar) 70%, transparent);
+    backdrop-filter: none;
+  }
+}
+@media (min-width: 768px) and (prefers-reduced-transparency: reduce) {
+  html.desktop-vibrancy [data-slot='sidebar-inner'] {
+    background: var(--sidebar);
+  }
 }

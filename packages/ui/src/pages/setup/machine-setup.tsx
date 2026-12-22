@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { DiffView } from '@/components/diff-view';
 import { Field, FormCard } from '@/components/field';
+import { SaveBar } from '@/components/save-bar';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,6 +19,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ApiError, api } from '@/lib/api';
+import { cn } from '@/lib/cn';
+import { useIsApp } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { useMachineRepo } from '@/lib/queries';
 import type { MachineCommands, TerminalPreview } from '@/lib/types';
@@ -40,7 +44,7 @@ const COMMANDS = [
   {
     key: 'dev',
     label: 'Dev server',
-    help: "Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it.",
+    help: "Starts the app from the chat's Preview tab, for example npm run dev.",
   },
 ] as const;
 
@@ -49,7 +53,17 @@ const COMMANDS = [
  * are kept in its task data, not in the repo); the rest of the config is shared. Re-detect puts the detected ones back and
  * keeps them current at every open.
  */
-export function MachineCommandsCard({ repoId }: { repoId: string }) {
+export function MachineCommandsCard({
+  repoId,
+  onDirtyChange,
+  saveSlot,
+}: {
+  repoId: string;
+  /** Settings: told whether the commands have unsaved edits (it asks before leaving them). */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** Settings: where the save bar goes (the bottom of the section's scroll area). Without it the bar follows the card. */
+  saveSlot?: HTMLElement | null;
+}) {
   const queryClient = useQueryClient();
   const repo = useMachineRepo(repoId);
   const [draft, setDraft] = useState<MachineCommands | null>(null);
@@ -57,6 +71,13 @@ export function MachineCommandsCard({ repoId }: { repoId: string }) {
   useEffect(() => {
     if (repo.data) setDraft({ ...repo.data.commands });
   }, [repo.data]);
+
+  const changed =
+    !!repo.data && !!draft && COMMANDS.some((c) => draft[c.key] !== repo.data.commands[c.key]);
+  useEffect(() => {
+    onDirtyChange?.(changed);
+    return () => onDirtyChange?.(false);
+  }, [changed, onDirtyChange]);
 
   const saved = (data: unknown) => {
     queryClient.setQueryData(['machine-repo', repoId], data);
@@ -87,58 +108,66 @@ export function MachineCommandsCard({ repoId }: { repoId: string }) {
     );
   }
   if (!repo.data || !draft) return <p className="text-sm text-muted-foreground">Loading...</p>;
-  const dirty = COMMANDS.some((c) => draft[c.key] !== repo.data.commands[c.key]);
+  const dirtyCount = COMMANDS.filter((c) => draft[c.key] !== repo.data.commands[c.key]).length;
+  const saveBar = (
+    <SaveBar
+      dirtyCount={dirtyCount}
+      saving={save.isPending}
+      onSave={() => save.mutate()}
+      onDiscard={() => setDraft({ ...repo.data.commands })}
+    />
+  );
 
   return (
-    <FormCard
-      title="Commands for this repo"
-      description={
-        <>
-          <span className="font-mono">stage.mjs check</span> (the Test step) runs only these.{' '}
-          {repo.data.commandsEdited
-            ? 'You edited them, so they are not detected again.'
-            : 'They are detected from the repo each time you open it.'}
-        </>
-      }
-    >
-      <div className="grid gap-4 sm:grid-cols-3">
-        {COMMANDS.filter((c) => c.key !== 'dev').map((c) => (
-          <Field key={c.key} id={`machine-cmd-${c.key}`} label={c.label} help={c.help}>
-            {(p) => (
-              <Input
-                {...p}
-                className="font-mono"
-                value={draft[c.key]}
-                onChange={(e) => setDraft({ ...draft, [c.key]: e.target.value })}
-              />
-            )}
-          </Field>
-        ))}
-      </div>
-      <Field id="machine-cmd-dev" label="Dev server" help={COMMANDS[3].help}>
-        {(p) => (
-          <Input
-            {...p}
-            className="font-mono"
-            value={draft.dev}
-            onChange={(e) => setDraft({ ...draft, dev: e.target.value })}
-          />
-        )}
-      </Field>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
-          {save.isPending ? 'Saving...' : 'Save commands'}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={redetect.isPending}
-          onClick={() => redetect.mutate()}
-        >
-          Re-detect
-        </Button>
-      </div>
-    </FormCard>
+    <>
+      <FormCard
+        title="Commands for this repo"
+        description={
+          <>
+            The Test step runs these.{' '}
+            {repo.data.commandsEdited
+              ? 'You edited them, so they are not detected again.'
+              : 'They are detected from the repo each time you open it.'}
+          </>
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-3">
+          {COMMANDS.filter((c) => c.key !== 'dev').map((c) => (
+            <Field key={c.key} id={`machine-cmd-${c.key}`} label={c.label} help={c.help}>
+              {(p) => (
+                <Input
+                  {...p}
+                  className="font-mono"
+                  value={draft[c.key]}
+                  onChange={(e) => setDraft({ ...draft, [c.key]: e.target.value })}
+                />
+              )}
+            </Field>
+          ))}
+        </div>
+        <Field id="machine-cmd-dev" label="Dev server" help={COMMANDS[3].help}>
+          {(p) => (
+            <Input
+              {...p}
+              className="font-mono"
+              value={draft.dev}
+              onChange={(e) => setDraft({ ...draft, dev: e.target.value })}
+            />
+          )}
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={redetect.isPending}
+            onClick={() => redetect.mutate()}
+          >
+            Re-detect
+          </Button>
+        </div>
+      </FormCard>
+      {saveSlot === undefined ? saveBar : saveSlot ? createPortal(saveBar, saveSlot) : null}
+    </>
   );
 }
 
@@ -146,7 +175,14 @@ export function MachineCommandsCard({ repoId }: { repoId: string }) {
  * Setup > Maintenance, for a machine project: the terminal toggle. Off by default. On, plain `claude` in a terminal in this
  * repo is guarded the same way, through .claude/settings.local.json (git-ignored). Every change shows what will be written first.
  */
-export function TerminalToggle({ repoId }: { repoId: string }) {
+export function TerminalToggle({
+  repoId,
+  bare = false,
+}: {
+  repoId: string;
+  /** Without its own "Terminal" heading (Settings > Project > Terminal access has the section title). */
+  bare?: boolean;
+}) {
   const queryClient = useQueryClient();
   const repo = useMachineRepo(repoId);
   const [target, setTarget] = useState<{ on: boolean; preview: TerminalPreview } | null>(null);
@@ -167,13 +203,19 @@ export function TerminalToggle({ repoId }: { repoId: string }) {
     },
   });
 
+  const inApp = useIsApp();
   const data = repo.data;
   const on = data?.terminal ?? false;
   const notApplied = on && data && !data.terminalApplied;
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold">Terminal</h2>
-      <div className="flex flex-col gap-3 rounded-lg border bg-card p-3 text-sm">
+      {!bare && <h2 className="text-sm font-semibold">Terminal</h2>}
+      <div
+        className={cn(
+          'flex flex-col gap-3 text-sm',
+          inApp ? 'rounded-xl bg-muted/50 p-4' : 'rounded-lg border bg-card p-3',
+        )}
+      >
         <div className="flex items-center gap-3">
           <Switch
             id="machine-terminal"

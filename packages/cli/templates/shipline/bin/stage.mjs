@@ -54,6 +54,10 @@ function parseArgs(argv) {
   return { pos, flags };
 }
 
+// A chat the Shipline desktop app starts drives its own copy of the workflow (machine mode), never this committed one.
+if (process.env.SHIPLINE_APP_CHAT === '1' && !isMachineMode())
+  die("This chat runs in the Shipline app: use the app's workflow commands from your instructions, not .shipline/bin/stage.mjs.");
+
 const { pos, flags } = parseArgs(process.argv.slice(2));
 const cmd = pos[0];
 const root = findRoot(process.cwd());
@@ -531,7 +535,7 @@ function explain(d) {
   const lines = [`${d.at}: ${d.decision === 'deny' ? 'denied' : 'asked about'} ${d.tool}${d.target ? ` on ${d.target}` : ''}.`, d.reason];
   if (d.kind === 'rail') {
     const level = cfg.rails && cfg.rails[d.id];
-    lines.push('', `Rule: guardrail ${d.id}${level ? ` (currently ${level})` : ''}.`, `The developer can change it with rails.${d.id}: ask|off in .shipline/config.yml (or Setup, Guardrails).`);
+    lines.push('', `Rule: guardrail ${d.id}${level ? ` (currently ${level})` : ''}.`, `The developer can change it with rails.${d.id}: ask|off: in the Shipline app, Settings > Workflow; with the CLI, .shipline/config.yml.`);
   } else if (d.kind === 'protected') {
     lines.push('', `Rule: protected_paths entry ${d.id || '(unknown)'} in .shipline/config.yml.`, 'The developer approves or declines it when asked; remove the entry to stop the question.');
   } else {

@@ -20,7 +20,6 @@ import { SaveDialog, fileLabel } from '@/pages/setup/save-dialog';
 import { SetupHub, SetupHubSkeleton } from '@/pages/setup/setup-hub';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api } from '@/lib/api';
-import { isDesktop } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { setupHash, type SetupSub } from '@/lib/routes';
 import type { ConfigModel, ValidationIssue, VersionState } from '@/lib/types';
@@ -32,19 +31,6 @@ function useDebounced<T>(value: T, ms: number): T {
     return () => clearTimeout(t);
   }, [value, ms]);
   return v;
-}
-
-/** Shown in the desktop app on a repo that has Shipline committed: the app uses that setup and never edits it. */
-function ManagedNote() {
-  return (
-    <Alert>
-      <AlertTitle>Managed by the Shipline CLI in this repo</AlertTitle>
-      <AlertDescription>
-        Shipline is committed in this repo, so chats here use the repo&apos;s own setup. It can be
-        looked at here, and changed with the Shipline CLI.
-      </AlertDescription>
-    </Alert>
-  );
 }
 
 const SETUP_MESSAGE = '/shipline-setup';
@@ -66,7 +52,6 @@ export default function SetupPage({
   navigate,
   versionState,
   versionMessage = null,
-  managedByCli = false,
   onChatStarted,
 }: {
   repoId: string;
@@ -77,14 +62,12 @@ export default function SetupPage({
   versionState: VersionState | undefined;
   /** The server's text for a repo that is read-only here. */
   versionMessage?: string | null;
-  /** The desktop app, and Shipline is committed in this repo: the CLI owns the setup, so every page is read-only. */
-  managedByCli?: boolean;
   /** Called with the id of the chat started by "Tailor with Claude", so the app can show it. */
   onChatStarted: (id: string) => void;
 }) {
   const queryClient = useQueryClient();
   const mobile = useIsMobile();
-  const readOnly = versionState === 'repo-newer' || versionState === 'pre-1.0' || managedByCli;
+  const readOnly = versionState === 'repo-newer' || versionState === 'pre-1.0';
 
   const { data, dataUpdatedAt, error, isPending, refetch } = useQuery({
     queryKey: queryKeys.setup,
@@ -204,7 +187,6 @@ export default function SetupPage({
             config={config}
             readOnly={readOnly}
             readOnlyMessage={versionMessage}
-            managedByCli={managedByCli}
             machine={machine}
             startingChat={startingChat}
             onRunSetup={() => void startSetupChat()}
@@ -304,7 +286,6 @@ export default function SetupPage({
       </div>
 
       {machine && <MachineBanner />}
-      {managedByCli && isDesktop() && sub.page !== 'hub' && <ManagedNote />}
       <div className="min-w-0">{renderPage()}</div>
 
       {sub.page === 'hub' && entries.length > 0 && (

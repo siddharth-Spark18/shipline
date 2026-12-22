@@ -119,12 +119,30 @@ export function shippedAgents() {
   return [...AGENT_ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !AGENT_ORDER.includes(n))];
 }
 
-// The `description:` line of a shipped agent's front matter ('' when absent).
-export function agentDescription(name) {
-  const text = readFileSync(path.join(TEMPLATES, 'claude', 'agents', `${name}.md`), 'utf8');
+// The `description:` line of a markdown file's front matter ('' when absent or the file can't be read).
+export function frontmatterDescription(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
   const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
   const m = fm && /^description:\s*(.*)$/m.exec(fm[1]);
   return m ? m[1].trim().replace(/^['"]|['"]$/g, '') : '';
+}
+
+// The `description:` line of a shipped agent's front matter ('' when absent).
+export function agentDescription(name) {
+  return frontmatterDescription(path.join(TEMPLATES, 'claude', 'agents', `${name}.md`));
+}
+
+// Shipline's shipped skills: the plugin's templates/claude/skills/<name>/SKILL.md, with their descriptions.
+export function shippedSkills() {
+  return listNames(path.join(TEMPLATES, 'claude', 'skills'), { dirs: true }).map((name) => ({
+    name,
+    description: frontmatterDescription(path.join(TEMPLATES, 'claude', 'skills', name, 'SKILL.md')),
+  }));
 }
 
 // What `.shipline/config.yml` (a team file) and the merge targets say about this folder.
@@ -158,9 +176,8 @@ export function installInfo(root) {
   };
 }
 
-// The text of config.yml for an install: the shipped file, with the detected commands filled in.
-function configText(from, detected) {
-  const text = readFileSync(from, 'utf8');
+// A config.yml text with `commands` (test, lint, build, dev) filled in; left as it is when none is set.
+export function fillCommands(text, detected) {
   const commands = pickCommands(detected);
   if (!CONFIG_COMMAND_KEYS.some((k) => commands[k])) return text;
   const model = parseYaml(text) || {};
@@ -168,17 +185,28 @@ function configText(from, detected) {
   return emitConfig(model, { layout: configLayout(), raw: text });
 }
 
-// The files to write for an install: [{ to, data (Buffer) }]. A Shipline agent whose name the repo already uses
+// The text of config.yml for an install: the shipped file, with the detected commands filled in.
+const configText = (from, detected) => fillCommands(readFileSync(from, 'utf8'), detected);
+
+const RULES_PATH = '.claude/skills/shipline-workflow/rules.md';
+
+// The files to write for an install: [{ to, data (Buffer), hash? }]. A Shipline agent whose name the repo already uses
 // stays the team's (it is recorded as excluded); the UI agent is left out without a detected UI.
-function planWrites(info) {
+// source ({ config, rules }, texts): written in place of the shipped config.yml and rules.md (the workflow export writes the
+// app's own). rules.md is still recorded in VERSION by the shipped file's hash (`hash`), so a later upgrade sees it as edited.
+function planWrites(info, source) {
   const writes = [];
   for (const f of templateFiles()) {
     let m;
     if ((m = /^\.claude\/agents\/([^/]+)\.md$/.exec(f.to))) {
       if (!info.installAgents.includes(m[1]) || info.repoAgents.includes(m[1])) continue;
       writes.push({ to: f.to, data: readFileSync(f.from) });
-    } else if (f.to === '.shipline/config.yml') writes.push({ to: f.to, data: Buffer.from(configText(f.from, info.detected)) });
-    else writes.push({ to: f.to, data: readFileSync(f.from) });
+    } else if (f.to === '.shipline/config.yml') {
+      const text = source && typeof source.config === 'string' ? source.config : configText(f.from, info.detected);
+      writes.push({ to: f.to, data: Buffer.from(text) });
+    } else if (f.to === RULES_PATH && source && typeof source.rules === 'string') {
+      writes.push({ to: f.to, data: Buffer.from(source.rules), hash: sha256(readFileSync(f.from)) });
+    } else writes.push({ to: f.to, data: readFileSync(f.from) });
   }
   return writes;
 }
@@ -202,13 +230,13 @@ function excludedPaths(info) {
 // -> { writes: [{ to, data }], settings: { before, after }, claudeMd: { before, after }, excluded, collisions, mergeError }.
 // before is the current text (null when the file is missing); after is null when mergeError is set
 // (.claude/settings.json can't be merged).
-export function planInstall(root, info) {
+export function planInstall(root, info, { source = null } = {}) {
   const settingsFile = path.join(root, '.claude', 'settings.json');
   const claudeMdFile = path.join(root, 'CLAUDE.md');
   const settingsText = readIfExists(settingsFile);
   const claudeMd = readIfExists(claudeMdFile);
 
-  const writes = planWrites(info);
+  const writes = planWrites(info, source);
   const collisions = [];
   for (const f of [...writes, { to: VERSION_FILE }]) {
     const abs = path.join(root, f.to);
@@ -267,7 +295,8 @@ export function baseHashes(root) {
 //   'installed' (something installed meanwhile), 'changed' (a merge target differs from base), or 'collision'
 //   (a path to create now exists). 'store' means the store isn't writable (also nothing written); 'write-failed'
 //   means a write failed and everything was rolled back.
-export function applyInstall(root, plan, { base = null } = {}) {
+// store: false skips the store check (the workflow export writes into a temporary worktree and never makes a task store).
+export function applyInstall(root, plan, { base = null, store = true } = {}) {
   if (base) {
     if (installState(root).state !== 'clean') throw codedError('installed', 'Shipline was installed here in the meantime');
     const now = baseHashes(root);
@@ -279,10 +308,12 @@ export function applyInstall(root, plan, { base = null } = {}) {
     if (taken.length) throw codedError('collision', 'These paths already exist', { paths: taken });
   }
   // The store must be writable before anything is installed (SHIPLINE_HOME, or ~/.shipline).
-  try {
-    storeDirFor(root, INTERFACE); // VERSION isn't written yet: this install is the current interface
-  } catch (e) {
-    throw codedError('store', e.message);
+  if (store) {
+    try {
+      storeDirFor(root, INTERFACE); // VERSION isn't written yet: this install is the current interface
+    } catch (e) {
+      throw codedError('store', e.message);
+    }
   }
 
   const settingsFile = path.join(root, '.claude', 'settings.json');
@@ -295,7 +326,7 @@ export function applyInstall(root, plan, { base = null } = {}) {
       mkdirSync(path.dirname(abs), { recursive: true });
       writeFileSync(abs, f.data, { flag: 'wx' });
       created.push(abs);
-      written[f.to] = sha256(f.data);
+      written[f.to] = f.hash || sha256(f.data);
     }
     mkdirSync(path.dirname(settingsFile), { recursive: true });
     writeFileSync(settingsFile, plan.settings.after);
@@ -324,4 +355,4 @@ function versionText(fileHashes, excluded) {
   return JSON.stringify({ package: PACKAGE_VERSION, interface: INTERFACE, files, excluded: [...excluded].sort() }, null, 2) + '\n';
 }
 
-export { pickCommands, COMMAND_KEYS };
+export { pickCommands, COMMAND_KEYS, RULES_PATH };

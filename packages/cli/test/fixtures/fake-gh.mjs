@@ -16,6 +16,10 @@
 //   gh auth login ... --web            prints the one-time code ($FAKE_GH_CODE, default A3DB-5A7B) and the device URL on stderr,
 //                                      waits for Enter on stdin, then signs in and exits 0 ($FAKE_GH_LOGIN=fail: exit 1; hang)
 //   gh auth logout ...                 signs out
+// The workflow export's calls (src/ui/workflow-export.mjs):
+//   gh pr create --head <branch> ...   prints $FAKE_GH_PR_URL (default https://github.com/acme/app/pull/77) and, when $FAKE_GH_PRS names
+//                                      a file, records the PR there under its head branch; $FAKE_GH_PR_CREATE_ERR: that text on stderr, exit 1
+//   gh pr view <branch> ...            a branch recorded in $FAKE_GH_PRS answers with its PR ({ number, url, state }) before anything else
 // $FAKE_GH_MODE: ok (default) | signed-out (every call: "gh auth login" on stderr, exit 4) | hang (never answers).
 // $FAKE_GH_COUNT: a file; one JSON line with the argv is appended per call (the tests read what was called).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
@@ -60,12 +64,33 @@ else if (args[0] === 'auth' && args[1] === 'logout') {
     process.exit(code);
   };
   const file = (name) => readFileSync(path.join(dir, name), 'utf8');
+  const readPrs = () => {
+    try {
+      return JSON.parse(readFileSync(process.env.FAKE_GH_PRS, 'utf8'));
+    } catch {
+      return {};
+    }
+  };
   if (args[0] === '--version') process.stdout.write('gh version 2.50.0 (2026-01-01)\nhttps://github.com/cli/cli/releases/tag/v2.50.0\n');
   else if (mode === 'signed-out') fail('To get started with GitHub CLI, please run:  gh auth login', 4);
-  else if (args[0] === 'pr' && args[1] === 'view') {
-    if (process.env.FAKE_GH_PR_ERR) fail(process.env.FAKE_GH_PR_ERR);
-    if ((process.env.FAKE_GH_NO_PR || '').split(',').includes(args[2])) fail(`no pull requests found for branch "${args[2]}"`);
-    process.stdout.write(file(`${process.env.FAKE_GH_PR || 'pr-open'}.json`));
+  else if (args[0] === 'pr' && args[1] === 'create') {
+    if (process.env.FAKE_GH_PR_CREATE_ERR) fail(process.env.FAKE_GH_PR_CREATE_ERR);
+    const url = process.env.FAKE_GH_PR_URL || 'https://github.com/acme/app/pull/77';
+    const head = args[args.indexOf('--head') + 1];
+    if (process.env.FAKE_GH_PRS) {
+      const prs = readPrs();
+      prs[head] = { number: Number(url.split('/').pop()) || 77, url, state: 'OPEN' };
+      writeFileSync(process.env.FAKE_GH_PRS, JSON.stringify(prs));
+    }
+    process.stdout.write(`${url}\n`);
+  } else if (args[0] === 'pr' && args[1] === 'view') {
+    const recorded = readPrs()[args[2]];
+    if (recorded) process.stdout.write(JSON.stringify(recorded));
+    else {
+      if (process.env.FAKE_GH_PR_ERR) fail(process.env.FAKE_GH_PR_ERR);
+      if ((process.env.FAKE_GH_NO_PR || '').split(',').includes(args[2])) fail(`no pull requests found for branch "${args[2]}"`);
+      process.stdout.write(file(`${process.env.FAKE_GH_PR || 'pr-open'}.json`));
+    }
   } else if (args[0] === 'api' && args[1] === 'graphql') {
     const name = process.env.FAKE_GH_THREADS || 'threads-open';
     if (name === 'fail') fail('HTTP 502: Bad Gateway');

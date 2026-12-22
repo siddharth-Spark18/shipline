@@ -5,6 +5,10 @@
 const NAMES = ['guard', 'session-start', 'prompt-submit', 'record-answer'];
 const name = process.argv[2];
 
+// A chat the Shipline desktop app starts (SHIPLINE_APP_CHAT) runs its own hooks through the machine wrapper
+// (SHIPLINE_MACHINE=1); the hooks committed in the repo step aside so nothing runs twice.
+if (process.env.SHIPLINE_APP_CHAT === '1' && process.env.SHIPLINE_MACHINE !== '1') process.exit(0);
+
 // Claude Code reads stdout as JSON only when it is exactly one object, so once the hook has printed anything the
 // crash message goes to stderr instead.
 let wrote = false;

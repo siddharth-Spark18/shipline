@@ -1,12 +1,13 @@
 name: publish
 
-# Publishes @forgeyard/shipline to npm when a v<major>.<minor>.<patch> tag is pushed.
+# Publishes @forgeyard/shipline to npm when a cli-v<major>.<minor>.<patch> tag is pushed. (Plain v<...> tags are the desktop
+# app's: desktop.yml.)
 # Uses npm trusted publishing (OIDC, no token): the package's Settings → Trusted publishing on npmjs.com must name this
 # repo and this workflow file (publish.yml). Trusted publishing needs npm 11.5.1+, so this job runs on Node 24.
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'cli-v*.*.*'
 
 # One publish per tag at a time; a second run for the same tag waits instead of racing the first.
 concurrency:
@@ -52,8 +53,8 @@ jobs:
       - name: Tag must match the package version
         run: |
           version=$(node -p "require('./packages/cli/package.json').version")
-          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match packages/cli/package.json version v${version}" >&2
+          if [ "${GITHUB_REF_NAME}" != "cli-v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match packages/cli/package.json version cli-v${version}" >&2
             exit 1
           fi
 

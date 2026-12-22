@@ -2,6 +2,8 @@
 // `pnpm desktop:smoke`: starts the PACKAGED app (dist/mac*/Shipline.app) with Playwright, on a scratch SHIPLINE_HOME and the
 // repo's fake `claude`, opens a fixture git repo in machine mode through the page (the same call the Open Folder flow makes),
 // and checks that the chat page renders, that the machine setup was written, and that the repo's `git status` stays empty.
+// The first launch shows the small onboarding window (560x640, fixed size); the smoke goes through its steps, and the main
+// window then opens full-screen on the new-chat screen with "No folder", where a chat without a folder is started.
 // It also starts a chat without a folder, lets the fake claude ask for a project (request_project), presses Create in a temp
 // location and checks that the new folder has git (one empty commit, nothing else) and that the same chat opens in it.
 // The app keeps its data in SHIPLINE_DESKTOP_HOME (scratch here), never in ~/.shipline, answers GET /api/accounts, and ignores
@@ -14,6 +16,7 @@ import {
   mkdtempSync,
   readdirSync,
   realpathSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -57,6 +60,8 @@ const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'shipline-desktop-sm
 const home = path.join(tmp, 'home');
 const cliHome = path.join(tmp, 'cli-home');
 const repo = path.join(tmp, 'repo');
+// A repo with Shipline committed in it (a CLI install): the app must open it like any other repo.
+const committed = path.join(tmp, 'committed');
 // Where the new project is made, and a git identity for its first commit (the app saves one only when it is given).
 const projectsDir = path.join(tmp, 'projects');
 const gitConfig = path.join(tmp, 'gitconfig');
@@ -99,6 +104,19 @@ git(repo, 'init', '-q', '-b', 'main');
 git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A');
 git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init');
 
+mkdirSync(path.join(committed, '.shipline', 'bin'), { recursive: true });
+writeFileSync(
+  path.join(committed, '.shipline', 'config.yml'),
+  'version: 1\ncommands:\n  test: ""\n  lint: ""\n  build: ""\n  dev: ""\n',
+);
+writeFileSync(
+  path.join(committed, '.shipline', 'bin', 'VERSION'),
+  JSON.stringify({ package: '4.0.0', interface: 3 }) + '\n',
+);
+git(committed, 'init', '-q', '-b', 'main');
+git(committed, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A');
+git(committed, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'init');
+
 // Nothing here may hang CI: the whole run is capped.
 const overall = setTimeout(() => {
   console.error('desktop smoke: timed out after 10 minutes');
@@ -123,26 +141,106 @@ const app = await electron.launch({
   },
 });
 try {
-  const page = await app.firstWindow();
-  await page.waitForLoadState('domcontentloaded');
-  // A fresh home: the first-run setup comes first. Check it does, then mark it done so the rest can use the app.
-  await page
-    .waitForFunction(() => window.location.hash.startsWith('#/onboarding'), null, {
-      timeout: 20_000,
-    })
-    .catch(() => fail(`first launch did not show onboarding (hash ${page.url()})`));
-  const onboarded = await page.evaluate(async () => {
-    const r = await fetch('/api/preferences', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ onboardingCompleted: true }),
-    });
-    return r.status;
+  // A fresh home: the first-run setup comes first, in its own small fixed-size window.
+  const onboarding = await app.firstWindow();
+  await onboarding.waitForLoadState('domcontentloaded');
+  await onboarding
+    .waitForFunction(() => window.location.hash === '#/onboarding', null, { timeout: 20_000 })
+    .catch(() => fail(`first launch did not show onboarding (address ${onboarding.url()})`));
+  const small = await app.evaluate(({ BrowserWindow }) => {
+    const [w] = BrowserWindow.getAllWindows();
+    return { size: w.getSize(), resizable: w.isResizable(), fullScreenable: w.isFullScreenable() };
   });
-  if (onboarded !== 200) fail(`POST /api/preferences answered ${onboarded}`);
-  await page.reload();
+  if (small.size[0] !== 560 || small.size[1] !== 640)
+    fail(`the onboarding window is ${small.size.join('x')}, not 560x640`);
+  if (small.resizable || small.fullScreenable) fail('the onboarding window can be resized');
+
+  // Welcome, Get ready, Connect, then "Start without a folder" finishes: the window closes and the main one opens.
+  await onboarding.getByRole('button', { name: 'Get started' }).click();
+  const toConnect = onboarding.getByRole('button', { name: 'Continue' });
+  await toConnect
+    .waitFor({ timeout: 20_000 })
+    .catch(() => fail('onboarding has no Continue on Get ready'));
+  for (let i = 0; i < 60 && !(await toConnect.isEnabled().catch(() => false)); i++)
+    await sleep(500);
+  if (!(await toConnect.isEnabled().catch(() => false)))
+    fail('Continue stayed off on Get ready (Claude Code and git should both be ok)');
+  await toConnect.click();
+  await onboarding.getByRole('button', { name: 'Skip', exact: true }).click();
+  const mainOpened = app.waitForEvent('window', { timeout: 30_000 });
+  await onboarding.getByRole('button', { name: /Start without a folder/ }).click();
+  const page = await mainOpened;
   await page.waitForLoadState('domcontentloaded');
+
+  // The main window is full-screen, and the onboarding window is gone.
+  let full = false;
+  for (let i = 0; i < 30 && !full; i++) {
+    full = await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().some((w) => w.isFullScreen()),
+    );
+    if (!full) await sleep(500);
+  }
+  if (!full) fail('the main window did not open full-screen after onboarding');
+  const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+  if (windows !== 1) fail(`${windows} windows are open after onboarding, expected 1`);
+
+  // It lands on the new-chat screen with No folder in the chip.
+  await page
+    .getByRole('button', { name: 'Folder: No folder' })
+    .waitFor({ timeout: 20_000 })
+    .catch(() => fail('the new-chat screen has no "No folder" chip after onboarding'));
+
+  // The sidebar's theme toggle flips light and dark in one click.
+  {
+    const isDark = () => page.evaluate(() => document.documentElement.classList.contains('dark'));
+    const before = await isDark();
+    await page
+      .getByRole('button', { name: before ? 'Light mode' : 'Dark mode' })
+      .click({ timeout: 10_000 })
+      .catch(() => fail('the sidebar has no theme toggle'));
+    let after = before;
+    for (let i = 0; i < 20 && after === before; i++) {
+      await sleep(250);
+      after = await isDark();
+    }
+    if (after === before) fail('the theme toggle did not flip the dark class');
+  }
+
+  // Send from there: a chat without a folder starts (nothing posts to a project).
+  writeFileSync(scriptFile, 'normal-turn\n');
+  {
+    const box = page.getByRole('textbox').first();
+    await box.fill('smoke: hello without a folder');
+    await box.press('Enter');
+    await page
+      .waitForFunction(() => window.location.hash.startsWith('#/chat/'), null, { timeout: 30_000 })
+      .catch(() => fail('sending from "No folder" did not open a chat'));
+    const chatId = await page.evaluate(
+      () => /^#\/chat\/([^/?]+)/.exec(window.location.hash)?.[1] ?? null,
+    );
+    const list = await page.evaluate(async () =>
+      (await fetch('/api/chats-folderless', { credentials: 'same-origin' })).json(),
+    );
+    if (!chatId || !list.chats.some((c) => c.id === chatId))
+      fail(`the chat from "No folder" is not a chat without a folder (${chatId})`);
+    // The sidebar lists it in the "No folder" group, and the search (in the title strip) filters the groups.
+    const group = page.getByRole('button', { name: /^No folder\s*\d+$/ });
+    await group
+      .waitFor({ timeout: 20_000 })
+      .catch(() => fail('the sidebar has no "No folder" group for the chat without a folder'));
+    const search = page.getByRole('searchbox', { name: 'Search chats' });
+    await search.fill('zz-no-such-chat').catch(() => fail('the sidebar has no search'));
+    await page
+      .getByText('No chats match')
+      .waitFor({ timeout: 5_000 })
+      .catch(() => fail('the sidebar search did not say "No chats match"'));
+    await search.fill('');
+    await group
+      .waitFor({ timeout: 5_000 })
+      .catch(() => fail('clearing the sidebar search did not bring the groups back'));
+  }
+  // The next chats start from the default script again.
+  unlinkSync(scriptFile);
   const opened = await page.evaluate(async (dir) => {
     const r = await fetch('/api/projects/open', {
       method: 'POST',
@@ -155,6 +253,35 @@ try {
   if (opened.status !== 200)
     throw new Error(`open answered ${opened.status}: ${JSON.stringify(opened.body)}`);
   const repoId = opened.body.repoId;
+
+  // A repo with Shipline committed opens as an app repo (machine setup), with no "Managed" note and no CLI text.
+  const openedCommitted = await page.evaluate(async (dir) => {
+    const r = await fetch('/api/projects/open', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ dir }),
+    });
+    return { status: r.status, body: await r.json() };
+  }, committed);
+  if (openedCommitted.status !== 200 || openedCommitted.body.mode !== 'machine')
+    fail(`a committed repo did not open as an app repo: ${JSON.stringify(openedCommitted.body)}`);
+  else {
+    await page.evaluate((id) => {
+      window.location.hash = `#/setup/${id}`;
+    }, openedCommitted.body.repoId);
+    await page.waitForLoadState('domcontentloaded');
+    await sleep(2_000);
+    // The app has one Settings: an old Setup address lands on the project's Commands there.
+    const landed = await page.evaluate(() => window.location.hash);
+    if (!landed.startsWith(`#/settings/project/${openedCommitted.body.repoId}/commands`))
+      fail(`#/setup/<id> did not land on Settings > Project > Commands (got ${landed})`);
+    const text = await page.evaluate(() => document.body.innerText);
+    if (!/Settings/.test(text) || !/Commands/.test(text))
+      fail('the Settings page of a committed repo did not render its Commands');
+    if (/Managed by|npx |shipline (ui|init|upgrade|uninstall)|Shipline CLI/i.test(text))
+      fail('a committed repo shows CLI text in the app');
+  }
   await page.evaluate((id) => {
     window.location.hash = `#/new/${id}`;
   }, repoId);
@@ -205,7 +332,9 @@ try {
       return { status: r.status, body: await r.json().catch(() => ({})) };
     }, repoId);
     if (second.status !== 200)
-      fail(`a second chat while one runs answered ${second.status}: ${JSON.stringify(second.body)}`);
+      fail(
+        `a second chat while one runs answered ${second.status}: ${JSON.stringify(second.body)}`,
+      );
     else if (!second.body.repoId || second.body.repoId === repoId)
       fail('the second chat did not start in a worktree of its own');
     else {
@@ -242,9 +371,92 @@ try {
     await urlText
       .waitFor({ timeout: 30_000 })
       .catch(() => fail("Preview did not open with the dev server's URL"));
-    devUrl = /http:\/\/localhost:\d+/.exec((await urlText.textContent().catch(() => '')) || '')?.[0] ?? null;
+    devUrl =
+      /http:\/\/localhost:\d+/.exec((await urlText.textContent().catch(() => '')) || '')?.[0] ??
+      null;
   }
 
+  // The side panel: a chat whose fake claude starts a background command shows it in the Overview, opens it as a tab with
+  // its output, opens Files and a file as tabs, and finds its tabs again after leaving the chat and coming back.
+  {
+    const devChat = await page.evaluate(
+      () => /^#\/chat\/([^/?]+)/.exec(window.location.hash)?.[1] ?? null,
+    );
+    if (devChat)
+      await page.evaluate(
+        ({ repoId, chatId }) =>
+          fetch(
+            `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(chatId)}/stop`,
+            { method: 'POST', credentials: 'same-origin' },
+          ).then((r) => r.status),
+        { repoId, chatId: devChat },
+      );
+    writeFileSync(scriptFile, 'background-task\n');
+    await page.evaluate((id) => {
+      window.location.hash = `#/new/${id}`;
+    }, repoId);
+    const bgBox = page.getByRole('textbox').first();
+    await bgBox.waitFor({ timeout: 20_000 });
+    await bgBox.fill('smoke: run in the background');
+    await bgBox.press('Enter');
+    const show = page.getByRole('button', { name: 'Show panel' });
+    if (await show.isVisible({ timeout: 10_000 }).catch(() => false)) await show.click();
+    const bgRow = page.getByRole('button', { name: /Wait and print done/ }).first();
+    await bgRow
+      .waitFor({ timeout: 30_000 })
+      .catch(() => fail('the Overview did not list the background task'));
+    await bgRow.click();
+    await page
+      .getByRole('tab', { name: /Wait and print done/ })
+      .waitFor({ timeout: 10_000 })
+      .catch(() => fail('the background task did not open as a tab'));
+    await page
+      .getByText('[exited with code 0]')
+      .first()
+      .waitFor({ timeout: 30_000 })
+      .catch(() => fail("the background task's tab did not show its output"));
+
+    await page.getByRole('tab', { name: 'Overview' }).click();
+    await page
+      .getByRole('button', { name: /^Files/ })
+      .first()
+      .click();
+    await page
+      .getByRole('tab', { name: 'Files' })
+      .waitFor({ timeout: 10_000 })
+      .catch(() => fail('Files did not open as a tab'));
+    const fileRow = page.getByRole('treeitem').getByRole('button', { name: /package\.json/ });
+    await fileRow
+      .first()
+      .waitFor({ timeout: 20_000 })
+      .catch(() => fail('the Files tree did not list package.json'));
+    await fileRow.first().click();
+    await page
+      .getByRole('tab', { name: /package\.json/ })
+      .waitFor({ timeout: 10_000 })
+      .catch(() => fail('a file did not open as a tab'));
+    await page
+      .getByText('"name": "fixture"')
+      .first()
+      .waitFor({ timeout: 20_000 })
+      .catch(() => fail("the file's tab did not show its content"));
+
+    // Leave the chat and come back: the tabs are restored.
+    const chatHash = await page.evaluate(() => window.location.hash);
+    await page.evaluate((id) => {
+      window.location.hash = `#/new/${id}`;
+    }, repoId);
+    await page.getByRole('textbox').first().waitFor({ timeout: 20_000 });
+    await page.evaluate((h) => {
+      window.location.hash = h;
+    }, chatHash);
+    for (const name of [/Wait and print done/, /package\.json/, /^Files$/])
+      await page
+        .getByRole('tab', { name })
+        .first()
+        .waitFor({ timeout: 20_000 })
+        .catch(() => fail(`the panel did not restore its ${name} tab after coming back`));
+  }
 
   // A chat without a folder: New chat, Claude asks for a project, Create in a temp location, and the same chat carries on in the
   // new folder (which has git, one empty commit and nothing else).
@@ -262,10 +474,20 @@ try {
   await page.evaluate(() => {
     window.location.hash = '#/all';
   });
+  // New chat opens the last project's screen; the chip switches it to No folder.
   await page
-    .getByRole('button', { name: 'New chat without a folder' })
+    .getByRole('button', { name: 'New chat', exact: true })
+    .first()
     .click({ timeout: 20_000 })
-    .catch(() => fail('the sidebar has no "New chat without a folder" button'));
+    .catch(() => fail('the sidebar has no New chat button'));
+  await page
+    .getByRole('button', { name: /^Folder: / })
+    .click({ timeout: 20_000 })
+    .catch(() => fail('the new-chat screen has no folder chip'));
+  await page
+    .getByRole('menuitem', { name: /No folder/ })
+    .click({ timeout: 10_000 })
+    .catch(() => fail('the folder chip has no "No folder" choice'));
   const folderlessBox = page.getByRole('textbox').first();
   await folderlessBox.waitFor({ timeout: 20_000 });
   await folderlessBox.fill('smoke: build a todo app');
@@ -280,13 +502,16 @@ try {
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   const projectDir = path.join(projectsDir, 'smoke-todo');
   for (let i = 0; i < 300 && !existsSync(path.join(projectDir, '.git')); i++) await sleep(100);
-  if (!existsSync(path.join(projectDir, '.git'))) fail('Create did not make the project folder with git');
+  if (!existsSync(path.join(projectDir, '.git')))
+    fail('Create did not make the project folder with git');
   else {
     const real = realpathSync(projectDir);
     const moved = await page
       .waitForFunction(
         async (root) => {
-          const projects = await (await fetch('/api/projects', { credentials: 'same-origin' })).json();
+          const projects = await (
+            await fetch('/api/projects', { credentials: 'same-origin' })
+          ).json();
           const p = projects.find((x) => x.root === root);
           if (!p) return false;
           const chats = await (await fetch('/api/chats', { credentials: 'same-origin' })).json();
@@ -304,7 +529,8 @@ try {
       .waitFor({ timeout: 30_000 })
       .catch(() => fail('the chat in the new project did not get the "folder is ready" line'));
     const log = git(projectDir, 'log', '--format=%s').trim();
-    if (log !== 'Initial commit') fail(`the new project's history is not one empty commit:\n${log}`);
+    if (log !== 'Initial commit')
+      fail(`the new project's history is not one empty commit:\n${log}`);
     const fresh = git(projectDir, 'status', '--porcelain').trim();
     if (fresh) fail(`the new project is not clean:\n${fresh}`);
     // The server marks the folderless entry as moved once the resumed chat has started, which is when Create answers;
@@ -322,6 +548,12 @@ try {
         `the chat without a folder was not marked as moved (expected ${real}):\n${JSON.stringify(list.chats, null, 2)}`,
       );
   }
+
+  // Still full-screen here: the quit below runs from a full-screen window.
+  const stillFull = await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().some((w) => w.isFullScreen()),
+  );
+  if (!stillFull) fail('the main window left full-screen on its own');
 
   const accounts = await page.evaluate(async () => {
     const r = await fetch('/api/accounts', { credentials: 'same-origin' });

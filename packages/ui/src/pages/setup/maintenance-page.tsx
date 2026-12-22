@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { projectLabel } from '@/components/chat-row';
@@ -12,16 +12,18 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { api } from '@/lib/api';
-import { isDesktop, openFolderFromPicker } from '@/lib/desktop';
+import { desktop, isDesktop, openFolderFromPicker, useIsApp } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { useHealth, useProjects, useWorktrees } from '@/lib/queries';
+import { SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
 import { TerminalToggle } from '@/pages/setup/machine-setup';
 import type { HealthData, Project, WorktreeRow } from '@/lib/types';
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
+  const inApp = useIsApp();
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold">{title}</h2>
+      <h2 className={inApp ? 'text-section-title' : 'text-sm font-semibold'}>{title}</h2>
       {children}
     </section>
   );
@@ -58,7 +60,10 @@ function MachineSection({ machine }: { machine: HealthData['machine'] }) {
       <Facts
         rows={[
           ['Shipline server', machine.uiVersion],
-          ['Started by CLI', machine.cliVersion],
+          // The npm CLI isn't part of the app: the row is for `shipline ui` only.
+          ...(isDesktop()
+            ? []
+            : ([['Started by CLI', machine.cliVersion]] as [string, ReactNode][])),
           ['Claude', claudeText],
           ['Claude path', c.path ?? 'not found'],
           ['Node', machine.node],
@@ -281,6 +286,116 @@ export function MaintenancePage({ machineRepoId }: { machineRepoId?: string }) {
         </p>
       ) : (
         <MachineSection machine={health.data.machine} />
+      )}
+    </div>
+  );
+}
+
+/** A value of the diagnostics list: a label and a value that wraps instead of pushing the row wider. */
+function DiagRow({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 px-4 py-2.5 text-sm">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 text-right font-mono text-xs break-all">{value}</span>
+    </div>
+  );
+}
+
+/** The version, and whether the update check found a newer release this session (the check itself runs at launch and from the menu). */
+function VersionSection({ uiVersion }: { uiVersion: string | undefined }) {
+  const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
+  useEffect(() => desktop()?.onUpdateAvailable(setUpdate), []);
+  const version = desktop()?.version || uiVersion;
+  return (
+    <Section title="Version">
+      <SettingsGroup>
+        <SettingsRow
+          label="App version"
+          control={
+            <span className="text-muted-foreground">{version ? `Shipline ${version}` : ''}</span>
+          }
+        />
+        <SettingsRow
+          label="Updates"
+          description={
+            update
+              ? `Shipline ${update.version} is available.`
+              : 'Checked when the app starts, and from Shipline > Check for Updates….'
+          }
+          control={
+            update ? (
+              <Button size="sm" onClick={() => void desktop()?.openExternal(update.url)}>
+                Download
+              </Button>
+            ) : undefined
+          }
+        />
+      </SettingsGroup>
+    </Section>
+  );
+}
+
+/** Claude, Node, gh and the port, collapsed until asked for. */
+function DiagnosticsSection({ machine }: { machine: HealthData['machine'] }) {
+  const c = machine.claude;
+  const claudeText = !c.installed
+    ? 'not installed'
+    : `${c.version ?? 'unknown version'}${c.meetsMinVersion ? '' : ` (needs ${c.minVersion} or newer)`}, ${c.signedIn ? 'signed in' : 'not signed in'}`;
+  return (
+    <details className="group">
+      <summary className="text-section-title cursor-pointer list-none marker:hidden [&::-webkit-details-marker]:hidden">
+        <span className="group-open:hidden">Diagnostics ›</span>
+        <span className="hidden group-open:inline">Diagnostics ⌄</span>
+      </summary>
+      <SettingsGroup className="mt-2">
+        <DiagRow label="Claude" value={claudeText} />
+        <DiagRow label="Claude path" value={c.path ?? 'not found'} />
+        <DiagRow label="Node" value={machine.node} />
+        <DiagRow label="GitHub CLI (gh)" value={machine.gh ?? 'not found'} />
+        <DiagRow label="Port" value={String(machine.port)} />
+        <DiagRow label="Phone access" value={phoneText(machine.phone)} />
+      </SettingsGroup>
+    </details>
+  );
+}
+
+/** The server log, collapsed. */
+function LogSection({ machine }: { machine: HealthData['machine'] }) {
+  return (
+    <details className="rounded-xl bg-muted/50 p-4 text-sm">
+      <summary className="cursor-pointer">Server log (last {machine.logTail.length} lines)</summary>
+      {machine.logTail.length === 0 ? (
+        <p className="pt-2 text-muted-foreground">The log is empty.</p>
+      ) : (
+        <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap">
+          {machine.logTail.join('\n')}
+        </pre>
+      )}
+    </details>
+  );
+}
+
+/**
+ * Settings > About & diagnostics, in the desktop app: the version and update check, the chat worktrees, the diagnostics
+ * (collapsed) and the server log. The projects list is on All projects, so it is not here.
+ */
+export function AboutDiagnostics() {
+  const health = useHealth();
+  return (
+    <div className="flex flex-col gap-6">
+      <VersionSection uiVersion={health.data?.machine.uiVersion} />
+      <WorktreesSection />
+      {health.isPending ? (
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      ) : health.error || !health.data ? (
+        <p className="text-sm text-destructive" role="alert">
+          {health.error?.message ?? 'Could not load this machine.'}
+        </p>
+      ) : (
+        <>
+          <DiagnosticsSection machine={health.data.machine} />
+          <LogSection machine={health.data.machine} />
+        </>
       )}
     </div>
   );

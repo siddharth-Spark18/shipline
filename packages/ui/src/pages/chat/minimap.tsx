@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { toast } from 'sonner';
 import type { ChatAnchor } from '@/lib/types';
 

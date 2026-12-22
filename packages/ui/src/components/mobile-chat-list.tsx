@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { PlusIcon } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { ChatRow, sortChats } from '@/components/chat-row';
 import { FolderlessMobileSection } from '@/components/folderless-chats';

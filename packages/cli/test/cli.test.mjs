@@ -75,7 +75,7 @@ describe('help and version', () => {
       assert.equal(r.code, 0, args.join(' '));
       assert.equal(r.stdout, `${VERSION}\n`, args.join(' '));
     }
-    assert.equal(VERSION, '4.0.0');
+    assert.equal(VERSION, '4.1.0');
   });
 });
 
@@ -324,7 +324,7 @@ describe('help for every command (Plan E, E7)', () => {
     try {
       const r = cli(['init', '--dir', repo, '--yes'], repo);
       assert.equal(r.code, 0);
-      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 4\\.0\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
+      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 4\\.1\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
     } finally {
       removeDir(repo);
     }
@@ -364,7 +364,7 @@ describe('shipline usage', () => {
     const j = json(['--range', '30d']);
     assert.equal(j.range, '30d');
     assert.equal(j.group, 'task', 'task is the default grouping');
-    assert.deepEqual(Object.keys(j).sort(), ['filters', 'group', 'pricesAsOf', 'range', 'rows', 'totals', 'trend']);
+    assert.deepEqual(Object.keys(j).sort(), ['filters', 'group', 'previous', 'pricesAsOf', 'range', 'rows', 'totals', 'trend']);
     assert.equal(j.totals.requests, 12);
     assert.deepEqual(j.rows.map((r) => r.label).sort(), ['Export one', 'Export two', 'No task']);
     assert.equal(j.trend.length, 30);

@@ -39,6 +39,10 @@ export const timeoutMessage = (ms) =>
 const DECISIONS = ['allow', 'allow_chat', 'allow_repo', 'deny'];
 // The tool a folderless chat calls to ask for a project folder (relay.mjs), and what a card of that kind is.
 export const REQUEST_PROJECT = 'request_project';
+// The tool an app repo chat calls to commit the workflow to the repo (relay.mjs), and what a card of that kind is. The card is
+// the user's approval, so the permission relay answers the call itself (relayHandler).
+export const COMMIT_WORKFLOW = 'commit_workflow';
+export const COMMIT_WORKFLOW_TOOL = `mcp__shipline_ui__${COMMIT_WORKFLOW}`;
 const NAME_HINT_LIMIT = 200;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -73,34 +77,42 @@ export function createPrompts(app) {
   // `rule` is what "Allow for this chat" and "Always allow in this repo" would remember (null: not offered).
   // A "Create a project" card (a folderless chat) is a prompt of kind 'project': `offer` is true when the header button
   // opened it, so no Claude call waits on it.
+  const cardView = (p, kind, offer) => ({
+    kind,
+    offer,
+    fixed: null,
+    id: p.id,
+    chatId: p.chatId,
+    tool: p.tool,
+    input: p.input,
+    expiresAt: p.expiresAt,
+    allowForChat: false,
+    rule: null,
+  });
+  // A "Commit the workflow" card (an app repo chat) is a prompt of kind 'workflow-export'.
   const view = (p) =>
-    p.kind === 'project'
-      ? {
-          kind: 'project',
-          offer: p.offer,
-          fixed: null,
-          id: p.id,
-          chatId: p.chatId,
-          tool: p.tool,
-          input: p.input,
-          expiresAt: p.expiresAt,
-          allowForChat: false,
-          rule: null,
-        }
-      : {
-          fixed: fixedKindOf(p),
-          id: p.id,
-          chatId: p.chatId,
-          tool: p.tool,
-          input: p.input,
-          expiresAt: p.expiresAt,
-          allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
-          rule: ruleFor(p.tool, p.input),
-        };
+    p.kind === 'workflow-export'
+      ? cardView(p, 'workflow-export', false)
+      : p.kind === 'project'
+        ? cardView(p, 'project', p.offer)
+        : {
+            fixed: fixedKindOf(p),
+            id: p.id,
+            chatId: p.chatId,
+            tool: p.tool,
+            input: p.input,
+            expiresAt: p.expiresAt,
+            allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
+            rule: ruleFor(p.tool, p.input),
+          };
 
   // What a prompt's waiting caller gets when nobody answers it: a permission denial, or `declined` for a project card.
   const refusal = (p, message) =>
-    p.kind === 'project' ? { result: 'declined' } : { behavior: 'deny', message };
+    p.kind === 'project'
+      ? { result: 'declined' }
+      : p.kind === 'workflow-export'
+        ? { result: 'cancelled' }
+        : { behavior: 'deny', message };
 
   // Pending prompts are sent again on every SSE connect, so reloading the tab doesn't lose them.
   app.hub.onConnect((reply) => {
@@ -142,6 +154,10 @@ export function createPrompts(app) {
     // A folderless chat: its web tools and request_project never raise a card (Claude Code may ignore the allow rules
     // in the settings file when the folder isn't trusted, so the relay answers itself).
     if (app.projectMode === 'scratch' && AUTO_ALLOWED_TOOLS.includes(body.tool_name))
+      return { behavior: 'allow', updatedInput: body.input || {} };
+
+    // An app repo chat's commit_workflow call: the card it opens is the approval.
+    if (app.projectMode === 'machine' && body.tool_name === COMMIT_WORKFLOW_TOOL)
       return { behavior: 'allow', updatedInput: body.input || {} };
 
     return new Promise((resolve) => {
@@ -188,6 +204,17 @@ export function createPrompts(app) {
       throw new HttpError(400, 'bad-request', 'answers must be an object');
     if (body.message !== undefined && typeof body.message !== 'string')
       throw new HttpError(400, 'bad-request', 'message must be a string');
+    if (p.kind === 'workflow-export') {
+      // The card is answered here only with "Cancel"; the export itself is POST /api/workflow-export.
+      if (body.decision !== 'deny')
+        throw new HttpError(
+          400,
+          'bad-request',
+          'A workflow card is answered with deny or by the export',
+        );
+      settle(p, 'declined', { result: 'cancelled' });
+      return { ok: true };
+    }
     if (p.kind === 'project') {
       // The card is answered here only with "Not now"; Create is POST /api/project/create.
       if (body.decision !== 'deny')
@@ -305,6 +332,48 @@ export function createPrompts(app) {
     return { id: p.id };
   }
 
+  // ----- the "Commit the workflow" card (app repo chats) -----
+
+  function workflowPending(chatId) {
+    return (
+      [...pending.values()].find((p) => p.kind === 'workflow-export' && p.chatId === chatId) || null
+    );
+  }
+
+  // POST /api/workflow-export/request (the relay's commit_workflow call): holds a card that opens the export dialog until
+  // the export ends or the user cancels. The answer is { result: 'created' | 'cancelled' | 'error' | 'unavailable' }.
+  function workflowRequestHandler({ req, res }) {
+    if (req.headers.origin !== undefined)
+      throw new HttpError(403, 'bad-origin', 'Origin not allowed');
+    const supplied = req.headers['x-shipline-relay'];
+    const chatId = typeof supplied === 'string' && supplied ? chatForSecret(supplied) : null;
+    if (!chatId) throw new HttpError(403, 'bad-secret', 'Wrong relay secret');
+    if (app.projectMode !== 'machine') return { result: 'unavailable' };
+    return new Promise((resolve) => {
+      const old = workflowPending(chatId);
+      if (old) settle(old, 'replaced', refusal(old));
+      const p = {
+        id: crypto.randomUUID(),
+        chatId,
+        kind: 'workflow-export',
+        tool: COMMIT_WORKFLOW,
+        input: {},
+        toolUseId: null,
+        expiresAt: Date.now() + timeoutMs,
+        byUser: false,
+        resolve,
+        timer: null,
+      };
+      p.timer = setTimeout(() => settle(p, 'timeout', refusal(p)), timeoutMs);
+      pending.set(p.id, p);
+      log('prompt', { id: p.id, chatId, tool: p.tool, toolUseId: null });
+      app.hub.send('prompt', view(p));
+      if (app.changed) app.changed();
+      // The relay went away (claude was killed): drop the card.
+      res.on('close', () => settle(p, 'declined', refusal(p)));
+    });
+  }
+
   return {
     timeoutMs,
     pendingCount: () => pending.size,
@@ -325,6 +394,15 @@ export function createPrompts(app) {
       { method: 'POST', path: '/api/relay', handler: relayHandler },
       { method: 'POST', path: '/api/prompts/:id', handler: answerHandler },
       { method: 'POST', path: '/api/project/request', handler: projectRequestHandler },
+      ...(app.projectMode === 'machine'
+        ? [
+            {
+              method: 'POST',
+              path: '/api/workflow-export/request',
+              handler: workflowRequestHandler,
+            },
+          ]
+        : []),
       ...(app.projectMode === 'scratch'
         ? [{ method: 'POST', path: '/api/project/offer', handler: projectOfferHandler }]
         : []),
@@ -337,13 +415,23 @@ export function createPrompts(app) {
     },
 
     // Create worked: answers the card (and the request_project call waiting on it, with `root`). `promptId` is the card the UI
-    // answered, when it knows it. -> true when a Claude call was waiting on the card.
+    // answered, when it knows it; a waiting request_project card is settled whatever its id (it may have replaced an offer
+    // card the UI still shows), an offer card only with its own id. -> true when a Claude call was waiting on the card.
     projectCreated(chatId, root, promptId) {
       const p = projectPending(chatId);
-      if (!p || (promptId && p.id !== promptId)) return false;
+      if (!p || (p.offer && promptId && p.id !== promptId)) return false;
       const waiting = !p.offer;
       settle(p, 'created', { result: 'created', root });
       return waiting;
+    },
+
+    // The export ended (or stopped for good): answers the "Commit the workflow" card `promptId` and the commit_workflow call
+    // waiting on it. `answer` is { result: 'created', prUrl? | message? } or { result: 'error', message }. -> true when it was open.
+    workflowExportDone(promptId, answer) {
+      const p = pending.get(promptId);
+      if (!p || p.kind !== 'workflow-export') return false;
+      settle(p, answer.result === 'created' ? 'created' : 'declined', answer);
+      return true;
     },
 
     // Makes a new secret for this spawn and writes <state>/ui/mcp-<uuid>.json (mode 0600). The secret is only
@@ -383,6 +471,13 @@ export function createPrompts(app) {
                     SHIPLINE_UI_PROJECT_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/project/request`,
                   }
                 : {}),
+              // An app repo chat lists commit_workflow, which has its own route too.
+              ...(app.projectMode === 'machine'
+                ? {
+                    SHIPLINE_UI_RELAY_TOOLS: `approve,${COMMIT_WORKFLOW}`,
+                    SHIPLINE_UI_WORKFLOW_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/workflow-export/request`,
+                  }
+                : {}),
               // In the desktop app, process.execPath is the app's own binary: without this it would start the app,
               // not run the relay script, and claude would exit for want of the permission tool.
               ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
@@ -410,7 +505,11 @@ export function createPrompts(app) {
     denyAll(chatId) {
       for (const p of [...pending.values()]) {
         if (p.chatId === chatId)
-          settle(p, p.kind === 'project' ? 'declined' : 'deny', refusal(p, 'The chat was stopped'));
+          settle(
+            p,
+            p.kind === 'project' || p.kind === 'workflow-export' ? 'declined' : 'deny',
+            refusal(p, 'The chat was stopped'),
+          );
       }
     },
 

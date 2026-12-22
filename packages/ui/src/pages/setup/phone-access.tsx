@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ApiError } from '@/lib/api';
+import { useIsApp } from '@/lib/desktop';
 import { useRemote, useRemoteMutations } from '@/lib/queries';
 import type { PairResponse, TailscaleState } from '@/lib/types';
 
@@ -16,6 +17,16 @@ const FIX: Record<Exclude<TailscaleState, 'ok'>, string> = {
     'Turn on HTTPS certificates for your tailnet (Tailscale admin console, DNS page), then reload this page.',
   'no-free-port': 'Stop one of the other Tailscale serve mappings, then reload this page.',
   error: 'Check that Tailscale is running, then reload this page.',
+};
+
+// In the app: one line, with nothing to reload (the status is read again when the switch is tried).
+const APP_FIX: Record<Exclude<TailscaleState, 'ok'>, string> = {
+  missing: "Tailscale isn't installed. Install the Tailscale app and sign in, then try again.",
+  'logged-out': "Tailscale isn't connected. Open the Tailscale app and sign in, then try again.",
+  'no-https':
+    'Turn on HTTPS certificates for your tailnet (Tailscale admin console, DNS page), then try again.',
+  'no-free-port': 'Stop one of the other Tailscale serve mappings, then try again.',
+  error: 'Check that Tailscale is running, then try again.',
 };
 
 function dateText(iso: string): string {
@@ -112,10 +123,13 @@ function Pairing({ pairing, onClose }: { pairing: PairResponse; onClose: () => v
 }
 
 /** Setup > Phone access: use this UI from your own phone over Tailscale. */
-export function PhoneAccess() {
+export function PhoneAccess({ bare = false }: { bare?: boolean } = {}) {
   const [pairing, setPairing] = useState<PairResponse | null>(null);
   const { data, error, isPending } = useRemote(true, pairing !== null);
   const { setEnabled, pair, revoke } = useRemoteMutations();
+  const inApp = useIsApp();
+  // The app's sections use the type scale's section title; the CLI's Setup page keeps its small headings.
+  const sub = inApp ? 'text-section-title' : 'text-sm font-medium';
 
   if (isPending) return <p className="text-sm text-muted-foreground">Loading...</p>;
   if (!data)
@@ -135,11 +149,11 @@ export function PhoneAccess() {
 
   return (
     <div className="flex flex-col gap-6">
-      <h2 className="text-sm font-medium">Phone access</h2>
+      {!bare && <h2 className="text-sm font-medium">Phone access</h2>}
 
       <section className="flex flex-col gap-4" aria-labelledby="phone-heading">
         <div>
-          <h3 id="phone-heading" className="text-sm font-medium">
+          <h3 id="phone-heading" className={sub}>
             Use this UI from your phone
           </h3>
           <p className="text-xs text-muted-foreground">
@@ -169,8 +183,14 @@ export function PhoneAccess() {
           <Alert>
             <AlertTitle>Phone access is not available</AlertTitle>
             <AlertDescription>
-              <p>{data.tailscale.message}</p>
-              <p>{FIX[state]}</p>
+              {inApp ? (
+                <p>{APP_FIX[state]}</p>
+              ) : (
+                <>
+                  <p>{data.tailscale.message}</p>
+                  <p>{FIX[state]}</p>
+                </>
+              )}
             </AlertDescription>
           </Alert>
         )}
@@ -188,7 +208,7 @@ export function PhoneAccess() {
 
       {data.enabled && (
         <section className="flex flex-col gap-3" aria-labelledby="pair-heading">
-          <h3 id="pair-heading" className="text-sm font-medium">
+          <h3 id="pair-heading" className={sub}>
             Pair a phone
           </h3>
           {data.pairing?.cancelled && (
@@ -217,13 +237,19 @@ export function PhoneAccess() {
       )}
 
       <section className="flex flex-col gap-3" aria-labelledby="devices-heading">
-        <h3 id="devices-heading" className="text-sm font-medium">
+        <h3 id="devices-heading" className={sub}>
           Paired devices
         </h3>
         {data.devices.length === 0 ? (
           <p className="text-sm text-muted-foreground">No phone is paired yet.</p>
         ) : (
-          <ul className="flex flex-col divide-y rounded-md border">
+          <ul
+            className={
+              inApp
+                ? 'flex flex-col divide-y divide-border/60 rounded-xl bg-muted/50'
+                : 'flex flex-col divide-y rounded-md border'
+            }
+          >
             {data.devices.map((d) => (
               <li key={d.id} className="flex items-center gap-3 p-3">
                 <div className="min-w-0 flex-1">

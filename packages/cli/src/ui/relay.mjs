@@ -2,7 +2,9 @@
 // tool, `approve`, and passes each call to the UI server and the developer's answer back. It applies no
 // policy: it reads no task progress or config. A folderless chat (the desktop app) also lists `request_project`
 // (SHIPLINE_UI_RELAY_TOOLS names it), which goes to its own URL (SHIPLINE_UI_PROJECT_URL) and answers with
-// { result: 'created' | 'declined' | 'unavailable' }. Node 20+, no dependencies.
+// { result: 'created' | 'declined' | 'unavailable' }. A chat in an app repo lists `commit_workflow` instead (it goes to
+// SHIPLINE_UI_WORKFLOW_URL; the user sees the files and confirms) and gets back "created PR <url>", "cancelled" or the error.
+// Node 20+, no dependencies.
 //
 // The wait uses node:http with no timeout, because the built-in global request API stops waiting for response
 // headers after 300 s and a developer may take longer than that to answer.
@@ -42,9 +44,16 @@ const REQUEST_PROJECT_TOOL = {
   },
 };
 
+const COMMIT_WORKFLOW_TOOL = {
+  name: 'commit_workflow',
+  description:
+    'Asks the user to commit the Shipline workflow to this repo, so teammates who use Claude Code in a terminal get it too. The user sees the files first and confirms; the workflow goes on a branch and a pull request. Returns "created PR <url>", "cancelled", or the error.',
+  inputSchema: { type: 'object', properties: {} },
+};
+
 const UNAVAILABLE = { result: 'unavailable' };
 
-// The tools this relay lists: `approve` always, `request_project` when SHIPLINE_UI_RELAY_TOOLS names it.
+// The tools this relay lists: `approve` always, `request_project` or `commit_workflow` when SHIPLINE_UI_RELAY_TOOLS names it.
 const toolNames = (env = process.env) =>
   String(env.SHIPLINE_UI_RELAY_TOOLS || 'approve')
     .split(',')
@@ -152,11 +161,33 @@ export function askProject(
   });
 }
 
+// POSTs the commit_workflow call; resolves with { result, prUrl?, message? }, 'unavailable' when the UI can't be reached.
+export function askWorkflow(
+  args,
+  url = process.env.SHIPLINE_UI_WORKFLOW_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return askProject(args, url, secret);
+}
+
+// What the commit_workflow tool answers Claude with.
+export function workflowText(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.result === 'created') return a.prUrl ? `created PR ${a.prUrl}` : a.message || 'created';
+  if (a.result === 'cancelled') return 'cancelled';
+  return a.message || 'The workflow could not be committed from here.';
+}
+
 const reply = (id, result) => ({ jsonrpc: '2.0', id, result });
 const failure = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
 // One JSON-RPC message in, the response out (null for a notification).
-export async function handleMessage(msg, ask = askUi, askAboutProject = askProject) {
+export async function handleMessage(
+  msg,
+  ask = askUi,
+  askAboutProject = askProject,
+  askAboutWorkflow = askWorkflow,
+) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg))
     return failure(null, -32600, 'Invalid Request');
   const hasId = msg.id !== undefined && msg.id !== null;
@@ -176,6 +207,7 @@ export async function handleMessage(msg, ask = askUi, askAboutProject = askProje
         tools: [
           APPROVE_TOOL,
           ...(toolNames().includes('request_project') ? [REQUEST_PROJECT_TOOL] : []),
+          ...(toolNames().includes('commit_workflow') ? [COMMIT_WORKFLOW_TOOL] : []),
         ],
       });
     case 'tools/call': {
@@ -183,6 +215,14 @@ export async function handleMessage(msg, ask = askUi, askAboutProject = askProje
       if (p.name === 'request_project' && toolNames().includes('request_project')) {
         const answer = await askAboutProject(p.arguments || {});
         return reply(msg.id, { content: [{ type: 'text', text: JSON.stringify(answer) }] });
+      }
+      if (p.name === 'commit_workflow' && toolNames().includes('commit_workflow')) {
+        const answer = await askAboutWorkflow(p.arguments || {});
+        const fine = answer && (answer.result === 'created' || answer.result === 'cancelled');
+        return reply(msg.id, {
+          content: [{ type: 'text', text: workflowText(answer) }],
+          ...(fine ? {} : { isError: true }),
+        });
       }
       if (p.name !== 'approve') return failure(msg.id, -32602, `Unknown tool: ${p.name}`);
       const answer = await ask(p.arguments || {});

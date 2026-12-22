@@ -51,7 +51,7 @@ export type Item =
   | ActivityItem
   /** "Worked for 32s": the end of a finished turn that ran tools. `groupIds` are that turn's activity groups. */
   | { kind: 'worked'; id: string; durationMs: number; groupIds: string[] }
-  | { kind: 'notice'; id: string; level: NoticeLevel; text: string }
+  | { kind: 'notice'; id: string; level: NoticeLevel; text: string; resetAt?: string | null }
   /** A compact summary: shown as a collapsed "Conversation compacted" notice. */
   | { kind: 'compact'; id: string; text: string };
 
@@ -106,6 +106,25 @@ export function mcpServerLabel(toolName: string): string {
   );
 }
 
+// Shipline's own tools (the relay's MCP server) read as what they did, never as their internal names.
+const SHIPLINE_TOOL_LABELS: Record<string, string> = {
+  mcp__shipline_ui__request_project: 'Asked to create a project',
+  mcp__shipline_ui__commit_workflow: 'Asked to commit the workflow',
+};
+
+const spaced = (s: string) => s.replace(/[_-]+/g, ' ').trim();
+
+/**
+ * The label of a tool row: Shipline's own tools read as what they did, any other `mcp__<server>__<tool>` as "<tool>
+ * (<server>)" with the underscores turned into spaces, and every other tool by its name.
+ */
+export function toolLabel(name: string): string {
+  const own = SHIPLINE_TOOL_LABELS[name];
+  if (own) return own;
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? `${spaced(m[2])} (${spaced(m[1])})` : name;
+}
+
 /** A group of tool calls. `kinds` keep the order each first appeared in; `flags` list the blocked or denied outcomes. */
 export interface ActivityItem {
   kind: 'activity';
@@ -123,12 +142,25 @@ export interface ActivityItem {
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : `${n} ${many}`);
 
+/** Longest command a "Ran <command>" phrase names. */
+const COMMAND_CHARS = 60;
+
+/** The first line of a finished Bash call's command, cut to 60 characters ("npm test"); '' when it has none or is unfinished. */
+function finishedCommand(t: ToolItem): string {
+  if (!t.result || !isRec(t.input)) return '';
+  const line = (asStr(t.input.command) ?? '').split('\n')[0].trim();
+  return line.length > COMMAND_CHARS ? `${line.slice(0, COMMAND_CHARS - 1)}…` : line;
+}
+
 const editedPath = (input: unknown): string => {
   if (!isRec(input)) return '';
   return asStr(input.file_path) ?? asStr(input.notebook_path) ?? '';
 };
 
-/** "Ran 3 commands, edited 2 files": one phrase per kind in the order they first appear, joined with commas. */
+/**
+ * "Ran 3 commands, edited 2 files": one phrase per kind in the order they first appear, joined with commas. A single finished
+ * command names itself ("Ran npm test") instead of "Ran a command".
+ */
 export function summarizeTools(tools: ToolItem[]): { kinds: string[]; summary: string } {
   const order: string[] = [];
   const count = new Map<string, number>();
@@ -136,8 +168,9 @@ export function summarizeTools(tools: ToolItem[]): { kinds: string[]; summary: s
   const names = new Map<string, string>();
   for (const t of tools) {
     const kind = kindOfTool(t.name);
-    const key =
-      kind === 'mcp'
+    const key = SHIPLINE_TOOL_LABELS[t.name]
+      ? `shipline:${t.name}`
+      : kind === 'mcp'
         ? `mcp:${mcpServerLabel(t.name)}`
         : kind === 'other'
           ? `other:${t.name}`
@@ -153,11 +186,16 @@ export function summarizeTools(tools: ToolItem[]): { kinds: string[]; summary: s
   }
   const phrases = order.map((key) => {
     const n = count.get(key) ?? 1;
-    if (key === 'command') return `Ran ${plural(n, 'a command', 'commands')}`;
+    if (key === 'command') {
+      const only =
+        n === 1 ? finishedCommand(tools.find((t) => kindOfTool(t.name) === 'command')!) : '';
+      return only ? `Ran ${only}` : `Ran ${plural(n, 'a command', 'commands')}`;
+    }
     if (key === 'edit') return `Edited ${plural(files.get(key)?.size ?? n, 'a file', 'files')}`;
     if (key === 'read') return `Read ${plural(n, 'a file', 'files')}`;
     if (key === 'web') return 'Searched the web';
     if (key === 'agent') return `Ran ${plural(n, 'an agent', 'agents')}`;
+    if (key.startsWith('shipline:')) return SHIPLINE_TOOL_LABELS[key.slice('shipline:'.length)];
     return `Used ${names.get(key)}`;
   });
   const summary = phrases
@@ -335,7 +373,13 @@ export function buildItems(
         }
         break;
       case 'notice':
-        out.push({ kind: 'notice', id: `e${e.pos}`, level: e.level, text: e.text });
+        out.push({
+          kind: 'notice',
+          id: `e${e.pos}`,
+          level: e.level,
+          text: e.text,
+          resetAt: e.resetAt,
+        });
         break;
       case 'compact':
         out.push({ kind: 'compact', id: `e${e.pos}`, text: e.text });

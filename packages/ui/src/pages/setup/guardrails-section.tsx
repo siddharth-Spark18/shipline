@@ -4,6 +4,7 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { useIsApp } from '@/lib/desktop';
 import type { ConfigModel } from '@/lib/types';
 
 const README_URL = 'https://github.com/siddharth-Spark18/shipline/blob/main/docs/guardrails.md';
@@ -44,7 +45,7 @@ const RAILS: { id: string; name: string; description: string; fallback: Level }[
   {
     id: 'read_credentials',
     name: 'Read credential files',
-    description: "The Read tool on those same files (needs Read in the hook's matcher).",
+    description: 'The Read tool on those same files.',
     fallback: 'ask',
   },
   {
@@ -135,6 +136,7 @@ export function GuardrailsSection({
   readOnly: boolean;
   onChange: (model: ConfigModel) => void;
 }) {
+  const inApp = useIsApp();
   if (!model) {
     return (
       <Alert variant="destructive">
@@ -155,7 +157,8 @@ export function GuardrailsSection({
 
   return (
     <div className="@container flex flex-col gap-4">
-      <h2 className="text-base font-semibold">Guardrails</h2>
+      {/* In the app the Workflow tab says it. */}
+      {!inApp && <h2 className="text-base font-semibold">Guardrails</h2>}
       <Alert>
         <AlertTitle>Defence in depth</AlertTitle>
         <AlertDescription>
@@ -177,7 +180,13 @@ export function GuardrailsSection({
         title="Rails"
         description="Deny refuses the call. Ask shows Claude Code's own permission prompt. Off turns the rail off. They apply in every step, with or without a task."
       >
-        <ul className="divide-y rounded-md border">
+        <ul
+          className={
+            inApp
+              ? 'divide-y divide-border/60 rounded-lg bg-background'
+              : 'divide-y rounded-md border'
+          }
+        >
           {RAILS.map((r) => {
             const raw = model.rails?.[r.id];
             const value: Level = isLevel(raw) ? raw : r.fallback;

@@ -1,7 +1,19 @@
 // Chat API handlers (served under /api/repos/:repoId): GET/POST /api/chats, GET /api/chats/<id>, <id>/message, /stop, /interrupt, /kill, /continue,
-// <id>/events (catch-up and older entries), <id>/anchors, <id>/agents, <id>/agents/<agentId>, <id>/images/<ref>, <id>/queue (PUT, DELETE), plus
+// <id>/events (catch-up and older entries), <id>/anchors, <id>/agents, <id>/agents/<agentId>, <id>/images/<ref>,
+// <id>/attachments/<uploadId>/<name>, <id>/queue (PUT, DELETE), plus POST /api/attachments (an upload),
 // /api/chat/commands, /api/chat/controls and /api/trust.
 // Node 20+, no dependencies.
+import { readFileSync } from 'node:fs';
+import {
+  MAX_FILE_BYTES,
+  checkInlineFile,
+  checkInlineTotals,
+  classify,
+  cleanupPending,
+  resolveChatFile,
+  savePending,
+  takePending,
+} from './attachments.mjs';
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
 import { listCommands } from './commands.mjs';
 import { readDefaults, validateControls } from './controls.mjs';
@@ -15,6 +27,7 @@ import { hasUncommitted } from './worktrees.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { setMachineCommands } from '../machine.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
+import { readTaskOutput } from './background-tasks.mjs';
 import { readTranscriptImage } from './transcript.mjs';
 import { setScratchTitle } from './scratch-chats.mjs';
 
@@ -47,6 +60,27 @@ function parseImages(images) {
     if ((data.length / 4) * 3 - pad > MAX_IMAGE_BYTES) throw badImage(`${at}: larger than 5 MB`);
     return { media_type: img.media_type, data };
   });
+}
+
+// `files` from a request body (upload ids of unsent files) -> [{ id, name, size, kind, ... }] (empty when absent). Throws 400
+// bad-file for an unknown id or one uploaded for another context, and (a chat without a folder, whose files travel inside
+// the message) 413 inline-limit when the chat would carry too much. `chatId` is the chat that sends them.
+function parseFiles(app, files, chatId) {
+  if (files === undefined || files === null) return [];
+  const list = takePending(files, [app.id, app.worktreeOf]);
+  if (list.length && app.projectMode === 'scratch') {
+    const known = chatId ? getChat(app.repo.root, chatId) : null;
+    checkInlineTotals(list, known && known.inline_bytes);
+  }
+  return list;
+}
+
+const ids = (list) => list.map((f) => f.id);
+
+// The text of a download's Content-Disposition: an ASCII fallback plus the real name (RFC 5987).
+function dispositionOf(name) {
+  const ascii = name.replace(/[^\x20-\x7e]|["\\%]/g, '_');
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 
 const PAGE_MAX = 1000;
@@ -89,8 +123,8 @@ function requireChat(app, id) {
 }
 
 // 412 claude-missing / claude-too-old / claude-signed-out, with the matching notice.
-async function requireClaude() {
-  const h = await claudeHealth(MIN_CLAUDE_VERSION);
+async function requireClaude(app) {
+  const h = await claudeHealth(MIN_CLAUDE_VERSION, { desktop: app.desktop });
   if (!h.installed) throw new HttpError(412, 'claude-missing', h.guidance);
   if (!h.meetsMinVersion)
     throw new HttpError(412, 'claude-too-old', h.guidance, {
@@ -117,8 +151,8 @@ export function worktreeNote({ root, branch, copied = [], headFallback = false }
 
 export function routes(app) {
   const root = app.repo.root;
-  // `commands.dev` of this project, read now ('' when unset or unreadable): the app's override (desktop app only), then
-  // machine.json (machine projects), then the repo's config.yml.
+  // `commands.dev` of this project, read now ('' when unset or unreadable): machine.json (machine projects) or the repo's
+  // config.yml.
   const devCommand = () => devServer.devCommandOf(app);
   // The Preview tab's view of a chat's dev server: 'none' when nothing runs and no command is configured.
   const devView = (chatId) => {
@@ -126,8 +160,6 @@ export function routes(app) {
     const st = devServer.status(chatId);
     return {
       command,
-      // The app-local dev command (desktop app, committed repos), for Setup's "overridden in this app" note.
-      override: app.desktop && app.repo.mode !== 'machine' ? devServer.readDevOverride(root) : '',
       ...st,
       state: st.state === 'stopped' && !command ? 'none' : st.state,
     };
@@ -139,7 +171,7 @@ export function routes(app) {
       throw new HttpError(409, 'chat-active', 'A chat is already active here.', {
         chatId: activeId,
       });
-    return requireClaude();
+    return requireClaude(app);
   };
 
   // Resumes an ended chat (POST /continue, and "Address them" on an ended chat). `sendQueued`: the message queued before the
@@ -158,10 +190,10 @@ export function routes(app) {
 
   // A chat is already running in this checkout: the new one gets a worktree of its own (projects.mjs), unless that
   // isn't possible, which is today's 409 chat-active.
-  async function startInWorktree(body, images) {
+  async function startInWorktree(body, images, files, controls) {
     const chatId = app.chats.activeId();
     try {
-      return await app.startWorktreeChat({ message: body.message, images });
+      return await app.startWorktreeChat({ message: body.message, images, files, controls });
     } catch (e) {
       if (e instanceof HttpError && e.code === 'worktree-unavailable')
         throw new HttpError(409, 'chat-active', 'A chat is already active here.', { chatId });
@@ -196,10 +228,16 @@ export function routes(app) {
         if (!body || typeof body.message !== 'string')
           throw new HttpError(400, 'bad-request', 'message is required');
         const images = parseImages(body.images);
-        if (!body.message.trim() && images.length === 0)
+        const files = parseFiles(app, body.files, app.scratchChatId);
+        if (!body.message.trim() && images.length === 0 && files.length === 0)
           throw new HttpError(400, 'bad-request', 'message is required');
+        // The New chat screen's picks (model, effort, mode); the Settings defaults fill the rest.
+        const controls =
+          body.controls === undefined || body.controls === null
+            ? undefined
+            : validateControls(body.controls, readDefaults(root).models);
         app.repo.requireWritable();
-        const health = await requireClaude();
+        const health = await requireClaude(app);
         // A folderless chat: its first message starts the chat the app already listed, under that id, in its own folder
         // (no worktree, no second chat).
         if (app.projectMode === 'scratch') {
@@ -209,13 +247,19 @@ export function routes(app) {
             id: app.scratchChatId,
             message: body.message,
             images,
+            files: ids(files),
+            controls,
             claudeVersion: health.version,
           });
-          setScratchTitle(app.scratchChatId, body.message);
+          setScratchTitle(
+            app.scratchChatId,
+            body.message,
+            files.length ? files[0].name : undefined,
+          );
           app.changed();
           return { id, repoId: app.id };
         }
-        if (app.chats.activeId()) return startInWorktree(body, images);
+        if (app.chats.activeId()) return startInWorktree(body, images, ids(files), controls);
         // The checkout holds another task's uncommitted work: the new chat gets a worktree so the two don't mix.
         // `inCheckout` (Resume on an unfinished task) means the chat is meant to continue that work right here. When a
         // worktree can't be made, the chat starts in the checkout as before.
@@ -226,7 +270,12 @@ export function routes(app) {
           (await hasUncommitted(root))
         ) {
           try {
-            return await app.startWorktreeChat({ message: body.message, images });
+            return await app.startWorktreeChat({
+              message: body.message,
+              images,
+              files: ids(files),
+              controls,
+            });
           } catch (e) {
             if (
               !(e instanceof HttpError) ||
@@ -239,13 +288,15 @@ export function routes(app) {
           const id = await app.chats.start({
             message: body.message,
             images,
+            files: ids(files),
+            controls,
             claudeVersion: health.version,
           });
           return { id, repoId: app.id };
         } catch (e) {
           // Another request got in first: this one is "a chat started while another is active".
           if (e instanceof HttpError && e.code === 'chat-active' && app.chats.activeId())
-            return startInWorktree(body, images);
+            return startInWorktree(body, images, ids(files), controls);
           throw e;
         }
       },
@@ -347,6 +398,35 @@ export function routes(app) {
       },
     },
     {
+      // The chat's background commands (from its own Claude session file), newest first: { tasks }.
+      method: 'GET',
+      path: '/api/chats/:id/background',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        app.chats.background.activity(params.id); // a running task keeps this list live over SSE from now on
+        return { tasks: app.chats.background.list(params.id) };
+      },
+    },
+    {
+      // One background task's output, last 256 KB: ?since=<byte offset> asks only for what came after it. The file is the
+      // one the chat's own session file named, and only when it is a Claude task output in a temp folder.
+      method: 'GET',
+      path: '/api/chats/:id/background/:taskId/output',
+      handler: ({ params, url }) => {
+        requireChat(app, params.id);
+        const task = app.chats.background.find(params.id, params.taskId);
+        if (!task) throw new HttpError(404, 'not-found', 'No such background task');
+        const out = readTaskOutput(task, { since: intParam(url, 'since') ?? 0 });
+        if (!out)
+          throw new HttpError(
+            403,
+            'not-a-task-output',
+            'That is not a background task output file',
+          );
+        return out;
+      },
+    },
+    {
       // One image of the chat: `t:<message uuid>:<index>` from the transcript, `l:<pos>:<index>` sent live.
       method: 'GET',
       path: '/api/chats/:id/images/:ref',
@@ -363,6 +443,42 @@ export function routes(app) {
       },
     },
     {
+      // An upload (any file Claude can read besides an image): the raw bytes, ?name=<file name>. It waits unsent under the
+      // data folder until a message carries its id in `files`. -> { id, name, size, kind: 'pdf' | 'notebook' | 'text' }
+      method: 'POST',
+      path: '/api/attachments',
+      raw: true,
+      maxBody: MAX_FILE_BYTES,
+      handler: ({ body, url }) => {
+        app.repo.requireWritable();
+        const name = url.searchParams.get('name');
+        if (!name) throw new HttpError(400, 'bad-request', 'name is required');
+        const kind = classify(name, body);
+        if (app.projectMode === 'scratch') checkInlineFile({ kind, size: body.length });
+        cleanupPending();
+        return savePending({ context: app.id, name, buf: body, kind });
+      },
+    },
+    {
+      // One attached file of the chat, as a download (never shown in the page's own origin).
+      method: 'GET',
+      path: '/api/chats/:id/attachments/:uploadId/:name',
+      handler: ({ params, res }) => {
+        requireChat(app, params.id);
+        const f = resolveChatFile(params.id, params.uploadId, params.name);
+        if (!f) throw new HttpError(404, 'not-found', 'That file is no longer there.');
+        const data = readFileSync(f.file);
+        res.writeHead(200, {
+          'Content-Type': f.type,
+          'Content-Length': data.length,
+          'Content-Disposition': dispositionOf(f.name),
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'private, no-store',
+        });
+        res.end(data);
+      },
+    },
+    {
       method: 'PUT',
       path: '/api/chats/:id/queue',
       maxBody: MAX_IMAGE_BODY,
@@ -374,9 +490,14 @@ export function routes(app) {
         if (body.id !== undefined && !Number.isInteger(body.id))
           throw new HttpError(400, 'bad-request', 'id must be an integer');
         const images = parseImages(body.images);
-        if (!body.text.trim() && images.length === 0)
+        const files = parseFiles(app, body.files, params.id);
+        if (!body.text.trim() && images.length === 0 && files.length === 0)
           throw new HttpError(400, 'bad-request', 'text is required');
-        return app.chats.setQueue(params.id, { text: body.text, images }, body.id);
+        return app.chats.setQueue(
+          params.id,
+          { text: body.text, images, files: ids(files) },
+          body.id,
+        );
       },
     },
     {
@@ -398,9 +519,10 @@ export function routes(app) {
         if (!body || typeof body.text !== 'string')
           throw new HttpError(400, 'bad-request', 'text is required');
         const images = parseImages(body.images);
-        if (!body.text.trim() && images.length === 0)
+        const files = parseFiles(app, body.files, params.id);
+        if (!body.text.trim() && images.length === 0 && files.length === 0)
           throw new HttpError(400, 'bad-request', 'text is required');
-        app.chats.send(params.id, body.text, images);
+        app.chats.send(params.id, body.text, images, ids(files));
         return { ok: true };
       },
     },
@@ -474,7 +596,7 @@ export function routes(app) {
     },
     {
       // Starts Preview with a command the user confirmed in the "Claude wants to start the dev server" card. With `save`, the
-      // command is remembered: in machine.json (machine projects) or the app-local override (desktop app, committed repos).
+      // command is remembered in machine.json (machine projects).
       // A committed repo in the browser UI saves into config.yml through Setup's own save, which the client does.
       method: 'POST',
       path: '/api/chats/:id/dev/command',
@@ -503,7 +625,7 @@ export function routes(app) {
           if (target === 'machine') {
             setMachineCommands(root, { commands: { dev: command } });
             app.repo.reloadConfig();
-          } else if (target === 'app') devServer.writeDevOverride(root, command);
+          }
         }
         return devView(params.id);
       },
@@ -511,9 +633,8 @@ export function routes(app) {
     {
       method: 'GET',
       path: '/api/dev/override',
-      handler: () => ({
-        override: app.desktop && app.repo.mode !== 'machine' ? devServer.readDevOverride(root) : '',
-      }),
+      // The app-local override is gone (4.1.0): always empty, so an older screen's note finds nothing.
+      handler: () => ({ override: '' }),
     },
     {
       // Removes the app-local dev command override (Setup, Commands).

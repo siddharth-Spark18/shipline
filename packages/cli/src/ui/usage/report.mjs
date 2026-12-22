@@ -202,11 +202,16 @@ function passes(x, f) {
 }
 
 // The requests and tool calls in the range that match the filters. `toolMode` (a tool or target grouping or filter) means the
-// unit is a tool call; a tool call is in the range at the moment of the request that made it.
-export function selectFacts(prep, { range = '7d', now = Date.now(), filters = {} } = {}) {
+// unit is a tool call; a tool call is in the range at the moment of the request that made it. `from` and `until` replace the
+// range's own bounds (the start of the range, `now`): the "vs previous" window uses them.
+export function selectFacts(
+  prep,
+  { range = '7d', now = Date.now(), filters = {}, from, until } = {},
+) {
   const f = cleanFilters(filters);
-  const since = rangeStart(range, now);
-  const inRange = (t) => t >= since && t <= now;
+  const since = from ?? rangeStart(range, now);
+  const end = until ?? now;
+  const inRange = (t) => t >= since && t <= end;
   const rows = [];
   const tools = [];
   for (const s of prep.sessions) {
@@ -342,9 +347,22 @@ const costOrder = (a, b) => {
   return totalTokens(b.totals) - totalTokens(a.totals);
 };
 
-// explore(prep, { range, group, filters, now }) -> { range, group, filters, totals, trend, rows }.
+// The window just before the range, of the same elapsed span: the range's start and `now`, each moved back by the range's
+// length in calendar days (Today at 10am -> yesterday 00:00-10:00). null for `all`.
+export function previousWindow(range, now) {
+  if (!DAYS[range]) return null;
+  const back = (t) => {
+    const d = new Date(t);
+    d.setDate(d.getDate() - DAYS[range]);
+    return d.getTime();
+  };
+  return { from: back(rangeStart(range, now)), until: back(now) };
+}
+
+// explore(prep, { range, group, filters, now }) -> { range, group, filters, totals, previous, trend, rows }.
 //   rows    one per group, most expensive first: { key, label, context?, repoId?, slug?, sessionId?, totals, toolCalls,
 //           requests, runs? (agent), errors? and estResultTokens? (tool, target), drill, open }
+//   previous the totals of the window just before the range (previousWindow), over the same filters and unit; null for `all`
 //   trend   [{ date, ...totals }] for every day of the range (for `all`, from the first day with usage)
 // Grouping by tool or target (or filtering by either) counts tool calls: a request that made k calls gives each 1/k of its
 // tokens and cost. Everything else counts requests. `totals` is over the same facts as the rows, so nothing is counted twice.
@@ -419,7 +437,16 @@ export function explore(
     if (first) pushDays(trend, days, new Date(`${first}T12:00:00`).getTime(), now);
   } else pushDays(trend, days, rangeStart(r, now), now);
 
-  return { range: r, group: g, filters: f, totals: finishTotals(all), trend, rows: out };
+  let previous = null;
+  const win = previousWindow(r, now);
+  if (win) {
+    const before = selectFacts(prep, { range: r, now, filters: f, ...win });
+    const acc = newAcc();
+    for (const x of toolMode ? before.tools : before.rows) add(acc, x);
+    previous = finishTotals(acc);
+  }
+
+  return { range: r, group: g, filters: f, totals: finishTotals(all), previous, trend, rows: out };
 }
 
 // Every day from `from`'s to `to`'s, compared by date: `from` may be a day's noon (the all range starts there to step clear

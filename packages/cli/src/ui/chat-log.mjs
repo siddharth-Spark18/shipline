@@ -3,7 +3,7 @@
 // live stream-json events share this one shape, so a browser tab only has to fold entries in `pos` order.
 // Node 20+, no dependencies.
 import crypto from 'node:crypto';
-import { toolResultText } from './stream.mjs';
+import { isUsageLimit, toolResultText } from './stream.mjs';
 
 // The last this-many entries stay in memory; older positions are read from the transcript again on demand.
 export const MEMORY_ENTRIES = 2000;
@@ -13,7 +13,6 @@ const RESULT_TEXT_CAP = 20_000;
 export const DENIED_TEXT = 'Denied by the developer in Shipline UI';
 export const INTERRUPTED_TEXT = '[Request interrupted by user]';
 export const INTERRUPTED_NOTICE = 'Interrupted';
-const USAGE_LIMIT = /usage limit|limit reached|rate limit/i;
 
 const isRec = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const asStr = (v) => (typeof v === 'string' ? v : undefined);
@@ -50,7 +49,7 @@ export const capText = (s) =>
 //   { type: 'text', text, streaming?: true, done?: boolean, msgId? }
 //   { type: 'tool_use', id, name, input }
 //   { type: 'tool_result', toolUseId, text, isError, outcome?: 'blocked' | 'denied' }
-//   { type: 'notice', level, text }
+//   { type: 'notice', level, text }                           level 'usage-limit' also carries `resetAt` (ISO or null)
 //   { type: 'compact', text }                                 a compact summary
 //   { type: 'result', result: { costUsd?, durationMs?, turns?, inputTokens?, outputTokens?, isError } }
 //   { type: 'tools_cancelled', ids }
@@ -61,10 +60,16 @@ export const capText = (s) =>
 // ver is their pos. Besides the entries in memory the log keeps two small totals over the whole chat, memory or not:
 // `anchors()` (every user message: { id, label, at }, `id` being the timeline's `e<pos>`) and `activeMs` (the sum of
 // every turn's duration).
+//
+// `usageLimit` ({ at, text, resetAt }, the chat's saved record of its last usage-limit hit) puts the `usage-limit` notice
+// back into a log rebuilt from the transcript, which never sees the result event: at the end of the turn that was
+// running at `at` (after the last user message sent at or before it), or at the end when no message has a time.
 export function createChatLog({
-  history = [],
+  history: transcript = [],
+  usageLimit = null,
   epoch = crypto.randomBytes(6).toString('hex'),
 } = {}) {
+  const history = withUsageLimit(transcript, usageLimit);
   let entries = []; // the last MEMORY_ENTRIES entries, in pos order
   let first = 1; // pos of entries[0]
   let version = 0;
@@ -193,6 +198,28 @@ export function createChatLog({
     image: (ref) => images.get(ref) || null,
   };
   return log;
+}
+
+function withUsageLimit(history, rec) {
+  if (!isRec(rec) || typeof rec.text !== 'string' || !rec.text) return history;
+  const notice = {
+    type: 'notice',
+    level: 'usage-limit',
+    text: rec.text,
+    resetAt: typeof rec.resetAt === 'string' ? rec.resetAt : null,
+  };
+  const t = Date.parse(rec.at);
+  let last = -1;
+  if (Number.isFinite(t))
+    history.forEach((h, i) => {
+      if (h.type === 'user' && typeof h.at === 'string' && Date.parse(h.at) <= t) last = i;
+    });
+  let insertAt = history.length;
+  if (last >= 0) {
+    const next = history.findIndex((h, i) => i > last && h.type === 'user');
+    if (next >= 0) insertAt = next;
+  }
+  return [...history.slice(0, insertAt), notice, ...history.slice(insertAt)];
 }
 
 // ---------- live events -> entries ----------
@@ -375,12 +402,12 @@ export function createFolder(log, { onAgentActivity } = {}) {
   function result(out, ev) {
     const text = asStr(ev.result) ?? '';
     const isError = ev.is_error === true || (asStr(ev.subtype) ?? '').startsWith('error');
-    // The usage-limit message is already Claude's own text and the server's banner; any other error text that
+    // The usage-limit message is its own `usage-limit` notice (chat.mjs annotate); any other error text that
     // repeats the last assistant text is not shown twice.
     const lastText = log.findLast((e) => e.type === 'text');
     const repeated = Boolean(lastText) && lastText.text.trim() === text.trim();
     if (isError && text) {
-      if (!USAGE_LIMIT.test(text) && !repeated) notice(out, 'info', text);
+      if (!isUsageLimit(text) && !repeated) notice(out, 'info', text);
     } else if (isError) {
       // The result that follows an interrupt has no text and nothing to report beyond the notice before it.
       const prev = log.last();
@@ -407,6 +434,17 @@ export function createFolder(log, { onAgentActivity } = {}) {
       const out = [];
       for (const n of notices)
         if (n.kind === 'reminder' || n.kind === 'notice') notice(out, n.kind, n.text);
+        else if (n.kind === 'usage-limit')
+          out.push(
+            wire(
+              log.append({
+                type: 'notice',
+                level: 'usage-limit',
+                text: n.text,
+                resetAt: n.resetAt ?? null,
+              }),
+            ),
+          );
       // Sub-agent traffic (parent_tool_use_id set) stays out of the main timeline.
       const sidechain = ev.parent_tool_use_id != null;
       if (sidechain) agentTouched = true;

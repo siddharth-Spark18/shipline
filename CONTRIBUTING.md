@@ -24,8 +24,13 @@ record the new template hashes. When a rules template changes, also keep the old
 macOS and Windows) are skipped when a PR changes no CLI or UI code, and `ci` still passes. The publish workflow
 requires the tag commit to be on `main` and its merged PR's `ci` check to have succeeded.
 
-**Releasing.** Bump the version in `packages/cli/package.json`, add a `## [<version>]` entry to
-`packages/cli/CHANGELOG.md`, run the hash script, commit, then push a tag `v<version>` (for example `v1.0.0`).
+**Releasing the desktop app.** Bump the version in `packages/desktop/package.json`, add a `## [<version>]` entry to
+`packages/desktop/CHANGELOG.md`, merge, then push a tag `v<version>` (for example `v4.1.0`).
+`.github/workflows/desktop.yml` checks that the tag equals `v` + the desktop package version, builds the .dmg, runs the
+smoke test and attaches the .dmg to the GitHub Release "Shipline <version>". It never publishes npm.
+
+**Releasing the CLI.** Bump the version in `packages/cli/package.json`, add a `## [<version>]` entry to
+`packages/cli/CHANGELOG.md`, run the hash script, commit, then push a tag `cli-v<version>` (for example `cli-v4.1.0`).
 `.github/workflows/publish.yml` checks that the tag matches the package version, that the CHANGELOG has the heading and
 that the hashes are recorded, and publishes `@forgeyard/shipline` to npm through **trusted publishing** (GitHub's OIDC
 identity, no npm token stored anywhere; the package's Settings → Trusted publishing on npmjs.com names this repo and

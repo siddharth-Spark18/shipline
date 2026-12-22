@@ -16,7 +16,8 @@ const INFORMATIONAL_PREFIX = /^[A-Za-z]+(?::[^\s:]+)? says: /;
 const FAIL_OPEN_PATTERN = /^Shipline: ignoring a problem and continuing without enforcement/;
 const LOST_TASK_PATTERN = /^Shipline: branch .* isn't tracking it/s;
 
-const USAGE_LIMIT = /(usage limit|rate limit|limit reached|5-hour limit|weekly limit)/i;
+const USAGE_LIMIT =
+  /(usage limit|rate limit|limit reached|5-hour limit|weekly limit|hit your [\w -]*limit)/i;
 
 // { ok: true, event } | { ok: false, error, line } | { skip: true } for a blank line.
 export function parseLine(line) {
@@ -35,11 +36,13 @@ export function parseLine(line) {
 
 // The line written to stdin with --input-format stream-json. Image blocks come first, then the text block
 // (left out when the text is empty). `images` is [{ media_type, data }] with base64 data.
-export function userMessage(text, images = []) {
+// `documents` are ready `document` blocks (a folderless chat's attached files): they go after the images and before the text.
+export function userMessage(text, images = [], documents = []) {
   const content = images.map((i) => ({
     type: 'image',
     source: { type: 'base64', media_type: i.media_type, data: i.data },
   }));
+  content.push(...documents);
   if (text || content.length === 0) content.push({ type: 'text', text });
   return JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n';
 }
@@ -51,6 +54,85 @@ export const isResult = (e) => !!e && e.type === 'result';
 export function isUsageLimit(textOrEvent) {
   const text = typeof textOrEvent === 'string' ? textOrEvent : textOrEvent && textOrEvent.result;
   return typeof text === 'string' && USAGE_LIMIT.test(text);
+}
+
+// Claude's usage-limit text comes in two forms (the second seen in real session files, 2026-12):
+//   "<message>|<epoch seconds>"                                  (older builds; the test fixture)
+//   "You've hit your 5-hour limit · resets 5:40pm (Asia/Calcutta)"
+//   "You've hit your weekly limit · resets Dec 10 at 2:30am (Asia/Calcutta)"
+const EPOCH_FORM = /^([^]*?)\s*\|\s*(\d{9,13})\s*$/;
+const RESETS_FORM =
+  /resets\s+(?:([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})\s+at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)(?:\s*\(([A-Za-z0-9_+\-/]+)\))?/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+// The wall-clock fields of an instant in a time zone (undefined: this computer's). Throws RangeError for an unknown zone.
+function zonedParts(ms, zone) {
+  const f = new Intl.DateTimeFormat('en-US', {
+    ...(zone ? { timeZone: zone } : {}),
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  });
+  const p = {};
+  for (const part of f.formatToParts(new Date(ms))) p[part.type] = Number(part.value);
+  return p;
+}
+
+// The instant at which the wall clock of `zone` reads y-m-d h:min.
+function zonedToMs(y, m, d, h, min, zone) {
+  const wall = Date.UTC(y, m - 1, d, h, min);
+  let ms = wall;
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(ms, zone);
+    const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+    ms += wall - shown;
+  }
+  return ms;
+}
+
+// -> { text, resetAt }: `text` is the message without any `|epoch` part; `resetAt` is an ISO time, or null when neither
+// form parses (the text is then shown as is). The "resets 5:40pm (zone)" form is the next such time after `atMs`.
+export function parseUsageLimit(raw, atMs = Date.now()) {
+  const full = String(raw ?? '');
+  const epoch = EPOCH_FORM.exec(full);
+  if (epoch) {
+    const n = Number(epoch[2]);
+    const ms = n < 1e11 ? n * 1000 : n;
+    const text = epoch[1].trim();
+    return {
+      text: text || full.trim(),
+      resetAt: Number.isFinite(ms) ? new Date(ms).toISOString() : null,
+    };
+  }
+  const text = full.trim();
+  const m = RESETS_FORM.exec(text);
+  if (!m) return { text, resetAt: null };
+  let hour = Number(m[3]) % 12;
+  if (m[5].toLowerCase() === 'pm') hour += 12;
+  const minute = m[4] ? Number(m[4]) : 0;
+  if (Number(m[3]) < 1 || Number(m[3]) > 12 || minute > 59) return { text, resetAt: null };
+  try {
+    const zone = m[6] || undefined;
+    const now = zonedParts(atMs, zone);
+    let ms;
+    if (m[1]) {
+      const month = MONTHS.indexOf(m[1].toLowerCase()) + 1;
+      if (!month) return { text, resetAt: null };
+      ms = zonedToMs(now.year, month, Number(m[2]), hour, minute, zone);
+      if (ms < atMs - 24 * 3600 * 1000)
+        ms = zonedToMs(now.year + 1, month, Number(m[2]), hour, minute, zone);
+    } else {
+      ms = zonedToMs(now.year, now.month, now.day, hour, minute, zone);
+      if (ms <= atMs) ms = zonedToMs(now.year, now.month, now.day + 1, hour, minute, zone);
+    }
+    return { text, resetAt: Number.isFinite(ms) ? new Date(ms).toISOString() : null };
+  } catch {
+    return { text, resetAt: null };
+  }
 }
 
 export function toolResultText(block) {

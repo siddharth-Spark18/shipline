@@ -95,7 +95,10 @@ const LOGIN_GUIDE =
   'Claude Code is not signed in. Run `claude` in a terminal and complete its login (Shipline never sees your Claude credentials).';
 
 // { installed, bin, version, loggedIn, meetsMinVersion, minVersion, guidance }
-export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
+const APP_LOGIN_GUIDE = 'Sign in to Claude in Settings > Accounts & tools.';
+
+// `desktop`: the app's server words the sign-in guidance for the app's own screen.
+export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION, { desktop = false } = {}) {
   const bin = findClaude();
   if (!bin) {
     return {
@@ -142,7 +145,9 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
   const guidance = !meets
     ? `Claude Code ${version} is older than the required ${minVersion}. Update it with \`claude update\`.`
     : !loggedIn
-      ? LOGIN_GUIDE
+      ? desktop
+        ? APP_LOGIN_GUIDE
+        : LOGIN_GUIDE
       : null;
   return {
     installed: true,
@@ -159,8 +164,15 @@ export async function claudeHealth(minVersion = MIN_CLAUDE_VERSION) {
 // The exact argv from the plan. A new chat passes --session-id, a continued one --resume (never
 // --fork-session). Throws if a forbidden flag is ever included.
 // `machine` ({ settings, pluginDir, systemPrompt }, settings may be null) is the machine setup of a project that has none
-// in its repo, else null.
-export function buildArgs({ sessionId, resume = false, mcpConfig, controls, machine = null }) {
+// in its repo, else null. `addDirs` are extra folders Claude may use (the chat's attachments folder).
+export function buildArgs({
+  sessionId,
+  resume = false,
+  mcpConfig,
+  controls,
+  machine = null,
+  addDirs = [],
+}) {
   const argv = [
     '-p',
     '--input-format',
@@ -180,6 +192,8 @@ export function buildArgs({ sessionId, resume = false, mcpConfig, controls, mach
     PERMISSION_TOOL,
     ...controlArgs(controls),
   ];
+  // The chat's attachments folder (and only that): Claude Code reads (and can write) files in it without asking.
+  for (const dir of addDirs) argv.push('--add-dir', dir);
   for (const a of argv) {
     if (FORBIDDEN_FLAGS.includes(a) || a === '--fork-session')
       throw new Error(`Refusing to pass ${a} to claude`);

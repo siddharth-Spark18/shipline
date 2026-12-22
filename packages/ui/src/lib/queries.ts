@@ -10,13 +10,16 @@ import {
   type UsageQuery,
 } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
+import { setServerIsApp } from '@/lib/desktop';
 import type {
   AccessIssue,
+  AppInfo,
   AllowedRules,
   AccountAction,
   AccountTool,
   AccountsEvent,
   AccountsStatus,
+  BackgroundTask,
   ChatAgent,
   ChatAnchor,
   ChatListItem,
@@ -218,6 +221,28 @@ export function useChatAgents(chatId: string | null) {
     queryFn: () => api.chatAgents(chatId as string),
     enabled: chatId !== null,
     staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** The chat's background commands, newest first. The SSE `background` event keeps it live; no polling here. */
+export function useChatBackground(chatId: string | null, enabled = true) {
+  return useQuery<{ tasks: BackgroundTask[] }>({
+    queryKey: queryKeys.chatBackground(chatId ?? ''),
+    queryFn: () => api.chatBackground(chatId as string),
+    enabled: chatId !== null && enabled,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** One folder of the checkout for the Files tab. */
+export function useFilesTree(dir: string, enabled = true) {
+  return useQuery({
+    queryKey: ['files-tree', getCurrentRepo() ?? '', dir] as const,
+    queryFn: () => api.filesTree(dir),
+    enabled,
+    staleTime: 5_000,
     retry: false,
   });
 }
@@ -465,6 +490,38 @@ export function useWorktrees(enabled = true) {
     staleTime: 15_000,
     enabled,
   });
+}
+
+/**
+ * GET /api/app-info, kept current by the `app-info` event: `app` (a phone paired to the app learns it here) and
+ * `usageLimitUntil`. A failed fetch leaves the CLI wording rather than blocking anything.
+ */
+export function useAppInfo() {
+  const query = useQuery<AppInfo>({
+    queryKey: queryKeys.appInfo,
+    queryFn: api.appInfo,
+    staleTime: Infinity,
+    retry: 1,
+  });
+  const app = query.data?.app;
+  useEffect(() => {
+    if (app !== undefined) setServerIsApp(app);
+  }, [app]);
+  return query.data ?? null;
+}
+
+/** When the app-wide usage limit resets (ISO), or null. It follows the clock: null once the time has passed. */
+export function useUsageLimitUntil(): string | null {
+  const until = useAppInfo()?.usageLimitUntil ?? null;
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!until) return;
+    const ms = Date.parse(until) - Date.now();
+    if (!(ms > 0)) return;
+    const t = setTimeout(() => tick((n) => n + 1), Math.min(ms + 500, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [until]);
+  return until && Date.parse(until) > Date.now() ? until : null;
 }
 
 /** GET /api/health: the machine and every project's health. Refreshed with the `projects` event. */

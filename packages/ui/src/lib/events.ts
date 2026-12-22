@@ -1,10 +1,13 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { getCurrentRepo, reportAccessIssue, usageQueryString, type UsageQuery } from '@/lib/api';
+import { setServerIsApp } from '@/lib/desktop';
 import { applyPalette, isPaletteId } from '@/lib/palette';
 import type {
   AccessEndedEvent,
+  AppInfo,
   ChatAgentsEvent,
+  ChatBackgroundEvent,
   BannerEvent,
   ChatEvent,
   AccountsEvent,
@@ -40,6 +43,8 @@ export const keysFor = (repoId: string) => ({
   chatAnchors: (id: string) => ['chat-anchors', repoId, id] as const,
   /** A chat's agents (the `agents` SSE event writes it). */
   chatAgents: (id: string) => ['chat-agents', repoId, id] as const,
+  /** A chat's background tasks (the `background` SSE event writes it). */
+  chatBackground: (id: string) => ['chat-background', repoId, id] as const,
   /** One agent's steps (loaded when its row is opened). */
   chatAgentSteps: (id: string, agentId: string) =>
     ['chat-agent-steps', repoId, id, agentId] as const,
@@ -80,6 +85,7 @@ export const queryKeys = {
   chat: (id: string) => cur().chat(id),
   chatAnchors: (id: string) => cur().chatAnchors(id),
   chatAgents: (id: string) => cur().chatAgents(id),
+  chatBackground: (id: string) => cur().chatBackground(id),
   chatAgentSteps: (id: string, agentId: string) => cur().chatAgentSteps(id, agentId),
   chatPr: (chatId: string) => cur().chatPr(chatId),
   file: (path: string, mode: string) => cur().file(path, mode),
@@ -98,6 +104,8 @@ export const queryKeys = {
   /** The desktop app's chats without a folder. */
   folderless: ['folderless-chats'] as const,
   health: ['health'] as const,
+  /** Whether the server is the desktop app's, and the app-wide usage limit (`app-info`). */
+  appInfo: ['app-info'] as const,
   /** The explorer's report for a view (range, grouping, filters); every usage query starts with 'usage'. */
   usage: (q: UsageQuery) => ['usage', 'report', usageQueryString(q)] as const,
   /** One task's usage, for the task panel and the task page. */
@@ -212,6 +220,9 @@ export function connectEvents(queryClient: QueryClient): () => void {
           'chat-anchors',
           'chat-agents',
           'chat-agent-steps',
+          'chat-background',
+          'chat-background-output',
+          'files-tree',
         ])
           void queryClient.invalidateQueries({ queryKey: [key] });
         void queryClient.invalidateQueries({ queryKey: queryKeys.projects });
@@ -227,6 +238,14 @@ export function connectEvents(queryClient: QueryClient): () => void {
       opened = true;
       delay = MIN_DELAY;
     };
+
+    // Whether this is the desktop app's server, and until when a usage limit holds (sent on connect and when it changes).
+    es.addEventListener('app-info', (e) => {
+      const data = parse<AppInfo>(e as MessageEvent);
+      if (!data) return;
+      queryClient.setQueryData(queryKeys.appInfo, data);
+      setServerIsApp(data.app);
+    });
 
     // The projects list (registration, state, waiting count, chat running).
     es.addEventListener('projects', (e) => {
@@ -392,6 +411,15 @@ export function connectEvents(queryClient: QueryClient): () => void {
       // An agent's open step list grows while it runs.
       void queryClient.invalidateQueries({
         queryKey: ['chat-agent-steps', data.repoId, data.chatId],
+      });
+    });
+
+    // A chat's background commands changed (one started or ended): the list the panel's Overview and tabs read.
+    es.addEventListener('background', (e) => {
+      const data = parse<ChatBackgroundEvent>(e as MessageEvent);
+      if (!data || !data.repoId || !Array.isArray(data.tasks)) return;
+      queryClient.setQueryData(keysFor(data.repoId).chatBackground(data.chatId), {
+        tasks: data.tasks,
       });
     });
 

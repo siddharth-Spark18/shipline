@@ -1,10 +1,25 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRoundIcon, ScrollTextIcon, Settings2Icon, type LucideIcon } from 'lucide-react';
-import { cn } from 'cn';
+import {
+  BotIcon,
+  EyeIcon,
+  InfoIcon,
+  KeyRoundIcon,
+  ListChecksIcon,
+  SlidersHorizontalIcon,
+  Settings2Icon,
+  SmartphoneIcon,
+  SquareTerminalIcon,
+  WorkflowIcon,
+  type LucideIcon,
+} from 'lucide-react';
+import { cn } from '@/lib/cn';
 import { toast } from 'sonner';
 import { AccountsList } from '@/components/accounts-list';
 import { DiffView } from '@/components/diff-view';
+import { PageHeader } from '@/components/page';
+import { SaveBar } from '@/components/save-bar';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -17,44 +32,197 @@ import {
 } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { ApiError, api } from '@/lib/api';
+import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
+import { queryKeys } from '@/lib/events';
 import { enableNotifications, useNotifyState } from '@/lib/notifications';
-import { SETTINGS_SECTIONS, settingsSectionHash, type SettingsSection } from '@/lib/routes';
+import { useLiveReviewSettings, usePreferences } from '@/lib/queries';
+import {
+  PROJECT_SUBS,
+  SETTINGS_HASH,
+  SETTINGS_SECTIONS,
+  chatHash,
+  rememberSettingsProject,
+  settingsProjectHash,
+  settingsSectionHash,
+  type ProjectSub,
+  type SettingsSection,
+} from '@/lib/routes';
 import type {
+  ChatControls,
   ConfigModel,
+  EffortLevel,
+  MachineAgents,
   MachineSettings,
   MachineSettingsEntry,
+  PermissionModeValue,
+  PickedControls,
   PreviewResponse,
+  Project,
 } from '@/lib/types';
+import { EFFORT_LEVELS, MODES, findModel, levelsFor } from '@/pages/chat/chat-controls';
+import { ProjectSettings } from '@/pages/settings/project-settings';
+import { LiveReviewSettingsSection } from '@/pages/review/live-review-settings';
+import { MachineAgentsList } from '@/pages/setup/agents-skills';
 import { AppearanceCard } from '@/pages/setup/appearance-card';
 import { ConfigForm } from '@/pages/setup/config-form';
-import { SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
+import { GuardrailsSection } from '@/pages/setup/guardrails-section';
+import { AboutDiagnostics } from '@/pages/setup/maintenance-page';
+import { PhoneAccess } from '@/pages/setup/phone-access';
+import { Segmented, SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
 import { isError, previewHasErrors } from '@/pages/setup/save-dialog';
 
+/** One section of Settings: its title and description (the page heading), then its groups, in the one 560px column. */
 function Section({
-  id,
   title,
   description,
+  action,
   children,
 }: {
-  id: string;
   title: string;
   description?: string;
+  /** A button at the right of the heading. */
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-4" aria-labelledby={id}>
-      <div className="flex flex-col gap-1">
-        <h2 id={id} className="text-lg font-semibold">
-          {title}
-        </h2>
-        {description && <p className="text-sm text-muted-foreground">{description}</p>}
-      </div>
+    <section aria-label={title}>
+      <PageHeader title={title} description={description} actions={action} />
       {children}
+    </section>
+  );
+}
+
+/** The app's own version (the bridge's, from the app's package), not the machine setup's. */
+function AppVersion() {
+  const version = desktop()?.version;
+  if (!version) return null;
+  return (
+    <SettingsRow
+      label="Version"
+      control={<span className="text-muted-foreground">Shipline {version}</span>}
+    />
+  );
+}
+
+const MODEL_CHOICES = [
+  { value: 'default', label: 'Default' },
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
+];
+const EFFORT_CHOICES: { value: EffortLevel; label: string }[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra high' },
+  { value: 'max', label: 'Max' },
+];
+
+/**
+ * "New chats": the model, effort and mode every new chat starts with (also chats without a folder). A change saves at once
+ * and only touches chats started afterwards; changing a control inside a chat changes that chat only. The Effort choices the
+ * chosen model doesn't support are disabled when a model list is known (it comes from a project's earlier chats).
+ */
+function NewChatsGroup() {
+  const queryClient = useQueryClient();
+  const prefs = usePreferences();
+  const defaults = prefs.data?.chatDefaults;
+  const repoKnown = getCurrentRepo() !== null;
+  const controls = useQuery<ChatControls>({
+    queryKey: ['chat-controls', 'settings'],
+    queryFn: () => api.getControls(null),
+    enabled: repoKnown,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const models = controls.data?.models ?? [];
+  const model = models.length > 0 ? findModel(models, defaults?.model) : undefined;
+  const supported = model ? (model.supportsEffort ? levelsFor(model) : []) : EFFORT_LEVELS;
+  const save = useMutation({
+    mutationFn: (patch: PickedControls) => api.setPreferences({ chatDefaults: patch }),
+    onSuccess: (saved) => queryClient.setQueryData(queryKeys.preferences, saved),
+    onError: (e) =>
+      toast.error(`Couldn't save that: ${e instanceof Error ? e.message : 'try again'}`),
+  });
+  if (!defaults) return null;
+  return (
+    <section className="flex flex-col gap-2" aria-labelledby="new-chats-heading">
+      <h3 id="new-chats-heading" className="text-section-title">
+        New chats
+      </h3>
+      <SettingsGroup>
+        <SettingsRow
+          label="Model"
+          htmlFor="new-chat-model"
+          description="The model every new chat starts with"
+          control={
+            <Select
+              value={defaults.model}
+              onValueChange={(v) => save.mutate({ model: v })}
+              disabled={save.isPending}
+            >
+              <SelectTrigger id="new-chat-model" size="sm" className="min-w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODEL_CHOICES.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+        />
+        <SettingsRow
+          label="Effort"
+          description="How hard Claude thinks; higher is slower and uses more of your plan"
+          control={
+            <Segmented<EffortLevel>
+              label="Effort"
+              value={defaults.effort}
+              options={EFFORT_CHOICES.map((o) => ({
+                ...o,
+                disabled: !supported.includes(o.value),
+              }))}
+              onChange={(v) => save.mutate({ effort: v })}
+            />
+          }
+        />
+        <SettingsRow
+          label="Mode"
+          htmlFor="new-chat-mode"
+          description="Auto lets Claude decide which tools are safe to run without asking"
+          control={
+            <Select
+              value={defaults.permissionMode}
+              onValueChange={(v) => save.mutate({ permissionMode: v as PermissionModeValue })}
+              disabled={save.isPending}
+            >
+              <SelectTrigger id="new-chat-mode" size="sm" className="min-w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODES.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+        />
+      </SettingsGroup>
     </section>
   );
 }
@@ -137,11 +305,37 @@ function ChangedDot() {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+/** The config.yml keys the Guardrails tab edits (the Config tab edits the rest). */
+const GUARDRAIL_KEYS = ['rails', 'rails_commands', 'protected_paths', 'scope_check'];
+
+/** Whether the draft differs from the saved config in the guardrail keys (`guard`) or in the others. */
+function configChanged(draft: ConfigModel | null, saved: ConfigModel | null, guard: boolean) {
+  if (!draft || !saved) return false;
+  const a = draft as Record<string, unknown>;
+  const b = saved as Record<string, unknown>;
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+    .filter((k) => GUARDRAIL_KEYS.includes(k) === guard)
+    .some((k) => !same(a[k], b[k]));
+}
+
+type WorkflowTab = 'config' | 'guardrails' | 'rules';
+
 /**
- * Shipline rules & config: the one config.yml and rules.md the app applies to every repo opened without installing. The commands
- * are each repo's own (its Setup page), so they are not here. Saving shows the diff first, like Setup.
+ * Workflow: the one config.yml and rules.md the app applies to every repo, with the Guardrails (the same config.yml) as a third
+ * tab. One draft holds all three tabs and one review-diff dialog saves them together. The commands are each project's own
+ * (Settings > Project > Commands), so they are not here.
  */
-function RulesAndConfig({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
+function RulesAndConfig({
+  initialTab,
+  onDirtyChange,
+  saveSlot,
+}: {
+  /** The tab the address names (`#/settings/workflow/guardrails`). */
+  initialTab?: 'guardrails';
+  onDirtyChange: (dirty: boolean) => void;
+  /** Where the save bar goes (the bottom of the section's scroll area). */
+  saveSlot: HTMLElement | null;
+}) {
   const queryClient = useQueryClient();
   const settings = useQuery<MachineSettings>({
     queryKey: ['machine-settings'],
@@ -150,7 +344,12 @@ function RulesAndConfig({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => 
   });
   const [config, setConfig] = useState<ConfigModel | null>(null);
   const [rules, setRules] = useState('');
-  const [file, setFile] = useState<'config' | 'rules'>('config');
+  const [file, setFile] = useState<WorkflowTab>(initialTab ?? 'config');
+  // The Guardrails fields are uncontrolled (they keep what was typed): a new key makes them start over from the draft.
+  const [discarded, setDiscarded] = useState(0);
+  useEffect(() => {
+    if (initialTab) setFile(initialTab);
+  }, [initialTab]);
   const [review, setReview] = useState<{
     entries: MachineSettingsEntry[];
     preview: PreviewResponse;
@@ -216,55 +415,89 @@ function RulesAndConfig({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => 
   const conflict = save.error instanceof ApiError && save.error.status === 409;
   const blocked = !review || previewHasErrors(review.preview) || save.isPending;
 
+  const discard = () => {
+    setConfig(settings.data?.config.model ? structuredClone(settings.data.config.model) : null);
+    setRules(settings.data?.rules.raw ?? '');
+    setDiscarded((n) => n + 1);
+  };
+  const configDirty = configChanged(config, settings.data.config.model ?? null, false);
+  const guardDirty = configChanged(config, settings.data.config.model ?? null, true);
+  const rulesDirty = rules !== (settings.data.rules.raw ?? '');
+
   return (
     <div className="flex flex-col gap-4">
-      <Tabs value={file} onValueChange={(v) => setFile(v as 'config' | 'rules')}>
-        <TabsList>
-          <TabsTrigger value="config" className="font-mono text-foreground/75">
-            config.yml
-            {config && !same(config, settings.data.config.model) && <ChangedDot />}
-          </TabsTrigger>
-          <TabsTrigger value="rules" className="font-mono text-foreground/75">
-            rules.md
-            {rules !== (settings.data.rules.raw ?? '') && <ChangedDot />}
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="config" className="mt-2">
-          <ConfigForm file={settings.data.config} model={config} onChange={setConfig} globalOnly />
-        </TabsContent>
-        <TabsContent value="rules" className="mt-2 flex flex-1 flex-col gap-2">
-          <Label htmlFor="machine-rules" className="font-mono text-sm">
-            rules.md
+      <Segmented<WorkflowTab>
+        label="Workflow file"
+        value={file}
+        onChange={setFile}
+        options={[
+          {
+            value: 'config',
+            label: (
+              <>
+                Tasks &amp; plans
+                {configDirty && <ChangedDot />}
+              </>
+            ),
+          },
+          {
+            value: 'guardrails',
+            label: (
+              <>
+                Guardrails
+                {guardDirty && <ChangedDot />}
+              </>
+            ),
+          },
+          {
+            value: 'rules',
+            label: (
+              <>
+                Rules
+                {rulesDirty && <ChangedDot />}
+              </>
+            ),
+          },
+        ]}
+      />
+      {file === 'config' && (
+        <ConfigForm file={settings.data.config} model={config} onChange={setConfig} globalOnly />
+      )}
+      {file === 'guardrails' && (
+        <GuardrailsSection
+          key={`${settings.dataUpdatedAt}-${discarded}`}
+          model={config}
+          readOnly={false}
+          onChange={setConfig}
+        />
+      )}
+      {file === 'rules' && (
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="machine-rules" className="sr-only">
+            Rules
           </Label>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-meta">
             The rules for each step of the standard path. Claude follows them in every repo you open
             here.
           </p>
           <Textarea
             id="machine-rules"
-            className="min-h-[calc(100vh-3rem-160px)] font-mono text-xs"
+            className="min-h-[50vh] bg-background font-mono text-xs"
             value={rules}
             onChange={(e) => setRules(e.target.value)}
           />
-        </TabsContent>
-      </Tabs>
-      <div className="sticky bottom-0 z-10 -mx-4 -mb-6 flex flex-wrap gap-2 border-t bg-background px-4 py-3 md:-mx-8 md:px-8">
-        <Button disabled={entries.length === 0 || ask.isPending} onClick={() => ask.mutate()}>
-          {ask.isPending ? 'Preparing…' : 'Review changes'}
-        </Button>
-        <Button
-          variant="outline"
-          disabled={entries.length === 0}
-          onClick={() => {
-            setConfig(
-              settings.data?.config.model ? structuredClone(settings.data.config.model) : null,
-            );
-            setRules(settings.data?.rules.raw ?? '');
-          }}
-        >
-          Discard changes
-        </Button>
-      </div>
+        </div>
+      )}
+      {saveSlot &&
+        createPortal(
+          <SaveBar
+            dirtyCount={entries.length}
+            saving={ask.isPending}
+            onSave={() => ask.mutate()}
+            onDiscard={discard}
+          />,
+          saveSlot,
+        )}
 
       <Dialog open={review !== null} onOpenChange={(o) => !o && setReview(null)}>
         <DialogContent className="grid-cols-[minmax(0,1fr)] sm:max-w-4xl">
@@ -328,60 +561,193 @@ function RulesAndConfig({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => 
 
 const SECTION_KEY = 'shipline:settings-section';
 
+/** `Settings > Agents & skills`, as the desktop app has it: Shipline's agents and skills, from the app's plugin (read-only). */
+function AgentsSection() {
+  // The list is the app's own, the same for every project: it needs no project open.
+  const agents = useQuery<MachineAgents>({
+    queryKey: ['machine-agents'],
+    queryFn: api.machineAgents,
+    staleTime: Infinity,
+  });
+  if (agents.error && !agents.data) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>Couldn&apos;t load the agents</AlertTitle>
+        <AlertDescription className="flex flex-col items-start gap-2">
+          {agents.error.message}
+          <Button size="sm" variant="outline" onClick={() => void agents.refetch()}>
+            Retry
+          </Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  if (!agents.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <MachineAgentsList data={agents.data} />;
+}
+
+/** `Settings > Live review`: the mode, the daily cap and today's spend. Each change is saved at once. */
+function LiveReviewSection() {
+  const settings = useLiveReviewSettings();
+  if (settings.error && !settings.data) {
+    return (
+      <Alert variant="destructive">
+        <AlertTitle>Couldn&apos;t load the Live review settings</AlertTitle>
+        <AlertDescription className="flex flex-col items-start gap-2">
+          {settings.error.message}
+          <Button size="sm" variant="outline" onClick={() => void settings.refetch()}>
+            Retry
+          </Button>
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  if (!settings.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  return <LiveReviewSettingsSection settings={settings.data} />;
+}
+
+/** The skills of a machine project come from the `shipline` plugin, so the command carries its prefix. */
+const MACHINE_SETUP_MESSAGE = '/shipline:shipline-setup';
+
+type View = { kind: 'section'; id: SettingsSection } | { kind: 'project'; sub: ProjectSub };
+
 const SECTION_LIST: { id: SettingsSection; label: string; icon: LucideIcon }[] = [
   { id: 'general', label: 'General', icon: Settings2Icon },
   { id: 'accounts', label: 'Accounts & tools', icon: KeyRoundIcon },
-  { id: 'shipline', label: 'Shipline rules & config', icon: ScrollTextIcon },
+  { id: 'workflow', label: 'Workflow', icon: WorkflowIcon },
+  { id: 'review', label: 'Live review', icon: EyeIcon },
+  { id: 'agents', label: 'Agents & skills', icon: BotIcon },
+  { id: 'phone', label: 'Phone access', icon: SmartphoneIcon },
+  { id: 'about', label: 'About & diagnostics', icon: InfoIcon },
 ];
 
-/** The section last used in this window's storage, or General. */
-function lastSection(): SettingsSection {
+const PROJECT_LIST: { sub: ProjectSub; label: string; icon: LucideIcon }[] = [
+  { sub: 'commands', label: 'Commands', icon: SlidersHorizontalIcon },
+  { sub: 'allowed', label: 'Allowed commands', icon: ListChecksIcon },
+  { sub: 'terminal', label: 'Terminal access', icon: SquareTerminalIcon },
+];
+
+/** The view last used in this window's storage (`general`, ..., or `project/<sub>`), or General. */
+function lastView(): View {
   try {
-    const v = window.localStorage.getItem(SECTION_KEY);
-    return SETTINGS_SECTIONS.find((x) => x === v) ?? 'general';
+    const stored = window.localStorage.getItem(SECTION_KEY);
+    // Maintenance was renamed About & diagnostics.
+    const v = stored === 'maintenance' ? 'about' : stored;
+    const sub = PROJECT_SUBS.find((x) => `project/${x}` === v);
+    if (sub) return { kind: 'project', sub };
+    return { kind: 'section', id: SETTINGS_SECTIONS.find((x) => x === v) ?? 'general' };
   } catch {
-    return 'general';
+    return { kind: 'section', id: 'general' };
   }
 }
 
+const navLinkClass = (selected: boolean) =>
+  cn(
+    'flex min-h-9 items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+    selected
+      ? 'bg-muted text-foreground'
+      : 'text-foreground/80 hover:bg-muted/60 hover:text-foreground',
+  );
+
 /**
- * The desktop app's Settings (Cmd+,): a list of sections on the left (a segmented control on top in a narrow window) and the
- * open section on the right, scrolling on its own. The section is in the address (`#/settings/accounts`); a bare `#/settings`
- * opens the section last used.
+ * The desktop app's Settings (Cmd+,): a list of sections on the left (a strip on top in a narrow window) and the open section
+ * on the right, one 560px column scrolling on its own. The app-wide sections come first, then the Project group (only while
+ * there are projects): the settings of one project, picked on the right. The view is in the address (`#/settings/accounts`, `#/settings/project/<id>/allowed`); a bare
+ * `#/settings` opens the view last used.
  */
 export default function SettingsPage({
   section: sectionProp,
+  project: projectProp,
+  tab,
+  projects,
+  projectId,
   navigate,
+  onOpenFolder,
+  renderState,
 }: {
-  /** The section the address names, or null for a bare `#/settings`. */
+  /** The section the address names, or null for a bare `#/settings` or a project address. */
   section: SettingsSection | null;
+  /** The project sub-section the address names. */
+  project?: { repoId: string | null; sub: ProjectSub };
+  /** The Workflow tab the address names. */
+  tab?: 'guardrails';
+  projects: Project[];
+  /** The project the Project group and the project calls use: the address's, the last used, or the first (null: none). */
+  projectId: string | null;
   navigate: (hash: string) => void;
+  /** The app's native "Open Folder…". */
+  onOpenFolder?: () => void;
+  /** Why a project that isn't served can't be edited. */
+  renderState: (project: Project) => ReactNode;
 }) {
-  const [last] = useState(lastSection);
-  const section = sectionProp ?? last;
+  const queryClient = useQueryClient();
+  const [storedLast] = useState(lastView);
+  // The Project group is hidden while there are no projects: the view last used can't be one of its pages then.
+  const hasProjects = projects.some((p) => !p.worktreeOf);
+  const last: View =
+    storedLast.kind === 'project' && !hasProjects ? { kind: 'section', id: 'general' } : storedLast;
+  // The save bar of the open section is drawn here, at the bottom of the scroll area (see the portals in the sections).
+  const [saveSlot, setSaveSlot] = useState<HTMLElement | null>(null);
+  const view: View = projectProp
+    ? { kind: 'project', sub: projectProp.sub }
+    : sectionProp
+      ? { kind: 'section', id: sectionProp }
+      : last;
   const [dirty, setDirty] = useState(false);
-  const [asking, setAsking] = useState<SettingsSection | null>(null);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [startingChat, setStartingChat] = useState(false);
+  const served = projects.some((p) => p.id === projectId && p.state === 'ok');
 
+  const viewKey = view.kind === 'project' ? `project/${view.sub}` : view.id;
   useEffect(() => {
     try {
-      window.localStorage.setItem(SECTION_KEY, section);
+      window.localStorage.setItem(SECTION_KEY, viewKey);
     } catch {
       // Blocked storage: the next Cmd+, opens General.
     }
-  }, [section]);
+  }, [viewKey]);
+  const shownProject = view.kind === 'project' ? projectId : null;
+  useEffect(() => {
+    if (shownProject) rememberSettingsProject(shownProject);
+  }, [shownProject]);
 
-  const goTo = (next: SettingsSection) => {
-    if (next === section) return;
-    // Unsaved edits in the rules & config editor are lost when it closes, so ask first.
-    if (dirty && section === 'shipline') setAsking(next);
-    else navigate(settingsSectionHash(next));
+  // Unsaved edits (the Workflow tabs, the project's Commands) are lost when their view closes, so ask first.
+  const go = (hash: string) => {
+    if (dirty) setAsking(hash);
+    else navigate(hash);
   };
+  const projectHash = (sub: ProjectSub) =>
+    projectId ? settingsProjectHash(projectId, sub) : `${SETTINGS_HASH}/project//${sub}`;
+
+  // "Tailor with Claude": a chat that interviews you and tailors the workflow, in the project last used.
+  const tailor = async () => {
+    if (!served) {
+      toast.info('Open a folder first: Claude tailors the workflow from inside a project.', {
+        action: onOpenFolder ? { label: 'Open Folder…', onClick: onOpenFolder } : undefined,
+      });
+      return;
+    }
+    setStartingChat(true);
+    try {
+      const { id } = await api.createChat(MACHINE_SETUP_MESSAGE);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+      navigate(chatHash(id));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'chat-active') {
+        toast.info('Finish or stop the current chat first.');
+      } else toast.error(e instanceof ApiError ? e.message : 'Something went wrong.');
+    } finally {
+      setStartingChat(false);
+    }
+  };
+
+  const section = view.kind === 'section' ? view.id : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       <nav
         aria-label="Settings sections"
-        className="flex shrink-0 gap-1 overflow-x-auto border-b p-2 md:w-[220px] md:flex-col md:overflow-visible md:border-r md:border-b-0 md:p-3"
+        className="flex shrink-0 items-center gap-1 overflow-x-auto border-b p-2 md:w-[200px] md:flex-col md:items-stretch md:overflow-visible md:border-r md:border-b-0 md:p-3"
       >
         {SECTION_LIST.map((s) => {
           const selected = s.id === section;
@@ -392,50 +758,135 @@ export default function SettingsPage({
               aria-current={selected ? 'page' : undefined}
               onClick={(e) => {
                 e.preventDefault();
-                goTo(s.id);
+                if (!selected) go(settingsSectionHash(s.id));
               }}
-              className={cn(
-                'flex min-h-9 items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                selected
-                  ? 'bg-accent text-accent-foreground'
-                  : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground',
-              )}
+              className={navLinkClass(selected)}
             >
               <s.icon className="size-4 shrink-0" aria-hidden />
               {s.label}
             </a>
           );
         })}
+        {hasProjects && (
+          <>
+            <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-border md:hidden" />
+            <span className="text-meta shrink-0 px-3 pt-4 pb-1 font-medium max-md:sr-only">
+              Project
+            </span>
+            {PROJECT_LIST.map((p) => {
+              const selected = view.kind === 'project' && view.sub === p.sub;
+              return (
+                <a
+                  key={p.sub}
+                  href={projectHash(p.sub)}
+                  aria-current={selected ? 'page' : undefined}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    if (!selected) go(projectHash(p.sub));
+                  }}
+                  className={navLinkClass(selected)}
+                >
+                  <p.icon className="size-4 shrink-0" aria-hidden />
+                  {p.label}
+                </a>
+              );
+            })}
+          </>
+        )}
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[880px] px-4 py-6 md:px-8">
-          {section === 'general' && (
-            <Section id="settings-general" title="General">
-              <AppearanceCard />
-              <SettingsGroup>
-                <Notifications />
-                <OpenAtLogin />
-              </SettingsGroup>
-            </Section>
-          )}
-          {section === 'accounts' && (
-            <Section
-              id="settings-accounts"
-              title="Accounts & tools"
-              description="What Shipline uses on this Mac. Each sign-in stays with its own tool; Shipline never sees your passwords."
-            >
-              <AccountsList />
-            </Section>
-          )}
-          {section === 'shipline' && (
-            <Section
-              id="settings-rules"
-              title="Shipline rules & config"
-              description="One config and one set of rules for every repo you open here. Each repo's commands are on its own Setup page."
-            >
-              <RulesAndConfig onDirtyChange={setDirty} />
-            </Section>
-          )}
+        <div className="flex min-h-full flex-col">
+          <div className="mx-auto w-full max-w-[calc(560px+3rem)] flex-1 px-6 py-6">
+            {section === 'general' && (
+              <Section title="General" description="How Shipline looks and behaves on this Mac.">
+                <div className="flex flex-col gap-6">
+                  <AppearanceCard />
+                  <section className="flex flex-col gap-2" aria-labelledby="behaviour-heading">
+                    <h3 id="behaviour-heading" className="text-section-title">
+                      Behaviour
+                    </h3>
+                    <SettingsGroup>
+                      <Notifications />
+                      <OpenAtLogin />
+                      <AppVersion />
+                    </SettingsGroup>
+                  </section>
+                  <NewChatsGroup />
+                </div>
+              </Section>
+            )}
+            {section === 'accounts' && (
+              <Section
+                title="Accounts & tools"
+                description="What Shipline uses on this Mac. Each sign-in stays with its own tool; Shipline never sees your passwords."
+              >
+                <AccountsList />
+              </Section>
+            )}
+            {section === 'workflow' && (
+              <Section
+                title="Workflow"
+                description="One set of tasks, rules and guardrails for every project you open here. Each project's commands are under Project > Commands."
+                action={
+                  <Button
+                    variant="soft"
+                    size="sm"
+                    disabled={startingChat}
+                    onClick={() => void tailor()}
+                  >
+                    Tailor with Claude
+                  </Button>
+                }
+              >
+                <RulesAndConfig initialTab={tab} onDirtyChange={setDirty} saveSlot={saveSlot} />
+              </Section>
+            )}
+            {section === 'review' && (
+              <Section
+                title="Live review"
+                description="Ask Claude what happened in a task or chat, or let it review each task by itself within a daily budget."
+              >
+                <LiveReviewSection />
+              </Section>
+            )}
+            {section === 'agents' && (
+              <Section
+                title="Agents & skills"
+                description="Shipline's agents are part of the app: they come as a plugin, the same for every repo."
+              >
+                <AgentsSection />
+              </Section>
+            )}
+            {section === 'phone' && (
+              <Section
+                title="Phone access"
+                description="Use Shipline from your own phone over Tailscale."
+              >
+                <PhoneAccess bare />
+              </Section>
+            )}
+            {section === 'about' && (
+              <Section
+                title="About & diagnostics"
+                description="The app's version, housekeeping and what is running on this Mac."
+              >
+                <AboutDiagnostics />
+              </Section>
+            )}
+            {view.kind === 'project' && (
+              <ProjectSettings
+                projects={projects}
+                projectId={projectId}
+                sub={view.sub}
+                go={go}
+                onOpenFolder={onOpenFolder}
+                onDirtyChange={setDirty}
+                saveSlot={saveSlot}
+                renderState={renderState}
+              />
+            )}
+          </div>
+          <div ref={setSaveSlot} className="sticky bottom-0 z-10 empty:hidden" />
         </div>
       </div>
 
@@ -444,7 +895,7 @@ export default function SettingsPage({
           <DialogHeader>
             <DialogTitle>Discard changes?</DialogTitle>
             <DialogDescription>
-              The rules & config you edited are not saved. Leaving this section throws them away.
+              The settings you edited are not saved. Leaving this section throws them away.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -456,7 +907,7 @@ export default function SettingsPage({
               onClick={() => {
                 const next = asking;
                 setAsking(null);
-                if (next) navigate(settingsSectionHash(next));
+                if (next) navigate(next);
               }}
             >
               Discard

@@ -6,7 +6,8 @@ import {
   PlusIcon,
   SettingsIcon,
 } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
+import { useIsApp } from '@/lib/desktop';
 import { useLiveReviewSettings } from '@/lib/queries';
 
 export type MobileTab = 'all' | 'chats' | 'new' | 'setup' | 'usage' | 'review';
@@ -21,7 +22,7 @@ const TABS: { tab: MobileTab; label: string; icon: typeof MessageSquareIcon }[] 
 ];
 
 /**
- * The phone's navigation: All / Chats / New / Setup / Usage / Review, the same items as the laptop's sidebar. All shows how many
+ * The phone's navigation: All / Chats / New / Setup (Settings in the app) / Usage / Review, the same items as the laptop's sidebar. All shows how many
  * chats wait for you across projects. Hidden while the on-screen keyboard is open; the
  * bottom padding keeps it clear of the home indicator.
  */
@@ -39,6 +40,7 @@ export function MobileTabBar({
   onSelect: (tab: MobileTab) => void;
 }) {
   const unseenProblems = useLiveReviewSettings().data?.unseenProblems ?? 0;
+  const inApp = useIsApp();
   if (hidden) return null;
   return (
     <nav
@@ -78,7 +80,7 @@ export function MobileTabBar({
               </>
             )}
           </span>
-          {label}
+          {tab === 'setup' && inApp ? 'Settings' : label}
         </button>
       ))}
     </nav>

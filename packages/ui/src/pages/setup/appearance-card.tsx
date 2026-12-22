@@ -1,8 +1,9 @@
 import { CheckIcon } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { cn } from 'cn';
-import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/cn';
 import { THEMES } from '@/components/app-sidebar';
+import { Segmented, SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
+import { useIsApp } from '@/lib/desktop';
 import { PALETTES, usePalette, useSetPalette, type PaletteInfo } from '@/lib/palette';
 import { useEditor, useSetEditor } from '@/lib/queries';
 import type { EditorId } from '@/lib/types';
@@ -41,83 +42,85 @@ export function AppearanceCard() {
   const { theme = 'system', setTheme } = useTheme();
   const editor = useEditor();
   const setEditor = useSetEditor();
+  const inApp = useIsApp();
   return (
-    <section
-      className="flex flex-col gap-3 rounded-xl border bg-card p-4"
-      aria-labelledby="appearance-heading"
-    >
-      <h3 id="appearance-heading" className="text-sm font-semibold">
+    <section className="flex flex-col gap-2" aria-labelledby="appearance-heading">
+      <h3 id="appearance-heading" className="text-section-title">
         Appearance
       </h3>
-      <div
-        role="group"
-        aria-label="Palette"
-        className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2"
-      >
-        {PALETTES.map((p) => {
-          const selected = current === p.id;
-          return (
-            <button
-              key={p.id}
-              type="button"
-              aria-pressed={selected}
-              className={cn(
-                'flex min-h-11 flex-col gap-1.5 rounded-lg border-[1.5px] bg-background p-2 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-                selected ? 'border-primary ring-1 ring-primary' : 'border-input hover:bg-accent/50',
-              )}
-              onClick={() => {
-                if (!selected) setPalette.mutate(p.id);
-              }}
-            >
-              <span className="flex gap-1">
-                <Chip colours={p.light} />
-                <Chip colours={p.dark} />
-              </span>
-              <span className="flex items-center gap-1 font-medium">
-                {p.name}
-                {selected && <CheckIcon className="size-3.5 text-primary" aria-hidden />}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex flex-wrap gap-1" role="group" aria-label="Theme">
-        {THEMES.map((t) => (
-          <Button
-            key={t.value}
-            variant={theme === t.value ? 'secondary' : 'outline'}
-            className="max-md:h-11"
-            aria-pressed={theme === t.value}
-            onClick={() => setTheme(t.value)}
+      <SettingsGroup>
+        <div className="flex flex-col gap-3 px-4 py-3">
+          <div
+            role="group"
+            aria-label="Palette"
+            className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2"
           >
-            <t.icon />
-            {t.label}
-          </Button>
-        ))}
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <h4 id="open-in-heading" className="text-xs font-medium text-muted-foreground">
-          Open in
-        </h4>
-        <div className="flex flex-wrap gap-1" role="group" aria-labelledby="open-in-heading">
-          {EDITORS.map((e) => (
-            <Button
-              key={e.id}
-              variant={editor === e.id ? 'secondary' : 'outline'}
-              className="max-md:h-11"
-              aria-pressed={editor === e.id}
-              onClick={() => {
-                if (editor !== e.id) setEditor.mutate(e.id);
-              }}
-            >
-              {e.name}
-            </Button>
-          ))}
+            {PALETTES.map((p) => {
+              const selected = current === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={selected}
+                  className={cn(
+                    'flex min-h-11 flex-col gap-1.5 rounded-lg border-[1.5px] bg-background p-2 text-left text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
+                    selected
+                      ? 'border-primary ring-1 ring-primary'
+                      : 'border-input hover:bg-accent/50',
+                  )}
+                  onClick={() => {
+                    if (!selected) setPalette.mutate(p.id);
+                  }}
+                >
+                  <span className="flex gap-1">
+                    <Chip colours={p.light} />
+                    <Chip colours={p.dark} />
+                  </span>
+                  <span className="flex items-center gap-1 font-medium">
+                    {p.name}
+                    {selected && <CheckIcon className="size-3.5 text-primary" aria-hidden />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Palette and editor apply to every project on this machine. Light/dark is saved in this
-        browser. The editor opens a chat's repo from the top bar's code button.
+        <SettingsRow
+          label="Theme"
+          control={
+            <Segmented
+              label="Theme"
+              value={theme}
+              options={THEMES.map((t) => ({
+                value: t.value,
+                label: (
+                  <>
+                    <t.icon className="size-3.5" aria-hidden />
+                    {t.label}
+                  </>
+                ),
+              }))}
+              onChange={setTheme}
+            />
+          }
+        />
+        <SettingsRow
+          label="Open in"
+          description="The editor the chat's code button opens the repo in."
+          control={
+            <Segmented
+              label="Open in"
+              value={editor}
+              options={EDITORS.map((e) => ({ value: e.id, label: e.name }))}
+              onChange={(id) => setEditor.mutate(id)}
+            />
+          }
+        />
+      </SettingsGroup>
+      <p className="text-meta">
+        {inApp
+          ? 'Palette, theme and editor apply to every project in the app.'
+          : 'Palette and editor apply to every project on this machine. Light/dark is saved in this browser.'}
       </p>
     </section>
   );

@@ -3,6 +3,7 @@ import { MonitorPlayIcon } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/cn';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -25,7 +26,16 @@ async function saveToConfig(command: string) {
  * Claude tried to start the dev server and no dev command is set: asks once, with a guess to confirm or edit. Start runs
  * it in Preview and can remember it for the repo; Not now dismisses (Claude was already told the server isn't up).
  */
-export function DevCommandCard({ chatId, need }: { chatId: string; need: DevCommandNeeded }) {
+export function DevCommandCard({
+  chatId,
+  need,
+  joined = false,
+}: {
+  chatId: string;
+  need: DevCommandNeeded;
+  /** Shown above a waiting prompt: both share one card (the dock draws the border), split by a rule. */
+  joined?: boolean;
+}) {
   const [command, setCommand] = useState(need.guess);
   const [remember, setRemember] = useState(true);
   const start = useMutation({
@@ -60,7 +70,12 @@ export function DevCommandCard({ chatId, need }: { chatId: string; need: DevComm
     <div
       role="region"
       aria-label="Dev server command"
-      className="flex shrink-0 flex-col gap-2 rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
+      className={cn(
+        'flex shrink-0 flex-col gap-2 bg-card p-3',
+        joined
+          ? 'border-b border-border'
+          : 'rounded-t-2xl border border-primary/40 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]',
+      )}
     >
       <div className="flex items-center gap-2 text-sm font-medium">
         <MonitorPlayIcon className="size-4 shrink-0" aria-hidden />
@@ -91,7 +106,7 @@ export function DevCommandCard({ chatId, need }: { chatId: string; need: DevComm
           Start
         </Button>
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
           disabled={start.isPending}
           onClick={() => chatStore.dismissDevCommand(chatId)}

@@ -24,6 +24,7 @@ import {
   writeDefaults,
 } from '../../src/ui/controls.mjs';
 import { buildArgs } from '../../src/ui/claude.mjs';
+import { fitPicks } from '../../src/ui/chat.mjs';
 
 const dirs = [];
 after(() => {
@@ -287,5 +288,46 @@ describe('controls.json', () => {
     // Bad picks passed to writeDefaults are ignored too.
     assert.deepEqual(writeDefaults(root, { model: '$(id)', effort: 'max' }).effort, 'max');
     assert.equal(readDefaults(root).model, undefined);
+  });
+});
+
+describe('fitPicks: the New chats defaults fitted to the cached model list', () => {
+  const list = [
+    { value: 'opus', displayName: 'Opus', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAutoMode: true },
+    { value: 'sonnet', displayName: 'Sonnet', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'], supportsAutoMode: true },
+    { value: 'haiku', displayName: 'Haiku', supportsEffort: false, supportedEffortLevels: [], supportsAutoMode: false },
+  ];
+  const defaults = { model: 'opus', effort: 'high', permissionMode: 'auto' };
+
+  test('an empty model list (the first chat ever) passes the picks as they are, Auto included', () => {
+    assert.deepEqual(fitPicks(defaults, []), { picks: defaults, note: null });
+  });
+
+  test('a model that fits changes nothing', () => {
+    assert.deepEqual(fitPicks(defaults, list), { picks: defaults, note: null });
+  });
+
+  test('Auto on a model without it starts in Manual, with the note', () => {
+    const r = fitPicks({ model: 'haiku', permissionMode: 'auto' }, list);
+    assert.equal(r.picks.permissionMode, 'manual');
+    assert.equal(r.note, "Haiku doesn't support Auto, so this chat asks before using tools.");
+  });
+
+  test('an effort the model lacks is lowered to the highest it has; none is left out when the model takes none', () => {
+    const lowered = fitPicks({ model: 'sonnet', effort: 'max', permissionMode: 'plan' }, list);
+    assert.equal(lowered.picks.effort, 'high');
+    assert.match(lowered.note, /Sonnet doesn't support Max effort, so this chat starts at High/);
+    const none = fitPicks({ model: 'haiku', effort: 'high', permissionMode: 'manual' }, list);
+    assert.equal('effort' in none.picks, false);
+    assert.match(none.note, /Haiku doesn't take an effort level/);
+  });
+});
+
+describe('buildArgs: addDirs', () => {
+  test('each added folder is its own --add-dir pair, after the control flags; none by default', () => {
+    const base = { sessionId: '00000000-0000-4000-8000-000000000001', mcpConfig: '/tmp/mcp.json', controls: { model: 'opus' } };
+    assert.ok(!buildArgs(base).includes('--add-dir'));
+    const argv = buildArgs({ ...base, addDirs: ['/data/attachments/a'] });
+    assert.deepEqual(argv.slice(-4), ['--model', 'opus', '--add-dir', '/data/attachments/a']);
   });
 });

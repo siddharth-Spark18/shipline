@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronRightIcon, WrenchIcon } from 'lucide-react';
+import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -127,11 +128,14 @@ export function AgentSteps({
   chatId,
   agentId,
   open,
+  full = false,
 }: {
   chatId: string;
   agentId: string;
   /** Read the steps only once the row is opened. */
   open: boolean;
+  /** The Subagent tab: the steps at full height, with no indent rail. */
+  full?: boolean;
 }) {
   const query = useAgentSteps(chatId, agentId, open);
   const page = query.data;
@@ -174,7 +178,7 @@ export function AgentSteps({
   if (query.isError || !page || !page.available)
     return <p className="px-2 py-1 text-xs text-muted-foreground">Steps unavailable.</p>;
   return (
-    <div className="flex flex-col gap-0.5 border-l pl-2">
+    <div className={cn('flex flex-col gap-0.5', full ? 'p-2' : 'border-l pl-2')}>
       {page.prompt && (
         <Collapsible className="group">
           <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted/50">

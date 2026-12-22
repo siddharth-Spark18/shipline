@@ -1,14 +1,18 @@
 /**
  * Hash routes. The sidebar is one flat chat list across every project, so a chat's address has no repo in it:
  *   #/chat/<chatId>     a chat (the server maps the id to its project)
- *   #/new               the new-chat screen (`#/new/<repoId>` presets its project)
+ *   #/new               the new-chat screen (`#/new/<repoId>` presets its project). In the desktop app a bare `#/new` is the
+ *                       screen with No folder; the browser UI presets the last-used project
  *   #/all               All projects
  *   #/chats             the phone's Chats tab (the flat chat list)
  *   #/onboarding        the desktop app's first-run flow (full window)
  *   #/settings          the desktop app's Settings, at the section last used (General the first time)
- *   #/settings/general | /accounts | /shipline   one section of Settings (General, Accounts & tools, Shipline rules & config;
- *                       an unknown section opens General)
- *   #/setup/<repoId>    Setup of one project
+ *   #/settings/general | /accounts | /workflow | /review | /agents | /phone | /about   one section of Settings (an unknown section
+ *                       opens General; the old /shipline opens Workflow and the old /maintenance opens About; /workflow/guardrails
+ *                       opens Workflow on its Guardrails tab)
+ *   #/settings/project/<repoId>/commands | /allowed | /terminal   the settings of one project (a bare `#/settings/project/<repoId>`
+ *                       opens Commands; an unknown project opens the last-used one, see app.tsx)
+ *   #/setup/<repoId>    Setup of one project (the CLI's browser UI; the desktop app redirects every Setup address to Settings)
  *   #/setup/<repoId>/guardrails | /agents | /phone | /config | /maintenance | /allowed   the other Setup pages (any other address under a
  *                       project's Setup, such as the removed workflow, stage and CI pages, opens the hub)
  *   #/usage[?range=&group=&repo=&task=&step=&agent=&tool=&target=&session=]   the Usage explorer (its view is the query)
@@ -20,6 +24,7 @@
  * Old hashes (#chat, #setup, #chats, #/r/<repoId>/..., #/health, #/setup/<repoId>/usage) and an empty one are redirected (see app.tsx).
  */
 
+import { isDesktop } from '@/lib/desktop';
 import type { ReviewTarget } from '@/lib/types';
 
 /** Which page of Setup: the hub of summary cards, or one focused page. */
@@ -27,9 +32,21 @@ export type SetupSub =
   | { page: 'hub' }
   | { page: 'guardrails' | 'agents' | 'phone' | 'config' | 'maintenance' | 'allowed' };
 
-/** The sections of the desktop app's Settings, in the order of its list. */
-export const SETTINGS_SECTIONS = ['general', 'accounts', 'shipline'] as const;
+/** The sections of the desktop app's Settings, in the order of its list (Live review is the app's own mode, cap and spend). */
+export const SETTINGS_SECTIONS = [
+  'general',
+  'accounts',
+  'workflow',
+  'review',
+  'agents',
+  'phone',
+  'about',
+] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+/** The sections of the Project group of Settings: one project's own settings. */
+export const PROJECT_SUBS = ['commands', 'allowed', 'terminal'] as const;
+export type ProjectSub = (typeof PROJECT_SUBS)[number];
 
 export type Route =
   | { kind: 'chat'; chatId: string }
@@ -39,8 +56,16 @@ export type Route =
   | { kind: 'chats' }
   /** The desktop app's first-run flow. */
   | { kind: 'onboarding' }
-  /** The desktop app's Settings; `section` is null for a bare `#/settings` (the last-used section opens). */
-  | { kind: 'settings'; section: SettingsSection | null }
+  /**
+   * The desktop app's Settings; `section` is null for a bare `#/settings` (the last-used section opens) and for a project
+   * address (`project`; its `repoId` is null when the address names none). `tab` opens the Workflow section's Guardrails tab.
+   */
+  | {
+      kind: 'settings';
+      section: SettingsSection | null;
+      project?: { repoId: string | null; sub: ProjectSub };
+      tab?: 'guardrails';
+    }
   | { kind: 'setup'; repoId: string; sub: SetupSub }
   /** The Usage explorer; `search` is its view as a query string (no `?`). */
   | { kind: 'usage'; search: string }
@@ -68,6 +93,8 @@ export const CHATS_HASH = '#/chats';
 export const ONBOARDING_HASH = '#/onboarding';
 export const SETTINGS_HASH = '#/settings';
 export const settingsSectionHash = (section: SettingsSection) => `${SETTINGS_HASH}/${section}`;
+export const settingsProjectHash = (repoId: string, sub: ProjectSub = 'commands') =>
+  `${SETTINGS_HASH}/project/${encodeURIComponent(repoId)}/${sub}`;
 
 /** The explorer with a view: `#/usage?range=7d&group=task&repo=...` (see `usageQueryString` in lib/api.ts). */
 export const usageViewHash = (search: string) => (search ? `${USAGE_HASH}?${search}` : USAGE_HASH);
@@ -100,6 +127,28 @@ export const setupSubHash = (repoId: string, sub: SetupSub): string => {
   const base = `#/setup/${repoId}`;
   return sub.page === 'hub' ? base : `${base}/${sub.page}`;
 };
+
+/**
+ * Where a link to a project's Setup page goes. The CLI's browser UI keeps Setup; the desktop app has one Settings, so the same
+ * page opens there: the project's Commands (hub, config), its Allowed commands, or the app-wide section that holds the rest.
+ */
+export function settingsTargetFor(repoId: string, page: SetupSub['page'] = 'hub'): string {
+  if (!isDesktop()) return setupSubHash(repoId, { page } as SetupSub);
+  switch (page) {
+    case 'allowed':
+      return settingsProjectHash(repoId, 'allowed');
+    case 'guardrails':
+      return `${settingsSectionHash('workflow')}/guardrails`;
+    case 'agents':
+      return settingsSectionHash('agents');
+    case 'phone':
+      return settingsSectionHash('phone');
+    case 'maintenance':
+      return settingsSectionHash('about');
+    default:
+      return settingsProjectHash(repoId, 'commands');
+  }
+}
 
 const decode = (v: string | undefined): string | null => {
   if (!v) return null;
@@ -146,10 +195,25 @@ export function parseHash(hash: string): Route {
   if (h === '/chats') return { kind: 'chats' };
   if (h === '/onboarding') return { kind: 'onboarding' };
   if (h === '/settings') return { kind: 'settings', section: null };
-  m = /^\/settings\/([^/?]*)/.exec(h);
+  m = /^\/settings\/project(?:\/([^/?]*))?(?:\/([^/?]*))?/.exec(h);
   if (m) {
-    const section = SETTINGS_SECTIONS.find((x) => x === m![1]);
-    return { kind: 'settings', section: section ?? 'general' };
+    const sub = PROJECT_SUBS.find((x) => x === m![2]);
+    return {
+      kind: 'settings',
+      section: null,
+      project: { repoId: decode(m[1]), sub: sub ?? 'commands' },
+    };
+  }
+  m = /^\/settings\/([^/?]*)(?:\/([^/?]*))?/.exec(h);
+  if (m) {
+    // The old "Shipline rules & config" section is Workflow now, and Maintenance is About & diagnostics.
+    const id = m[1] === 'shipline' ? 'workflow' : m[1] === 'maintenance' ? 'about' : m[1];
+    const section = SETTINGS_SECTIONS.find((x) => x === id);
+    return {
+      kind: 'settings',
+      section: section ?? 'general',
+      ...(section === 'workflow' && m[2] === 'guardrails' ? { tab: 'guardrails' as const } : {}),
+    };
   }
   if (h === '/setup' || h === '/setup/')
     return { kind: 'legacy', view: 'setup', repoId: null, chatId: null };
@@ -190,6 +254,25 @@ export function parseHash(hash: string): Route {
   }
   const view = h === 'chat' || h === 'chats' || h === 'setup' ? h : null;
   return { kind: 'legacy', view, repoId: null, chatId: null };
+}
+
+const SETTINGS_PROJECT_KEY = 'shipline:settings-project';
+
+/** The project last shown in Settings' Project group, or null. */
+export function lastSettingsProject(): string | null {
+  try {
+    return window.localStorage.getItem(SETTINGS_PROJECT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberSettingsProject(id: string) {
+  try {
+    window.localStorage.setItem(SETTINGS_PROJECT_KEY, id);
+  } catch {
+    // Blocked storage: Settings falls back to the last project used elsewhere.
+  }
 }
 
 const LAST_REPO_KEY = 'shipline:last-repo';

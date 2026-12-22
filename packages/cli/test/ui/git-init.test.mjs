@@ -1,7 +1,7 @@
 // POST /api/projects/git-init (desktop only): "Initialize git here" for a folder outside git.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, IS_WIN, makeRepo, removeDir, tmpDir } from '../helpers.mjs';
 import { api, startUi } from './helpers.mjs';
@@ -84,5 +84,20 @@ describe('git-init', { skip: IS_WIN ? 'macOS only' : false }, () => {
     assert.match(config, /name = Grace Hopper/);
     assert.match(config, /email = grace@example.com/);
     assert.equal(git(d, 'log', '--format=%an <%ae>'), 'Grace Hopper <grace@example.com>');
+  });
+
+  test('a failed first commit leaves the global git config without the given identity', async () => {
+    const hooks = path.join(scratch, 'hooks');
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n');
+    chmodSync(path.join(hooks, 'pre-commit'), 0o755);
+    const before = `[core]\n\thooksPath = ${hooks}\n`;
+    writeFileSync(gitConfig, before);
+    const d = folder('failing');
+    const r = await post({ dir: d, name: 'Grace Hopper', email: 'grace@example.com' });
+    assert.equal(r.status, 500, r.text);
+    assert.equal(r.json.error.code, 'git-failed');
+    assert.equal(readFileSync(gitConfig, 'utf8'), before, 'the global config is untouched');
+    writeFileSync(gitConfig, '');
   });
 });

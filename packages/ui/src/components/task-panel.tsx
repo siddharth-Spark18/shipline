@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -14,34 +13,40 @@ import {
   ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
-  LayoutTemplateIcon,
   Maximize2Icon,
   MessagesSquareIcon,
-  Minimize2Icon,
   XIcon,
 } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ChangesSummary } from '@/components/changes-view';
 import { PreviewPane } from '@/components/preview-pane';
 import { ReviewViewer, itemTitle } from '@/components/review-panel';
+import {
+  OverviewList,
+  backgroundTitle,
+  type OverviewDoc,
+} from '@/components/side-panel/overview-list';
+import { Gone, TabStrip } from '@/components/side-panel/tab-strip';
 import { StepDot } from '@/components/stage-dots';
 import {
   MAX_WIDTH,
   MIN_WIDTH,
+  OVERVIEW,
+  itemKey,
   reviewPanel,
   useReviewPanel,
   type PanelItem,
 } from '@/lib/review-panel';
 import { getCurrentRepo } from '@/lib/api';
-import { useTaskUsage } from '@/lib/queries';
+import { useChatBackground, useTaskUsage } from '@/lib/queries';
 import { reviewTaskHash, usageTaskHash } from '@/lib/routes';
-import { STATUS_LABEL, answerText, pushRows } from '@/lib/stages';
-import { AgentsPane } from '@/pages/chat/agents-card';
+import { STATUS_LABEL, answerText, currentStep, pushRows } from '@/lib/stages';
+import { useChatLive } from '@/pages/chat/chat-store';
+import { stepLabel } from '@/pages/chat/chat-top-bar';
 import { fmtCost, fmtTokens, totalTokens, unknownNote, usageLine } from '@/lib/usage';
 import type {
+  BackgroundTask,
   Change,
   ChatAgent,
   DiffStat,
@@ -589,13 +594,81 @@ function TaskReviewLink({ task }: { task: Task }) {
   );
 }
 
-export type CardTab = 'task' | 'changes' | 'documents' | 'preview' | 'agents';
+/** The id the header's step chip scrolls to. */
+export const TASK_BLOCK_ID = 'task-block';
 
 /**
- * One row per workflow document (the steps' documents and wireframes.html): an icon, its name, the step that owns it and
- * when it was updated; plan and wireframes show their repo path. Any other file in the task folder isn't listed.
+ * The task block at the top of the Overview: the notes (abandoned, another session), the title with its current step as a
+ * chip, the approvals given, the step timeline (the current step expanded, with its approvals and PR status; a 2.x task
+ * shows its old stages), and a footer with the task's usage (per-step split on click) and the Live review link.
  */
-function DocumentRows({ task }: { task: Task }) {
+function TaskBlock({
+  task,
+  chatId,
+  waiting,
+  busy,
+  pr,
+  follow,
+  onAddress,
+  ended,
+}: {
+  task: Task;
+  chatId?: string | null;
+  waiting: boolean;
+  busy: boolean;
+  pr: PullRequest | null;
+  follow: PrFollowup | null | undefined;
+  onAddress?: () => void;
+  ended: boolean;
+}) {
+  const label = stepLabel(task);
+  return (
+    <section
+      id={TASK_BLOCK_ID}
+      aria-label="Task"
+      className="mb-1 flex scroll-mt-2 flex-col gap-3 rounded-lg border bg-muted/30 p-3"
+    >
+      <TaskNotes task={task} chatId={chatId} />
+      <div className="flex items-start gap-2">
+        <h4 className="min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
+          {task.title || task.slug}
+        </h4>
+        {label && (
+          <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent px-2 text-xs whitespace-nowrap text-accent-foreground">
+            {label}
+          </span>
+        )}
+      </div>
+      {task.legacy ? (
+        <LegacyStages task={task} />
+      ) : (
+        <>
+          <Answers task={task} />
+          <StepTimeline
+            task={task}
+            waiting={waiting}
+            busy={busy}
+            pr={pr}
+            follow={follow}
+            onAddress={onAddress}
+            ended={ended}
+          />
+        </>
+      )}
+      <div className="flex flex-col gap-1 border-t pt-2">
+        <TaskUsage task={task} />
+        <TaskReviewLink task={task} />
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The Overview's Documents rows: one per workflow document (the steps' documents and wireframes.html): its name, the step
+ * that owns it, when it was updated, and the repo path of the plan and wireframes. Any other file in the task folder isn't
+ * listed.
+ */
+function overviewDocs(task: Task): OverviewDoc[] {
   const names = task.steps.map((s) => s.document).filter((d): d is string => !!d);
   const written = new Map(task.files.map((f) => [f.name, f]));
   if (written.has('wireframes.html') && !names.includes('wireframes.html')) {
@@ -604,77 +677,19 @@ function DocumentRows({ task }: { task: Task }) {
   }
   // A step that was skipped has no document to wait for; one it wrote before being skipped still shows.
   const skipped = new Set(task.steps.filter((s) => s.status === 'skipped').map((s) => s.document));
-  const shown = names.filter((n) => written.has(n) || !skipped.has(n));
-
-  const row = (name: string) => {
-    const file = written.get(name);
-    const chip = stepChip(name);
-    const Icon = name.endsWith('.html') ? LayoutTemplateIcon : FileTextIcon;
-    const body = (
-      <>
-        <Icon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-mono text-[13px] font-medium">{name}</span>
-            {chip && (
-              <span className="rounded-full bg-secondary px-2 text-[11.5px] text-secondary-foreground">
-                {chip}
-              </span>
-            )}
-          </span>
-          <span className="text-xs text-muted-foreground">
-            {file ? `updated ${ago(file.mtime)}` : 'not written yet'}
-          </span>
-          {file?.repoPath && (
-            <span className="font-mono text-xs [overflow-wrap:anywhere] text-muted-foreground">
-              {file.repoPath}
-            </span>
-          )}
-        </span>
-      </>
-    );
-    return (
-      <li key={name} className="border-b last:border-b-0">
-        {file ? (
-          <button
-            type="button"
-            onClick={() => openDoc(task, name)}
-            className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-1.5 py-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {body}
-            <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          </button>
-        ) : (
-          <div className="flex min-h-11 items-center gap-2.5 px-1.5 py-2">{body}</div>
-        )}
-      </li>
-    );
-  };
-
-  return <ul className="flex flex-col">{shown.map(row)}</ul>;
-}
-
-/** The documents of every task the chat has worked on: the current task's first, each under its title when there are several. */
-function DocumentsPane({ tasks, currentDir }: { tasks: Task[]; currentDir: string | null }) {
-  const live = tasks.filter((t) => !t.legacy);
-  if (live.length === 0) return <p className="text-sm text-muted-foreground">No documents yet.</p>;
-  const ordered = [...live].sort(
-    (a, b) => Number(normDir(b.dir) === currentDir) - Number(normDir(a.dir) === currentDir),
-  );
-  return (
-    <div className="flex flex-col gap-4">
-      {ordered.map((t) => (
-        <section key={t.dir} className="flex flex-col gap-1.5">
-          {ordered.length > 1 && (
-            <h3 className="truncate text-xs font-medium text-muted-foreground">
-              {t.title || t.slug}
-            </h3>
-          )}
-          <DocumentRows task={t} />
-        </section>
-      ))}
-    </div>
-  );
+  return names
+    .filter((n) => written.has(n) || !skipped.has(n))
+    .map((name) => {
+      const file = written.get(name);
+      return {
+        name,
+        path: docPathOf(task, name),
+        chip: stepChip(name),
+        repoPath: file?.repoPath ?? null,
+        updated: file ? `updated ${ago(file.mtime)}` : 'not written yet',
+        written: Boolean(file),
+      };
+    });
 }
 
 /** The width of an element, kept current with a ResizeObserver (0 until measured). */
@@ -705,86 +720,6 @@ function sideDocument(task: Task | undefined): { item: PanelItem; version: numbe
     item: { kind: 'doc', path: docPathOf(task, name), name },
     version: mtimeMs(file?.mtime),
   };
-}
-
-const TASK_TAB_LABEL: Record<CardTab, string> = {
-  task: 'Task',
-  changes: 'Changes',
-  documents: 'Documents',
-  preview: 'Preview',
-  agents: 'Agents',
-};
-
-/** The tabs of the header, with one underline that slides to the active tab (160 ms; none under reduced motion). */
-function PanelTabs({
-  tabs,
-  shown,
-  onPick,
-  phone,
-  dense = false,
-  badges = {},
-}: {
-  tabs: CardTab[];
-  /** A count after a tab's name (Agents: how many run). */
-  badges?: Partial<Record<CardTab, number>>;
-  shown: CardTab;
-  onPick: (tab: CardTab) => void;
-  phone: boolean;
-  /** The compact card: tighter tabs, so all four fit beside its two buttons. */
-  dense?: boolean;
-}) {
-  const list = useRef<HTMLDivElement>(null);
-  const [ink, setInk] = useState<{ x: number; w: number } | null>(null);
-  const key = tabs.join();
-  useLayoutEffect(() => {
-    const el = list.current;
-    if (!el) return;
-    const measure = () => {
-      const active = el.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
-      if (active) setInk({ x: active.offsetLeft, w: active.offsetWidth });
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [shown, key]);
-  return (
-    <div ref={list} className="relative flex min-w-0 flex-1">
-      <TabsList
-        variant="line"
-        className="h-auto w-full min-w-0 justify-start gap-0 overflow-x-auto p-0 group-data-horizontal/tabs:h-auto"
-      >
-        {tabs.map((t) => (
-          <TabsTrigger
-            key={t}
-            value={t}
-            onClick={() => onPick(t)}
-            className={cn(
-              'h-auto min-h-11 flex-none rounded-none px-2.5 text-[13px] after:hidden',
-              dense && (tabs.length > 4 ? 'px-1.5' : 'px-2'),
-              phone && 'px-2 text-xs',
-            )}
-          >
-            {TASK_TAB_LABEL[t]}
-            {(badges[t] ?? 0) > 0 && (
-              <span className="ml-1 rounded-full bg-primary px-1.5 text-[10px] leading-4 text-primary-foreground">
-                {badges[t]}
-                <span className="sr-only"> running</span>
-              </span>
-            )}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      {ink && (
-        <span
-          aria-hidden
-          className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-foreground transition-[transform,width] duration-[160ms] ease-out motion-reduce:transition-none"
-          style={{ width: ink.w, transform: `translateX(${ink.x}px)` }}
-        />
-      )}
-    </div>
-  );
 }
 
 /**
@@ -837,26 +772,34 @@ export function PanelResizeHandle({
   );
 }
 
+/** The tab's text: a document or file by its name, an agent by its description, a background task by what it runs. */
+function tabTitle(item: PanelItem, agents: ChatAgent[], background: BackgroundTask[]): string {
+  if (item.kind === 'agent') {
+    const a = agents.find((x) => x.agentId === item.agentId);
+    return a ? a.description.trim() || a.type : 'Subagent';
+  }
+  if (item.kind === 'background') {
+    const t = background.find((x) => x.taskId === item.taskId);
+    return t ? backgroundTitle(t) : 'Background task';
+  }
+  return itemTitle(item);
+}
+
 /**
- * The chat's right card, in two sizes and with one header. The header is a single row: the tabs (Task, Changes, Documents,
- * Preview; the two task ones only when the chat has a task) on the left, then an expand button and Close. It never shows the
- * task's title, ticket or branch: the chat header has them. Compact: the expand button opens the expanded panel. Expanded:
- * the same card grown to full height, and the button toggles full width. On a phone's sheet (`bare`) there is no expand button
- * and no Close (the sheet supplies it), and the targets are 44px.
+ * The chat's side panel, in three sizes. Compact (the card): the Overview list (the task block with the steps first, then
+ * Changes / Files / Preview and the Subagents, Background tasks and Documents sections with their counts). Expanded: a tab
+ * strip (the Overview first, then one closable tab per open item) over the selected tab; "Full view" hides the chat. On a
+ * phone's sheet (`bare`) there is no strip: the Overview, and a tapped row's item full-screen with a Back button; the targets
+ * are 44px.
  *
- * Task: the notes, the approvals the developer gave, then the step timeline; in the expanded panel at 720px or wider the
- * timeline sits on the left and a document (the current step's own) on the right. Changes: the branch's line counts and the
- * changed files. Documents: one row per document. Preview: the chat's dev server.
- *
- * An open item (a document, a file or the diff) slides in over the tab's list, with a slim Back row under the tabs (Back, the
- * item's name, the pill); `approval` is the pinned plan or commit approval at the foot. Esc collapses (see the chat page).
+ * Tabs: the Overview (with the current document beside it in the expanded panel at 720px or wider), Changes (the diff view),
+ * Files (the tree), File, Preview, Document, Image, Subagent and Background task. `approval` is the pinned plan or commit approval at the foot. Esc collapses (see the chat page).
  */
 export function ChatRightCard({
   tasks,
   currentDir,
   changes,
   chatId,
-  branch,
   fallbackStat,
   waiting,
   busy = false,
@@ -864,27 +807,22 @@ export function ChatRightCard({
   prFollowup = null,
   onAddressPr,
   prEnded = false,
-  tab,
-  onTab,
-  onClose,
+  onHide,
   onQuote,
   onOpenSetup,
   approval,
   agents = [],
-  knownToolUseIds,
+  folderless = false,
   bare = false,
 }: {
   tasks: Task[];
-  /** The chat's agents (the Agents tab) and the Task/Agent calls of this chat's messages, to tell "Other agents" apart. */
+  /** The chat's agents (the Subagents section and tabs). */
   agents?: ChatAgent[];
-  knownToolUseIds?: ReadonlySet<string>;
   /** The chat's current task folder (`task_dir`). */
   currentDir: string | null | undefined;
   changes: Change[];
-  /** The chat's own session id, to tell its own ownership from another session's. */
+  /** The chat's own session id, to tell its own ownership from another session's, and to read its agents and tasks. */
   chatId?: string | null;
-  /** The repo's current branch (the Changes tab shows it). */
-  branch: string | null;
   /** The uncommitted totals against HEAD, for a chat without a task. */
   fallbackStat: DiffStat | null;
   /** A question or permission request is waiting on the developer. */
@@ -898,31 +836,27 @@ export function ChatRightCard({
   onAddressPr?: () => void;
   /** The chat has ended: Address them is "Resume and address". */
   prEnded?: boolean;
-  tab: CardTab;
-  onTab: (tab: CardTab) => void;
-  onClose: () => void;
+  /** Hides the panel (the header's panel button does the same). */
+  onHide: () => void;
   /** "Ask Claude about this": the quote goes into the composer. */
   onQuote: (text: string) => void;
   /** The Preview tab's "Open Setup". */
   onOpenSetup?: () => void;
   /** The pinned plan / commit approval for the item on screen, or null. */
   approval?: ReactNode;
+  /** A chat without a folder: only Subagents. */
+  folderless?: boolean;
   bare?: boolean;
 }) {
   const panel = useReviewPanel();
   const current = currentDir ? normDir(currentDir) : null;
   const currentTask = tasks.find((t) => normDir(t.dir) === current) ?? tasks[tasks.length - 1];
-  const defaultDir = currentTask ? normDir(currentTask.dir) : null;
-  const hasTask = tasks.length > 0;
+  const hasTask = tasks.length > 0 && !folderless;
   const expanded = panel.size !== 'compact';
   const item = expanded ? panel.item : null;
-  // The tab the open item belongs to: a diff is Changes, a document or file is Documents.
-  const itemTab: CardTab | null = item ? (item.kind === 'changes' ? 'changes' : 'documents') : null;
-  const tabs: CardTab[] = hasTask
-    ? ['task', 'changes', 'documents', 'preview', 'agents']
-    : ['changes', 'preview', 'agents'];
-  const runningAgents = agents.filter((a) => a.state === 'running').length;
-  const shown: CardTab = itemTab ?? (tabs.includes(tab) ? tab : 'changes');
+  const bgQuery = useChatBackground(chatId ?? null, !folderless);
+  const background = bgQuery.data?.tasks ?? [];
+  const devState = useChatLive(chatId ?? '').dev?.state;
   const stat = currentTask?.diffStat ?? fallbackStat;
   const docFile =
     item?.kind === 'doc'
@@ -935,54 +869,20 @@ export function ChatRightCard({
 
   const body = useRef<HTMLDivElement>(null);
   const bodyWidth = useWidth(body);
-  // Wide mode: the expanded panel is at least 720px wide, the Task tab has a document to show beside the timeline.
+  // Wide mode: the expanded panel is at least 720px wide and on the Overview: the task block and rows go left, the task's
+  // current document beside them.
   const side =
-    expanded && !bare && shown === 'task' && bodyWidth >= 720 ? sideDocument(currentTask) : null;
+    expanded && !bare && !item && hasTask && bodyWidth >= 720 ? sideDocument(currentTask) : null;
 
-  // Back slides the item out (160 ms) before the panel returns to the compact card.
-  const [leaving, setLeaving] = useState(false);
-  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(leaveTimer.current), []);
-  useEffect(() => {
-    if (!item) setLeaving(false);
-  }, [item]);
-  const back = () => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      reviewPanel.back();
-      return;
-    }
-    setLeaving(true);
-    leaveTimer.current = setTimeout(() => reviewPanel.back(), 160);
-  };
-
-  const pickTab = (next: CardTab) => {
-    onTab(next);
-    if (!expanded) return;
-    // In the expanded panel Changes shows the diff view; the other tabs show their own lists.
-    if (next === 'changes')
-      reviewPanel.open({
-        kind: 'changes',
-        path: panel.item?.kind === 'changes' ? panel.item.path : undefined,
-      });
-    else reviewPanel.clearItem();
-  };
-  const expand = () => {
-    if (shown === 'changes') reviewPanel.open({ kind: 'changes' });
-    else reviewPanel.setSize('expanded');
-  };
-
-  const taskPane = currentTask ? (
-    <div className="flex flex-col gap-3">
-      <TaskNotes task={currentTask} chatId={chatId} />
-      <TaskUsage task={currentTask} />
-      <TaskReviewLink task={currentTask} />
-      {currentTask.legacy ? (
-        <LegacyStages task={currentTask} />
-      ) : (
-        <>
-          <Answers task={currentTask} />
-          <StepTimeline
+  const overview = (
+    <OverviewList
+      folderless={folderless}
+      hasTask={hasTask}
+      taskBlock={
+        currentTask && hasTask ? (
+          <TaskBlock
             task={currentTask}
+            chatId={chatId}
             waiting={waiting}
             busy={busy}
             pr={pr}
@@ -990,41 +890,65 @@ export function ChatRightCard({
             onAddress={onAddressPr}
             ended={prEnded}
           />
-        </>
-      )}
-    </div>
-  ) : null;
-
-  const lists = (
-    <>
-      {shown === 'task' && taskPane}
-      {shown === 'changes' && (
-        <>
-          {!hasTask && (
-            <p className="mb-3 text-xs text-muted-foreground">No Shipline task in this chat.</p>
-          )}
-          <ChangesSummary branch={branch} stat={stat} changes={changes} />
-        </>
-      )}
-      {shown === 'documents' && <DocumentsPane tasks={tasks} currentDir={defaultDir} />}
-      {shown === 'preview' && chatId && (
-        <PreviewPane chatId={chatId} phone={bare} onOpenSetup={onOpenSetup} />
-      )}
-      {shown === 'agents' && chatId && (
-        <AgentsPane
-          agents={agents}
-          chatId={chatId}
-          knownToolUseIds={knownToolUseIds ?? new Set<string>()}
-        />
-      )}
-    </>
+        ) : null
+      }
+      stat={stat}
+      previewRunning={devState === undefined ? null : devState === 'running'}
+      agents={agents}
+      background={background}
+      docs={currentTask && hasTask && !currentTask.legacy ? overviewDocs(currentTask) : []}
+      attention={panel.attention}
+      onOpen={(it) => reviewPanel.open(it)}
+    />
   );
 
+  const closeSelected = () => item && reviewPanel.closeTab(itemKey(item));
+  // The selected tab's view.
+  const view = (it: PanelItem) => {
+    if (it.kind === 'preview')
+      return chatId ? (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <PreviewPane chatId={chatId} phone={bare} onOpenSetup={onOpenSetup} />
+        </div>
+      ) : null;
+    return (
+      <ReviewViewer
+        item={it}
+        changes={changes}
+        version={version}
+        onQuote={onQuote}
+        chatId={chatId ?? undefined}
+        onClose={closeSelected}
+      />
+    );
+  };
+
   const ib = cn('shrink-0', bare ? 'size-11' : 'size-8');
+  const pill = panel.pill ? (
+    <Button
+      variant="secondary"
+      size="xs"
+      className={cn('shrink-0', bare && 'min-h-11')}
+      onClick={() => reviewPanel.openPill()}
+    >
+      {panel.pill.label}: view
+    </Button>
+  ) : null;
+  const hideButton = (
+    <Button
+      variant="ghost"
+      size="icon"
+      className={ib}
+      aria-label="Hide panel"
+      title="Hide panel"
+      onClick={onHide}
+    >
+      <XIcon />
+    </Button>
+  );
+
   return (
-    <Tabs
-      value={shown}
-      onValueChange={(v) => pickTab(v as CardTab)}
+    <div
       {...(expanded
         ? {
             'data-review-panel': '',
@@ -1033,7 +957,7 @@ export function ChatRightCard({
           }
         : {})}
       className={cn(
-        'min-h-0 w-full gap-0 overflow-hidden bg-card text-sm',
+        'flex min-h-0 w-full flex-col overflow-hidden bg-card text-sm',
         expanded ? 'h-full' : 'max-h-full',
         !bare &&
           (expanded
@@ -1041,79 +965,68 @@ export function ChatRightCard({
             : 'rounded-2xl border shadow-xl'),
       )}
     >
-      <div className={cn('flex shrink-0 items-center border-b pr-1 pl-2', bare && 'pr-0 pl-1')}>
-        <PanelTabs
-          tabs={tabs}
-          shown={shown}
-          onPick={pickTab}
-          phone={bare}
-          dense={!expanded}
-          badges={{ agents: runningAgents }}
-        />
-        {!bare && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={ib}
-            aria-label={expanded ? 'Full width' : 'Expand the panel'}
-            aria-pressed={expanded ? panel.size === 'full' : undefined}
-            title={
-              expanded
-                ? panel.size === 'full'
-                  ? 'Show the chat beside the panel'
-                  : 'Full width'
-                : 'Expand the panel'
-            }
-            onClick={() =>
-              expanded ? reviewPanel.setSize(panel.size === 'full' ? 'expanded' : 'full') : expand()
-            }
-          >
-            {expanded && panel.size === 'full' ? <Minimize2Icon /> : <Maximize2Icon />}
-          </Button>
-        )}
-        {!bare && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className={ib}
-            aria-label="Close"
-            title="Close"
-            onClick={onClose}
-          >
-            <XIcon />
-          </Button>
-        )}
-      </div>
-      {item && (
-        <div className="flex min-h-10 shrink-0 items-center gap-2 border-b px-2 py-1">
-          <Button variant="ghost" size="sm" className={cn(bare && 'min-h-11')} onClick={back}>
-            <ArrowLeftIcon />
-            Back
-          </Button>
-          <h3 className="min-w-0 flex-1 truncate font-mono text-xs font-semibold">
-            {itemTitle(item as PanelItem)}
-          </h3>
-          {panel.pill && (
-            <Button
-              variant="secondary"
-              size="xs"
-              className={cn(bare && 'min-h-11')}
-              onClick={() => reviewPanel.openPill()}
-            >
-              {panel.pill.label}: view
-            </Button>
+      {bare ? (
+        <div className="flex min-h-11 shrink-0 items-center gap-2 border-b px-2">
+          {item ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-h-11"
+                onClick={() => reviewPanel.back()}
+              >
+                <ArrowLeftIcon />
+                Back
+              </Button>
+              <h3 className="min-w-0 flex-1 truncate font-mono text-xs font-semibold">
+                {tabTitle(item, agents, background)}
+              </h3>
+            </>
+          ) : (
+            <h3 className="flex-1 px-1 text-sm font-semibold">Overview</h3>
           )}
+          {pill}
+        </div>
+      ) : expanded ? (
+        <TabStrip
+          tabs={panel.tabs}
+          selected={panel.selected}
+          titleOf={(t) => tabTitle(t, agents, background)}
+          onSelect={(k) => reviewPanel.select(k)}
+          onClose={(k) => reviewPanel.closeTab(k)}
+          full={panel.size === 'full'}
+          onToggleFull={() => reviewPanel.setSize(panel.size === 'full' ? 'expanded' : 'full')}
+          pill={pill}
+          trailing={hideButton}
+        />
+      ) : (
+        <div className="flex shrink-0 items-center border-b pr-1 pl-3">
+          <h3 className="flex-1 text-sm font-semibold">Overview</h3>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={ib}
+            aria-label="Expand the panel"
+            title="Expand the panel"
+            onClick={() => reviewPanel.setSize('expanded')}
+          >
+            <Maximize2Icon />
+          </Button>
+          {hideButton}
         </div>
       )}
       <div ref={body} className="relative flex min-h-0 flex-1 flex-col">
-        <TabsContent
-          key={shown}
-          value={shown}
-          className={cn('panel-fade-in min-h-0 flex-1', side ? 'flex' : 'overflow-y-auto p-3')}
+        <div
+          key={item ? itemKey(item) : OVERVIEW}
+          className="panel-fade-in flex min-h-0 flex-1 flex-col"
         >
-          {side ? (
-            <>
-              <div className="min-h-0 w-[300px] shrink-0 overflow-y-auto border-r p-3">{lists}</div>
+          {item && (expanded || bare) ? (
+            view(item)
+          ) : side ? (
+            <div className="flex min-h-0 flex-1">
+              <div className="min-h-0 w-[340px] shrink-0 overflow-y-auto border-r p-2">
+                {overview}
+              </div>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <ReviewViewer
                   item={side.item}
@@ -1122,23 +1035,13 @@ export function ChatRightCard({
                   onQuote={onQuote}
                 />
               </div>
-            </>
+            </div>
           ) : (
-            lists
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">{overview}</div>
           )}
-        </TabsContent>
-        {item && (
-          <div
-            className={cn(
-              'absolute inset-0 z-10 flex min-h-0 flex-col bg-card',
-              leaving ? 'panel-slide-out' : 'panel-slide-in',
-            )}
-          >
-            <ReviewViewer item={item} changes={changes} version={version} onQuote={onQuote} />
-          </div>
-        )}
+        </div>
       </div>
       {approval}
-    </Tabs>
+    </div>
   );
 }

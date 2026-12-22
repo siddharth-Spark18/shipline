@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDownIcon, ChevronUpIcon, MessageCircleQuestionIcon } from 'lucide-react';
+import {
+  ChevronDownIcon,
+  ChevronUpIcon,
+  GitPullRequestIcon,
+  MessageCircleQuestionIcon,
+} from 'lucide-react';
 import {
   Sheet,
   SheetContent,
@@ -7,7 +12,9 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { isDesktop } from '@/lib/desktop';
 import type { DevCommandNeeded, PromptEvent } from '@/lib/types';
 import { DevCommandCard } from '@/pages/chat/dev-command-card';
 import {
@@ -41,9 +48,63 @@ function QuestionDock({
             (questions.length > 1 ? `${questions.length} questions` : 'Claude has a question')}
         </span>
         {counter && <span className="text-xs font-normal text-muted-foreground">{counter}</span>}
-        <Countdown expiresAt={prompt.expiresAt} />
+        <Countdown expiresAt={prompt.expiresAt} outcome="Skip" />
       </div>
       <QuestionCard prompt={prompt} questions={questions} bare />
+    </>
+  );
+}
+
+/**
+ * The "Commit the workflow" card of an app repo chat: Claude called `commit_workflow`. Review opens the preview dialog (the files,
+ * then the branch and the pull request), which the chat page holds so it stays up after the card is answered; Not now answers
+ * Claude "cancelled".
+ */
+function WorkflowDock({
+  prompt,
+  counter,
+  repoName,
+  onReview,
+}: {
+  prompt: PromptEvent;
+  counter: string | null;
+  repoName: string;
+  onReview?: (promptId: string) => void;
+}) {
+  const { answer, pending } = useAnswerPrompt(prompt);
+  const canExport = isDesktop() && Boolean(onReview);
+  return (
+    <>
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <GitPullRequestIcon className="size-4 shrink-0" aria-hidden />
+        <span className="min-w-0 flex-1 truncate">Commit the workflow to this repo</span>
+        {counter && <span className="text-xs font-normal text-muted-foreground">{counter}</span>}
+        <Countdown expiresAt={prompt.expiresAt} outcome="Cancel" />
+      </div>
+      <p className="text-sm text-muted-foreground">
+        Claude wants to add the Shipline workflow to {repoName} so teammates who use Claude Code in
+        a terminal get it. You see the files first, and it goes in as a pull request.
+      </p>
+      {!canExport && (
+        <p role="note" className="rounded-md border bg-muted/50 p-3 text-sm">
+          Finish this on your computer
+        </p>
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={pending}
+          onClick={() => void answer({ decision: 'deny' })}
+        >
+          Not now
+        </Button>
+        {canExport && (
+          <Button type="button" onClick={() => onReview?.(prompt.id)}>
+            Review the files…
+          </Button>
+        )}
+      </div>
     </>
   );
 }
@@ -113,12 +174,18 @@ export function DecisionDock({
   prompts,
   chatId,
   chatTitle = 'Chat',
+  projectName = 'this repo',
+  onReviewWorkflow,
   devCommand,
 }: {
   prompts: PromptEvent[];
   chatId: string;
   /** The chat's title: the project card's name suggestion when Claude gave none. */
   chatTitle?: string;
+  /** The project's name: the "Commit the workflow" card names it. */
+  projectName?: string;
+  /** "Review the files" on the "Commit the workflow" card: the chat page opens the export dialog for that card. */
+  onReviewWorkflow?: (promptId: string) => void;
   /** Claude tried to start the dev server and none is set: a card asks for the command (above the prompts). */
   devCommand?: DevCommandNeeded | null;
 }) {
@@ -137,35 +204,47 @@ export function DecisionDock({
       )
       ?.focus({ preventScroll: true });
   }, [currentId]);
-  const devCard = devCommand ? <DevCommandCard chatId={chatId} need={devCommand} /> : null;
-  if (!current) return devCard;
+  if (!current) return devCommand ? <DevCommandCard chatId={chatId} need={devCommand} /> : null;
   const counter = prompts.length > 1 ? `1 of ${prompts.length}` : null;
   const questions = current.tool === 'AskUserQuestion' ? parseQuestions(current.input) : null;
   const isProject = current.kind === 'project';
+  const isWorkflow = current.kind === 'workflow-export';
   return (
-    <>
-      {devCard}
+    // One card joined to the composer: the dev-command card (when Claude also asked for the dev server) sits above the
+    // waiting prompt inside the same border, so two cards never stack with clashing corners.
+    <div className="flex max-h-[60svh] shrink-0 flex-col overflow-y-auto rounded-t-2xl border border-primary/40 bg-card shadow-[0_-4px_16px_rgb(0_0_0/0.06)]">
+      {devCommand && <DevCommandCard chatId={chatId} need={devCommand} joined />}
       <div
         ref={dock}
         role="region"
         aria-label="Waiting for your answer"
-        className="flex max-h-[60svh] shrink-0 flex-col gap-2 overflow-y-auto rounded-t-2xl border border-primary/40 bg-card p-3 shadow-[0_-4px_16px_rgb(0_0_0/0.06)]"
+        className="flex flex-col gap-2 p-3"
       >
         <div key={`alert-${current.id}`} role="status" aria-live="polite" className="sr-only">
           {isProject
             ? 'Create a project: this chat needs a folder to work with files.'
-            : questions
-              ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
-              : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
+            : isWorkflow
+              ? 'Commit the workflow: Claude wants to add the Shipline workflow to this repo through a pull request.'
+              : questions
+                ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
+                : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
         </div>
         {isProject ? (
           <ProjectCard key={current.id} prompt={current} chatTitle={chatTitle} counter={counter} />
+        ) : isWorkflow ? (
+          <WorkflowDock
+            key={current.id}
+            prompt={current}
+            counter={counter}
+            repoName={projectName}
+            onReview={onReviewWorkflow}
+          />
         ) : questions ? (
           <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />
         ) : (
           <ApprovalDock key={current.id} prompt={current} counter={counter} />
         )}
       </div>
-    </>
+    </div>
   );
 }

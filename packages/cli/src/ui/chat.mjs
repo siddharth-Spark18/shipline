@@ -575,8 +575,11 @@ export function createChats(app) {
   }
 
   function onStatus(chat, event) {
-    if (typeof event.permissionMode === 'string')
+    if (typeof event.permissionMode === 'string') {
+      // Newer than the initialize answer, which can be handled after it when both arrive in one chunk.
+      chat.sawStatusMode = true;
       setObserved(chat, { permissionMode: modeFromControl(event.permissionMode) });
+    }
   }
 
   // get_context_usage -> SSE `context`. Never while a turn runs; the next result asks again.
@@ -610,7 +613,8 @@ export function createChats(app) {
           log('controls-write-failed', { message: e && e.message });
         }
       }
-      setObserved(chat, { permissionMode });
+      // A system/status already reported the mode: that is newer than this start-up answer.
+      if (!chat.sawStatusMode) setObserved(chat, { permissionMode });
     } else
       log('control-failed', {
         chatId: chat.id,

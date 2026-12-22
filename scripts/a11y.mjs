@@ -1031,7 +1031,8 @@ function scenarios(ctx) {
           await go(page, s, `#/usage/session/${s.repoId}/a11y-usage-session`);
           await page.waitForSelector('text=By agent');
           await page.getByRole('button', { name: /The whole session/ }).click();
-          await page.getByRole('button', { name: /Explore/ }).click();
+          // The block (on a phone the summary above it is a button named Explore too).
+          await page.getByRole('button', { name: /Explore/ }).filter({ hasText: 'tool calls' }).click();
           await page.waitForSelector('text=Grep');
         },
       },

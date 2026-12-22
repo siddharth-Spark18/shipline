@@ -110,6 +110,11 @@ export function updateChat(root, id, patch) {
   return list[i];
 }
 
+// Gives the chat a new title. Returns the updated entry, or null when the id is unknown.
+export function renameChat(root, id, title) {
+  return updateChat(root, id, { title });
+}
+
 export function readLock(root) {
   try {
     return JSON.parse(readFileSync(lockFile(root), 'utf8'));

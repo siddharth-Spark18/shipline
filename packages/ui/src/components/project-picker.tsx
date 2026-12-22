@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FolderOpenIcon } from 'lucide-react';
+import { useIsApp } from '@/lib/desktop';
 import type { Project } from '@/lib/types';
 
 /**
@@ -31,6 +32,7 @@ export function ProjectPicker({
   /** The desktop app's native "Open Folder…" (absent in a browser). */
   onOpenFolder?: () => void;
 }) {
+  const inApp = useIsApp();
   // A parallel chat's git worktree is a project of its own, but not one to pick (its chats count toward the main one).
   const sorted = projects
     .filter((p) => !p.worktreeOf || p.id === value)
@@ -49,7 +51,7 @@ export function ProjectPicker({
               <SelectItem key={p.id} value={p.id} disabled={onlyOk && p.state !== 'ok'}>
                 {projectLabel(p)}
                 {p.branch ? ` · ${p.branch}` : ''}
-                {p.mode === 'machine' ? ' · machine' : ''}
+                {p.mode === 'machine' && !inApp ? ' · machine' : ''}
                 {state ? ` (${state})` : ''}
               </SelectItem>
             );

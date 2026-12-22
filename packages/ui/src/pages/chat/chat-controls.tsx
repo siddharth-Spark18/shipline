@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ChevronDownIcon, ShieldCheckIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -15,8 +15,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { ApiError, api } from '@/lib/api';
+import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { subscribeChat } from '@/lib/events';
+import { usePreferences } from '@/lib/queries';
 import type {
   ChatControls as ChatControlsData,
   ContextUsage,
@@ -27,9 +28,9 @@ import type {
 } from '@/lib/types';
 import { useChatLive } from '@/pages/chat/chat-store';
 
-const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 // bypassPermissions and dontAsk are never offered. `manual` is what Claude Code calls `default`.
-const MODES: { value: PermissionModeValue; label: string }[] = [
+export const MODES: { value: PermissionModeValue; label: string }[] = [
   { value: 'manual', label: 'Manual' },
   { value: 'acceptEdits', label: 'Accept edits' },
   { value: 'plan', label: 'Plan' },
@@ -56,10 +57,10 @@ const STACKED_TRIGGER =
 const MENU = 'w-auto min-w-48';
 const fmt = (n: number) => n.toLocaleString('en-US');
 
-const findModel = (models: ModelOption[], current: string | undefined) =>
+export const findModel = (models: ModelOption[], current: string | undefined) =>
   current ? models.find((m) => m.value === current || m.resolvedModel === current) : undefined;
 
-const levelsFor = (model: ModelOption | undefined): EffortLevel[] =>
+export const levelsFor = (model: ModelOption | undefined): EffortLevel[] =>
   model && model.supportedEffortLevels.length > 0 ? model.supportedEffortLevels : EFFORT_LEVELS;
 
 /** The effort to use after a model change: the current one if the new model has it, else `high`, else its highest. */
@@ -78,11 +79,14 @@ function ContextRing({
   canCompact,
   onCompact,
   stacked = false,
+  inHeader = false,
 }: {
   context: ContextUsage;
   canCompact: boolean;
   onCompact?: () => void;
   stacked?: boolean;
+  /** In the chat header's one row: no auto margin. */
+  inHeader?: boolean;
 }) {
   const auto = context.isAutoCompactEnabled && context.autoCompactThreshold > 0;
   const raw = auto
@@ -103,7 +107,10 @@ function ContextRing({
             <Button
               variant="ghost"
               size="xs"
-              className={cn(stacked ? STACKED_TRIGGER : `${TRIGGER} ml-auto`, 'tabular-nums')}
+              className={cn(
+                stacked ? STACKED_TRIGGER : cn(TRIGGER, !inHeader && 'ml-auto'),
+                'tabular-nums',
+              )}
               aria-label={`Context: ${tip}`}
             >
               <svg viewBox="0 0 18 18" className="size-4 -rotate-90" aria-hidden>
@@ -130,7 +137,10 @@ function ContextRing({
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent>{tip}</TooltipContent>
+        <TooltipContent>
+          {inHeader ? `Context: ${pct}%. ` : ''}
+          {tip}
+        </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end" className={MENU}>
         <DropdownMenuLabel>Context</DropdownMenuLabel>
@@ -168,7 +178,65 @@ function ContextRing({
 }
 
 /**
- * The composer's controls: the permission mode chip, the model and effort chip, and the context ring. `chatId` is null
+ * The line to show above the composer when the chat did not start as asked ("<Model> doesn't support Auto, so this chat asks
+ * before using tools."), or null. It goes away when the user changes the setting (the server then sends `note: null`).
+ */
+export function useControlsNote(chatId: string | null, ended: boolean): string | null {
+  const live = useChatLive(chatId);
+  const key = useMemo(() => ['chat-controls', chatId ?? 'repo', ended] as const, [chatId, ended]);
+  const { data } = useQuery<ChatControlsData>({
+    queryKey: key,
+    queryFn: () => api.getControls(chatId),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    enabled: chatId !== null || getCurrentRepo() !== null,
+  });
+  if (chatId && !ended && live.note !== undefined) return live.note;
+  return data?.note ?? null;
+}
+
+/**
+ * The chat header's "Context 2%" ring, with the tooltip and the menu the composer's ring used to have. It reads the same
+ * context numbers as the composer's controls (one query, one live store), and shows nothing until there are some.
+ */
+export function ChatContextRing({
+  chatId,
+  ended = false,
+  busy = false,
+  disabled = false,
+  onCompact,
+}: {
+  chatId: string;
+  ended?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
+  /** Sends `/compact` as a normal message. */
+  onCompact?: () => void;
+}) {
+  const live = useChatLive(chatId);
+  const key = useMemo(() => ['chat-controls', chatId, ended] as const, [chatId, ended]);
+  const { data } = useQuery<ChatControlsData>({
+    queryKey: key,
+    queryFn: () => api.getControls(chatId),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const running = !ended;
+  const context = (running ? live.context : undefined) ?? (running ? data?.context : null) ?? null;
+  if (!context) return null;
+  return (
+    <ContextRing
+      inHeader
+      context={context}
+      canCompact={running && !busy && !disabled}
+      onCompact={onCompact}
+    />
+  );
+}
+
+/**
+ * The composer's controls: the permission mode chip and the model and effort chip (the context ring is in the chat header; the
+ * phone's stacked list keeps it, since the phone's header has no room). `chatId` is null
  * on the new-chat screen, where picks are the defaults for the next chat. `ended` chats keep the pick for when
  * they continue. A pick during a turn is sent by the server after that turn's reply.
  * `stacked` lays the controls out one per row (model, effort, mode as separate pickers), for the phone's bottom sheet.
@@ -180,7 +248,10 @@ export function ChatControls({
   disabled = false,
   onCompact,
   stacked = false,
+  hideMode = false,
   cycleRef,
+  draft,
+  onDraft,
 }: {
   chatId: string | null;
   ended?: boolean;
@@ -189,18 +260,27 @@ export function ChatControls({
   /** Sends `/compact` as a normal message. Left out where there is no composer. */
   onCompact?: () => void;
   stacked?: boolean;
+  /** Leaves out the permission mode picker. */
+  hideMode?: boolean;
+  /** On the New chat screen (`chatId` null): the picks made so far, which the first message sends. */
+  draft?: PickedControls;
+  /** On the New chat screen: a pick is kept here (nothing is sent to the server) until the chat starts. */
+  onDraft?: (patch: PickedControls) => void;
   /** Filled with the function that moves the permission mode to the next one (the composer's Shift+Tab calls it). */
   cycleRef?: MutableRefObject<(() => void) | null>;
 }) {
   const queryClient = useQueryClient();
   const live = useChatLive(chatId);
   const key = useMemo(() => ['chat-controls', chatId ?? 'repo', ended] as const, [chatId, ended]);
+  // The New chat screen of "No folder" has no project to ask; its picks start from the Settings defaults (New chats).
   const { data } = useQuery<ChatControlsData>({
     queryKey: key,
     queryFn: () => api.getControls(chatId),
     staleTime: 0,
     refetchOnWindowFocus: false,
+    enabled: chatId !== null || getCurrentRepo() !== null,
   });
+  const prefs = usePreferences();
   // Picks made here that the server has not confirmed with a `controls` event yet.
   const [optimistic, setOptimistic] = useState<PickedControls>({});
   const [touched, setTouched] = useState(false);
@@ -223,10 +303,11 @@ export function ChatControls({
       : data && data.models.length > 0
         ? data.models
         : FALLBACK_MODELS;
+  const defaults = chatId === null ? prefs.data?.chatDefaults : undefined;
   const base: PickedControls = {
-    model: data?.model,
-    effort: data?.effort,
-    permissionMode: data?.permissionMode,
+    model: data?.model ?? defaults?.model,
+    effort: data?.effort ?? defaults?.effort,
+    permissionMode: data?.permissionMode ?? defaults?.permissionMode,
   };
   const running = Boolean(chatId) && !ended;
   const pending: PickedControls | null = running
@@ -239,6 +320,7 @@ export function ChatControls({
     ...(running ? live.controls : undefined),
     ...pending,
     ...optimistic,
+    ...(chatId === null ? draft : undefined),
   };
   const context = (running ? live.context : undefined) ?? (running ? data?.context : null) ?? null;
 
@@ -249,6 +331,11 @@ export function ChatControls({
 
   const pick = async (patch: PickedControls) => {
     setTouched(true);
+    // The New chat screen holds the pick until the chat starts, and sends it with the first message.
+    if (chatId === null && onDraft) {
+      onDraft(patch);
+      return;
+    }
     setOptimistic((o) => ({ ...o, ...patch }));
     try {
       const r = await api.setControls({ ...(chatId ? { chat: chatId } : {}), ...patch });
@@ -274,7 +361,7 @@ export function ChatControls({
 
   // The next mode after the current one in the list the mode menu offers; a toast says which one it is.
   const cycleMode = () => {
-    if (disabled || modes.length === 0) return;
+    if (disabled || hideMode || modes.length === 0) return;
     const at = modes.findIndex((m) => m.value === current.permissionMode);
     const next = modes[(at + 1) % modes.length];
     void pick({ permissionMode: next.value });
@@ -306,28 +393,30 @@ export function ChatControls({
         className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
         data-testid="chat-controls"
       >
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="xs" className={CHIP} disabled={disabled}>
-              <ShieldCheckIcon className="text-muted-foreground" />
-              {modeLabel(current.permissionMode)}
-              <ChevronDownIcon className="text-muted-foreground" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className={MENU}>
-            <DropdownMenuLabel>Permission mode</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={current.permissionMode ?? ''}
-              onValueChange={(v) => void pick({ permissionMode: v as PermissionModeValue })}
-            >
-              {modes.map((m) => (
-                <DropdownMenuRadioItem key={m.value} value={m.value}>
-                  {m.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {!hideMode && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="xs" className={CHIP} disabled={disabled}>
+                <ShieldCheckIcon className="text-muted-foreground" />
+                {modeLabel(current.permissionMode)}
+                <ChevronDownIcon className="text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className={MENU}>
+              <DropdownMenuLabel>Permission mode</DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={current.permissionMode ?? ''}
+                onValueChange={(v) => void pick({ permissionMode: v as PermissionModeValue })}
+              >
+                {modes.map((m) => (
+                  <DropdownMenuRadioItem key={m.value} value={m.value}>
+                    {m.label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -376,14 +465,6 @@ export function ChatControls({
         </DropdownMenu>
 
         {hint && <span className="px-1 text-xs text-muted-foreground">{hint}</span>}
-
-        {context && (
-          <ContextRing
-            context={context}
-            canCompact={running && !busy && !disabled}
-            onCompact={onCompact}
-          />
-        )}
       </div>
     );
   }
@@ -451,32 +532,34 @@ export function ChatControls({
         </DropdownMenu>
       )}
 
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant={stacked ? 'outline' : 'ghost'}
-            size="xs"
-            className={stacked ? STACKED_TRIGGER : TRIGGER}
-            disabled={disabled}
-          >
-            {modeLabel(current.permissionMode)}
-            <ChevronDownIcon />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent className={MENU}>
-          <DropdownMenuLabel>Permission mode</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={current.permissionMode ?? ''}
-            onValueChange={(v) => void pick({ permissionMode: v as PermissionModeValue })}
-          >
-            {modes.map((m) => (
-              <DropdownMenuRadioItem key={m.value} value={m.value}>
-                {m.label}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {!hideMode && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant={stacked ? 'outline' : 'ghost'}
+              size="xs"
+              className={stacked ? STACKED_TRIGGER : TRIGGER}
+              disabled={disabled}
+            >
+              {modeLabel(current.permissionMode)}
+              <ChevronDownIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className={MENU}>
+            <DropdownMenuLabel>Permission mode</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={current.permissionMode ?? ''}
+              onValueChange={(v) => void pick({ permissionMode: v as PermissionModeValue })}
+            >
+              {modes.map((m) => (
+                <DropdownMenuRadioItem key={m.value} value={m.value}>
+                  {m.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
 
       {hint && <span className="px-1 text-xs text-muted-foreground">{hint}</span>}
 

@@ -46,7 +46,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           description: '!text-muted-foreground !text-sm line-clamp-3 break-words',
           success: '!border-l-primary [&_[data-icon]]:text-primary',
           info: '!border-l-primary [&_[data-icon]]:text-primary',
-          warning: '!border-l-notice-reminder [&_[data-icon]]:text-notice-reminder',
+          warning: '!border-l-warning [&_[data-icon]]:text-warning',
           error: '!border-l-destructive [&_[data-icon]]:text-destructive',
           actionButton:
             '!bg-primary !text-primary-foreground !rounded-md !h-7 !px-2.5 !text-xs !font-medium',

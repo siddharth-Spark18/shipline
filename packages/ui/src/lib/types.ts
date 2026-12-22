@@ -54,6 +54,8 @@ export interface Project {
    */
   mode?: ProjectMode;
   root: string;
+  /** The folder as a card shows it: `~/…` under the home folder (the server knows the home folder, the page doesn't). */
+  displayRoot?: string;
   /** The folder name. */
   name: string;
   /** The git common dir: worktrees of one repo share it. null outside git. */
@@ -74,8 +76,10 @@ export interface Project {
   note?: string | null;
   /** The main project's id when this project is the git worktree of a parallel chat (hidden from pickers and cards). */
   worktreeOf?: string | null;
-  /** The desktop app only: Shipline is committed in this repo, so the CLI owns its setup (the app never edits it). */
+  /** CLI-only, no longer set: 4.0.0's desktop app marked repos with Shipline committed this way. Every app repo uses the machine setup now. */
   managedByCli?: boolean;
+  /** The desktop app only: the Shipline committed in this repo is older than 4.1.0, so its hooks still run next to the app's. */
+  committedOlder?: boolean;
 }
 
 export type WaitingReason = 'permission' | 'question' | 'error' | 'pr';
@@ -95,6 +99,10 @@ export interface ChatListItem {
     steps: { id: string; name: string; status: StepStatus }[];
   } | null;
   waiting: WaitingReason | null;
+  /** Claude is working a turn in this chat now (the sidebar's accent dot). */
+  busy?: boolean;
+  /** Ended (recorded as ended, or active with nothing running it): the sidebar's muted hollow dot. */
+  ended?: boolean;
   /** The project the chat counts toward: `repoId` for a chat in the checkout, the main project for a worktree chat. */
   mainRepoId?: string;
   /** A chat that runs in its own git worktree: the folder and its branch. */
@@ -312,6 +320,12 @@ export interface AllowedRules {
   rules: string[];
   /** The file they live in, relative to the repo. */
   file: string;
+}
+
+/** GET /api/machine/agents: Shipline's agents and skills (the app's plugin) with a one-line description each. */
+export interface MachineAgents {
+  agents: { name: string; description: string }[];
+  skills: { name: string; description: string }[];
 }
 
 export interface SetupData {
@@ -580,10 +594,21 @@ export interface RepoTagged {
   repoId: string;
 }
 
+/** GET /api/app-info and the `app-info` event: whether the server runs inside the desktop app, and the app-wide usage limit. */
+export interface AppInfo {
+  app: boolean;
+  /** ISO time the latest usage limit of any chat resets, or null when none is active. */
+  usageLimitUntil: string | null;
+}
+
 export interface BannerEvent extends Partial<RepoTagged> {
   id: string;
   kind: BannerKind;
   text: string;
+  /** kind 'usage-limit' (id `usage-limit:<chatId>`): the chat it happened in, when it resets (ISO, or null) and when it was hit. */
+  chatId?: string;
+  resetAt?: string | null;
+  at?: string;
   /** Sent with only the id: the banner is gone (e.g. a chat's lost-task banner once it tracks a task). */
   removed?: boolean;
   /** kind 'trust': the repo path Claude Code reported, exactly as it keys it in ~/.claude.json. */
@@ -626,6 +651,8 @@ export interface ChatEvent extends Partial<RepoTagged> {
   controls?: PickedControls;
   models?: ModelOption[];
   pending?: PickedControls | null;
+  /** kind 'controls': the line about a mode or effort the chat did not start with (null: none). */
+  note?: string | null;
   error?: string;
   /** kind 'context': the latest reading. */
   context?: ContextUsage;
@@ -676,7 +703,12 @@ export type ChatEntry = { pos: number; ver: number } & (
       isError: boolean;
       outcome?: 'blocked' | 'denied';
     }
-  | { type: 'notice'; level: NoticeLevel; text: string }
+  | {
+      type: 'notice';
+      level: NoticeLevel;
+      text: string;
+      /** level 'usage-limit': when it resets (ISO), or null. */ resetAt?: string | null;
+    }
   | { type: 'compact'; text: string }
   | {
       type: 'result';
@@ -694,11 +726,23 @@ export type ChatEntry = { pos: number; ver: number } & (
 
 export type NoticeLevel = 'blocked' | 'reminder' | 'notice' | 'denied' | 'usage-limit' | 'info';
 
-/** The one message typed ahead while Claude works (`images` is how many it carries). */
+/** The one message typed ahead while Claude works (`images` is how many it carries, `files` the attached files). */
 export interface QueuedMessage {
   id: number;
   text: string;
   images: number;
+  files?: UploadedFile[];
+}
+
+/** What a file's kind is, judged by the server from its content. */
+export type FileKind = 'pdf' | 'notebook' | 'text';
+
+/** POST /api/attachments: a file saved on the server and waiting for the message that carries its id. */
+export interface UploadedFile {
+  id: string;
+  name: string;
+  size: number;
+  kind: FileKind;
 }
 
 /** An image on the wire: base64 with no `data:` prefix. */
@@ -743,6 +787,8 @@ export interface ChatControls extends PickedControls {
   models: ModelOption[];
   context: ContextUsage | null;
   pending: PickedControls | null;
+  /** A line for the composer when the chat did not start as asked (no Auto on this model, an effort it lacks). */
+  note?: string | null;
 }
 
 export interface SetControlsResponse {
@@ -815,6 +861,8 @@ export interface ChatSummary {
   title: string;
   created: number | string;
   last_active: number | string;
+  /** When the last turn started or ended (the session-time chip stops here); chats from before 4.1.0 have none. */
+  last_turn_at?: number | string;
   /** The chat's current task (the last one it bound to). */
   task_dir: string | null;
   /** Every task folder the chat has worked on, oldest first. */
@@ -886,6 +934,52 @@ export interface ChatAgent {
 export interface ChatAgentsEvent extends Partial<RepoTagged> {
   chatId: string;
   agents: ChatAgent[];
+}
+
+export type BackgroundState = 'running' | 'completed' | 'failed' | 'killed' | 'unknown';
+
+/** One background command of a chat (GET .../chats/<id>/background; the `background` SSE event carries the list). */
+export interface BackgroundTask {
+  taskId: string;
+  toolUseId: string;
+  command: string;
+  description: string;
+  startedAt: string | null;
+  outputFile: string | null;
+  state: BackgroundState;
+  exitCode: number | null;
+  endedAt: string | null;
+  summary: string | null;
+}
+
+/** SSE `background`: a chat's background task list after a change. */
+export interface ChatBackgroundEvent extends Partial<RepoTagged> {
+  chatId: string;
+  tasks: BackgroundTask[];
+}
+
+/** GET .../chats/<id>/background/<taskId>/output: the text from `from` to the end (the last 256 KB at most). */
+export interface BackgroundOutput {
+  text: string;
+  size: number;
+  from: number;
+  /** Earlier output was skipped (the file is longer than what is sent). */
+  truncated: boolean;
+  /** The output file is gone. */
+  missing: boolean;
+}
+
+/** One entry of GET /api/files/tree. */
+export interface TreeEntry {
+  name: string;
+  kind: 'dir' | 'file';
+  change?: 'M' | 'A' | 'D' | 'R' | '?';
+}
+
+export interface FilesTree {
+  entries: TreeEntry[];
+  /** Entries past the first 2000 that are not listed. */
+  more?: number;
 }
 
 /** One step of an agent: a tool call with its input and (cut) result, or its own text. */
@@ -961,9 +1055,10 @@ export interface PromptEvent extends Partial<RepoTagged> {
   fixed?: 'plan' | 'commit' | null;
   /**
    * 'project': a "Create a project" card of a folderless chat (`input` is { name, reason }). `offer` is true when the header
-   * button opened it, so no Claude call waits on it. Absent on a permission or question prompt.
+   * button opened it, so no Claude call waits on it. 'workflow-export': a "Commit the workflow" card of an app repo chat (Claude
+   * called `commit_workflow`; its dialog is the preview). Absent on a permission or question prompt.
    */
-  kind?: 'project';
+  kind?: 'project' | 'workflow-export';
   offer?: boolean;
 }
 
@@ -971,6 +1066,52 @@ export interface PromptResolvedEvent extends Partial<RepoTagged> {
   id: string;
   outcome: 'allow' | 'deny' | 'timeout' | 'created' | 'declined' | 'replaced';
 }
+
+// --- Commit the workflow to the repo (the desktop app) ---
+
+export interface WorkflowExportFile {
+  path: string;
+  action: 'create' | 'update' | 'remove';
+  /** A text diff (lines starting with `+`, `-` or a space) for settings.json, CLAUDE.md, config.yml and rules.md. */
+  diff?: string;
+}
+
+/** Why the export won't go ahead; shown in place of the file list. */
+export interface WorkflowExportRefusal {
+  reason: string;
+  message: string;
+  paths?: string[];
+  /** 'branch-exists': the open pull request of that branch. */
+  prUrl?: string;
+}
+
+/** GET /api/workflow-export: what the export would do. */
+export interface WorkflowExportPlan {
+  /** null when the default branch can't be found: `needsBase` and `branches` ask for one. */
+  base: string | null;
+  branch: string;
+  hasRemote: boolean;
+  mode: 'install' | 'update';
+  files: WorkflowExportFile[];
+  notes: string[];
+  refused?: WorkflowExportRefusal;
+  needsBase?: boolean;
+  branches?: string[];
+}
+
+/** POST /api/workflow-export (and /pr): `done` the PR is open, `local` no remote (the branch has the commit), `pr` pushed but no PR. */
+export interface WorkflowExportResult {
+  prUrl?: string;
+  branch: string;
+  base: string;
+  pushed: boolean;
+  stage: 'done' | 'local' | 'pr';
+  /** stage `pr`: gh is missing or signed out. */
+  signIn?: boolean;
+  message: string;
+}
+
+export type WorkflowExportStage = 'fetching' | 'preparing' | 'committing' | 'pushing' | 'opening';
 
 // --- Chats without a folder (the desktop app) ---
 
@@ -982,6 +1123,8 @@ export interface FolderlessChat {
   /** '' until the first message. */
   title: string;
   createdAt: string | null;
+  /** The session's last activity (an ISO time); null before the first message. The list is ordered by it. */
+  lastActive?: string | null;
   running: boolean;
   waiting: number;
   /** Set once the chat became a project: where it continues. */
@@ -1106,10 +1249,14 @@ export interface Preferences {
   palette: PaletteId;
   /** The editor the chat's "Open in" button uses. */
   editor: EditorId;
+  /** What every new chat starts with (Settings > General > New chats). */
+  chatDefaults: Required<PickedControls>;
   /** The desktop app's first-run flow was completed (only present once it is). */
   onboardingCompleted?: boolean;
   /** The folder the last new project was made in (only present while it is set and still exists). */
   projectsLocation?: string;
+  /** The repos whose "older committed Shipline" chat notice was dismissed (only present once there is one). */
+  dismissedCommittedNotice?: string[];
 }
 
 export type UsageRange = 'today' | '7d' | '30d' | 'all';
@@ -1175,6 +1322,8 @@ export interface UsageReport {
   group: UsageGroup;
   filters: UsageFilters;
   totals: UsageTotals;
+  /** The totals of the window just before the range (the same elapsed span, filters and unit); null for All. */
+  previous: UsageTotals | null;
   trend: UsageTrendDay[];
   rows: UsageRow[];
   pricesAsOf: string | null;

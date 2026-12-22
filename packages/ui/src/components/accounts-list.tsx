@@ -23,7 +23,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { api } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';

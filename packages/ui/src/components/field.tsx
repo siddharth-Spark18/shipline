@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { Label } from '@/components/ui/label';
+import { useIsApp } from '@/lib/desktop';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
 /** What a control inside a `Field` is given: its id, and the links to the field's help and error text. */
@@ -56,7 +57,10 @@ export function Field({
   );
 }
 
-/** A Setup section: a card with its heading (and one line saying what it is for). */
+/**
+ * A Setup section: a card with its heading (and one line saying what it is for). In the desktop app's Settings it is a tinted
+ * group instead (a section title above, no border), the same look as the Settings rows.
+ */
 export function FormCard({
   title,
   description,
@@ -66,6 +70,18 @@ export function FormCard({
   description?: ReactNode;
   children: ReactNode;
 }) {
+  const inApp = useIsApp();
+  if (inApp) {
+    return (
+      <section className="flex flex-col gap-2">
+        <div className="flex flex-col gap-0.5">
+          <h3 className="text-section-title">{title}</h3>
+          {description && <p className="text-meta">{description}</p>}
+        </div>
+        <div className="flex flex-col gap-4 rounded-xl bg-muted/50 p-4">{children}</div>
+      </section>
+    );
+  }
   return (
     <Card>
       <CardHeader>

@@ -1,0 +1,12 @@
+# NOT A REAL CAPTURE. Hand-made stand-in for `claude -p --output-format stream-json` output, read by
+# test/fixtures/fake-claude.mjs (lines starting with # are comments, @ lines are fake-claude directives, see its
+# header). The session-file lines and notification shapes follow the 2026-12-17 capture (claude 2.1.351) in
+# test/fixtures/sessions/background-bash.jsonl.
+# A turn that starts a background command, keeps going and then gets its end notification.
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Bash","Edit","Write","AskUserQuestion"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"default"}
+@bg-start {"toolUseId":"toolu_bg_1","taskId":"bgfake001","command":"sleep 2; echo done","description":"Wait and print done"}
+@sleep 1500
+@bg-end {"toolUseId":"toolu_bg_1","taskId":"bgfake001","exitCode":0}
+{"type":"assistant","session_id":"{{SESSION_ID}}","message":{"id":"msg_bg_done","role":"assistant","content":[{"type":"text","text":"The background command finished."}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"{{SESSION_ID}}","duration_ms":1200,"num_turns":1,"result":"Done.","total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":20}}

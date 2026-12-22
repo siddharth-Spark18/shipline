@@ -220,7 +220,7 @@ export function ghSignedIn(text) {
 }
 
 async function claudeStatus() {
-  const h = await claudeHealth(MIN_CLAUDE_VERSION).catch(() => null);
+  const h = await claudeHealth(MIN_CLAUDE_VERSION, { desktop: true }).catch(() => null);
   if (!h || !h.installed)
     return { state: 'missing', version: null, minVersion: MIN_CLAUDE_VERSION, account: null };
   const state = !h.meetsMinVersion ? 'too-old' : !h.loggedIn ? 'signed-out' : 'ok';
@@ -400,13 +400,12 @@ export async function resolveGitIdentity(dir, identity = {}) {
 }
 
 // Starts a repository in the existing folder `dir` (branch main) with an empty first commit. The caller has checked that
-// `dir` is a directory where a repository may start. A given identity is saved to the global git config.
+// `dir` is a directory where a repository may start. A given identity is saved to the global git config
+// only after init and the first commit worked.
 export async function initRepo(dir, identity = {}) {
   const { haveName, haveEmail } = await resolveGitIdentity(dir, identity);
-  if (givenText(identity.name) && givenText(identity.name) !== haveName)
-    await gitIn(dir, ['config', '--global', 'user.name', givenText(identity.name)]);
-  if (givenText(identity.email) && givenText(identity.email) !== haveEmail)
-    await gitIn(dir, ['config', '--global', 'user.email', givenText(identity.email)]);
+  const name = givenText(identity.name);
+  const email = givenText(identity.email);
 
   const init = await gitIn(dir, ['init', '-b', 'main']);
   if (!init.ok)
@@ -415,13 +414,23 @@ export async function initRepo(dir, identity = {}) {
       'git-failed',
       `git could not start a repository here (${init.stderr})`,
     );
-  const commit = await gitIn(dir, ['commit', '--allow-empty', '-m', 'Initial commit']);
+  // The identity goes per command here; the global config is written only after init and the commit worked.
+  const commit = await gitIn(dir, [
+    ...(name ? ['-c', `user.name=${name}`] : []),
+    ...(email ? ['-c', `user.email=${email}`] : []),
+    'commit',
+    '--allow-empty',
+    '-m',
+    'Initial commit',
+  ]);
   if (!commit.ok)
     throw new HttpError(
       500,
       'git-failed',
       `git could not make the first commit (${commit.stderr})`,
     );
+  if (name && name !== haveName) await gitIn(dir, ['config', '--global', 'user.name', name]);
+  if (email && email !== haveEmail) await gitIn(dir, ['config', '--global', 'user.email', email]);
 }
 
 export function routes(app) {

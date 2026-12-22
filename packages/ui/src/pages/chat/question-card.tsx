@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { CheckIcon, MessageCircleQuestionIcon } from 'lucide-react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import {
@@ -263,7 +263,7 @@ export function QuestionCard({
               {done ? (
                 <CheckIcon className="text-stage-done" aria-hidden />
               ) : (
-                <span className="size-1.5 rounded-full bg-enf-warn" aria-hidden />
+                <span className="size-1.5 rounded-full bg-warning" aria-hidden />
               )}
               {tabLabel(q, i)}
               <span className="sr-only">{done ? ' (answered)' : ' (not answered)'}</span>
@@ -296,7 +296,7 @@ export function QuestionCard({
                       className={cn(
                         'text-left underline-offset-2 hover:underline',
                         mobile && 'min-h-11',
-                        v === '' && 'text-enf-warn',
+                        v === '' && 'text-warning',
                       )}
                       onClick={() => goto(i)}
                     >
@@ -351,7 +351,7 @@ export function QuestionCard({
       data-question-card=""
       onKeyDownCapture={onKeyDownCapture}
       onKeyDown={onKeyDown}
-      className="rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      className="rounded-xl outline-none"
     >
       {bare ? (
         <div className="flex flex-col gap-4">
@@ -370,7 +370,7 @@ export function QuestionCard({
           <CardFooter className="flex items-center gap-2">
             {buttons}
             <span className="ml-auto">
-              <Countdown expiresAt={prompt.expiresAt} />
+              <Countdown expiresAt={prompt.expiresAt} outcome="Skip" />
             </span>
           </CardFooter>
         </Card>

@@ -609,9 +609,9 @@ export function devServerFor(root) {
 
 // Matches the command a known dev server is started with (program names are case-sensitive).
 const DEV_COMMANDS = [
-  /^npm (?:run dev|start)(?:\s|$)/,
-  /^pnpm (?:run )?(?:dev|start)(?:\s|$)/,
-  /^yarn (?:dev|start)(?:\s|$)/,
+  /^npm run dev(?:\s|$)/,
+  /^pnpm (?:run )?dev(?:\s|$)/,
+  /^yarn dev(?:\s|$)/,
   /^bun (?:run )?dev(?:\s|$)/,
   /^(?:npx )?vite(?: (?:dev|serve))?(?:\s+-.*)?$/,
   /^(?:npx )?(?:next|nuxt|astro|remix) dev(?:\s|$)/,
@@ -622,6 +622,22 @@ const DEV_COMMANDS = [
   /^(?:bundle exec )?rails (?:s|server)(?:\s|$)/,
   /^(?:\.\/)?bin\/dev(?:\s|$)/,
 ];
+
+// The `start` forms: they count only when the folder's package.json `start` script runs a dev server.
+const START_COMMAND = /^(?:npm (?:run )?|pnpm (?:run )?|yarn |bun (?:run )?)start(?:\s|$)/;
+const DEV_SERVER_START =
+  /(?:^|[^\w-])(?:vite|next|nuxt|astro|remix|react-scripts|webpack serve|webpack-dev-server|ng serve|parcel|gatsby develop|svelte-kit dev|expo start|nodemon|http-server|serve|live-server|browser-sync)(?![\w-])/;
+
+// True when the `start` script of <dir>/package.json is a dev server. Missing or unreadable file, no script: false.
+function startScriptIsDevServer(dir) {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    const script = pkg && pkg.scripts && pkg.scripts.start;
+    return typeof script === 'string' && DEV_SERVER_START.test(script);
+  } catch {
+    return false;
+  }
+}
 
 // The port a framework listens on when none is given, by the command that starts it.
 const DEV_DEFAULT_PORTS = [
@@ -693,6 +709,7 @@ export function isDevCommand(command, devCommand, opts = {}) {
     if (wantRest && withoutPort(rest) === wantRest && (!opts.root || sameDir(dir, want.dir))) return true;
   }
   if (opts.root && !sameDir(dir, opts.root)) return false;
+  if (START_COMMAND.test(rest)) return Boolean(opts.root) && startScriptIsDevServer(dir);
   return DEV_COMMANDS.some((re) => re.test(rest));
 }
 
@@ -2596,7 +2613,7 @@ const RAIL_HOW = {
 
 // The decision text for a rail: `Shipline rail <id>: <what>. <how>`.
 export function railReason(id, what, level) {
-  const change = `To change this rail: rails.${id} in .shipline/config.yml (or Setup, Guardrails).`;
+  const change = `To change this rail: rails.${id}: in the Shipline app, Settings > Workflow; with the CLI, .shipline/config.yml.`;
   return level === 'deny'
     ? `Shipline rail ${id}: ${what}. ${RAIL_HOW[id]} Do not work around this. ${change}`
     : `Shipline rail ${id}: ${what}. ${RAIL_HOW[id]} ${change}`;

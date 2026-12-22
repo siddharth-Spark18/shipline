@@ -1,4 +1,4 @@
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { STATUS_LABEL } from '@/lib/stages';
 import type { StepStatus, TaskStep } from '@/lib/types';
 

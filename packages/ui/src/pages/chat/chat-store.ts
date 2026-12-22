@@ -58,6 +58,8 @@ export interface ChatLive {
   models?: ModelOption[];
   /** Changes picked during a turn, sent after it. */
   pending?: PickedControls | null;
+  /** A line about a mode or effort the chat did not start with (null: none). */
+  note?: string | null;
   /** The latest context reading. */
   context?: ContextUsage;
   /** The Preview tab's dev server: state and log from SSE (`dev`, `dev-log`) and the tab's own fetch. */
@@ -195,6 +197,7 @@ function ingest(e: ChatEvent) {
         controls: e.controls ?? s.controls,
         models: e.models && e.models.length > 0 ? e.models : s.models,
         pending: e.pending ?? null,
+        note: e.note ?? null,
       };
     if (e.kind === 'context') return { context: e.context ?? s.context };
     if (e.kind === 'dev') {

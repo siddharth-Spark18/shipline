@@ -3,6 +3,7 @@
 // handoff). Node 20+, no dependencies.
 import crypto from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { INTERFACE, semverGt } from '../interface.mjs';
 import { parseYaml } from '../../templates/shipline/bin/lib.mjs';
@@ -13,11 +14,13 @@ import {
   readRegistry,
   realRootOf,
   registerQuietly,
+  registryFile,
   unregisterProject,
 } from '../registry.mjs';
-import { mainRoot, markMachineRoot, storeDir, uiDir } from '../store.mjs';
+import { mainRoot, markMachineRoot, peekStore, storeDir, uiDir } from '../store.mjs';
 import {
   addMachineRepo,
+  committedOlder,
   ensureMachineSetup,
   findMachineRepo,
   isDirectory,
@@ -31,7 +34,7 @@ import {
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { createChats } from './chat.mjs';
-import { stopForRoot as stopDevServersIn } from './dev-server.mjs';
+import { stop as stopDevServer, stopForRoot as stopDevServersIn } from './dev-server.mjs';
 import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
 import {
   canCreate,
@@ -60,9 +63,11 @@ import {
   resolveRepo,
 } from './repo.mjs';
 import { safeEqual } from './auth.mjs';
+import { deleteTranscript } from './transcript.mjs';
 import { MIN_CLAUDE_VERSION, claudeHealth } from './claude.mjs';
+import { removeChatFiles } from './attachments.mjs';
 import { redact } from './log.mjs';
-import { addChat, getChat, listChats, liveLock, removeChat } from './sessions.mjs';
+import { addChat, getChat, listChats, liveLock, removeChat, renameChat } from './sessions.mjs';
 import {
   defaultProjectsLocation,
   routes as preferencesRoutes,
@@ -81,6 +86,8 @@ import {
   listScratchChats,
   markScratchMoved,
   moveSession,
+  chatRootPeek,
+  renameScratchChat,
   repoIdOf,
   scratchChatFlags,
 } from './scratch-chats.mjs';
@@ -95,6 +102,8 @@ import { liveReviewRoutes } from './live-review-routes.mjs';
 import { createUsage } from './usage/routes.mjs';
 import { startTaskWatch } from './watch.mjs';
 import { initBlocked, parentBlocked } from './git-init-safety.mjs';
+import { migrateAppRepos } from './app-migration.mjs';
+import { routes as workflowExportRoutes } from './workflow-export.mjs';
 
 const CLAUDE_HEALTH_TTL_MS = 60_000;
 // Create waits this long for a folderless chat's turn to end before it interrupts it (Detailed design 11).
@@ -118,6 +127,8 @@ const SCRATCH_CHAT_ROUTES = new Set([
   'POST /api/chats/:id/kill',
   'POST /api/chats/:id/continue',
   'GET /api/chats/:id/images/:ref',
+  'GET /api/chats/:id/attachments/:uploadId/:name',
+  'POST /api/attachments',
   'GET /api/chats/:id/agents',
   'GET /api/chats/:id/agents/:agentId',
   'GET /api/chats/:id/anchors',
@@ -143,10 +154,103 @@ export function createProjects(app) {
   const promptTimeoutMs = promptTimeoutFromEnv(); // read at server start (contexts are created later)
   let scheduled = false;
   let stopped = false;
+  // The latest future reset time of any chat's usage-limit hit (ISO), or null. `limitEnds` holds each chat's reset time
+  // (ms) while it is in the future; `limitTimers` clears it, and the chat's banner, when the time comes.
+  let usageLimitUntil = null;
+  const limitEnds = new Map(); // `${repoId}:${chatId}` -> ms
+  const limitTimers = new Map(); // same key -> timeout
+  // The desktop app: repos it opened with Shipline committed (4.0.0) become machine repos, once (app-migration.mjs).
+  if (app.desktop) migrateAppRepos({ log: (event, data) => app.serverLogger.log(event, data) });
   const usage = createUsage(app);
   usage.start();
   const liveReview = createLiveReview(app, { refresh: usage.refreshed });
   const auto = createAutoReview({ liveReview, hub: app.hub });
+
+  // ---------- usage limits (GET /api/app-info, the `app-info` event) ----------
+
+  const usageBannerId = (chatId) => `usage-limit:${chatId}`;
+  const appInfo = () => ({ app: Boolean(app.desktop), usageLimitUntil });
+
+  function recomputeUsageLimit() {
+    const now = Date.now();
+    let latest = 0;
+    for (const [key, ms] of limitEnds) {
+      if (ms <= now) limitEnds.delete(key);
+      else latest = Math.max(latest, ms);
+    }
+    const next = latest ? new Date(latest).toISOString() : null;
+    if (next === usageLimitUntil) return;
+    usageLimitUntil = next;
+    if (!stopped) app.hub.send('app-info', appInfo());
+  }
+
+  function untrackUsageLimit(key) {
+    clearTimeout(limitTimers.get(key));
+    limitTimers.delete(key);
+    limitEnds.delete(key);
+    recomputeUsageLimit();
+  }
+
+  // Counts `resetAt` (ISO or null) toward `usageLimitUntil` while it is in the future; `onExpire` runs at that time.
+  function trackUsageLimit(key, resetAt, onExpire) {
+    clearTimeout(limitTimers.get(key));
+    limitTimers.delete(key);
+    const ms = resetAt ? Date.parse(resetAt) : NaN;
+    if (Number.isFinite(ms) && ms > Date.now()) {
+      limitEnds.set(key, ms);
+      // setTimeout caps at about 24.8 days: a later reset is checked again when this fires.
+      const timer = setTimeout(
+        function fire() {
+          if (stopped) return;
+          const left = ms - Date.now();
+          if (left > 1000) {
+            const again = setTimeout(fire, Math.min(left, 2 ** 31 - 1));
+            again.unref();
+            limitTimers.set(key, again);
+            return;
+          }
+          limitTimers.delete(key);
+          limitEnds.delete(key);
+          if (onExpire) onExpire();
+          recomputeUsageLimit();
+        },
+        Math.min(ms - Date.now(), 2 ** 31 - 1),
+      );
+      timer.unref();
+      limitTimers.set(key, timer);
+    } else limitEnds.delete(key);
+    recomputeUsageLimit();
+  }
+
+  // After a start: the chats' saved usage-limit records with a future reset time count again (their notices come back with
+  // the logs; the banners were only ever live).
+  function rebuildUsageLimits() {
+    const note = (repoId, chats) => {
+      for (const c of chats)
+        if (c.usageLimit && c.usageLimit.resetAt)
+          trackUsageLimit(`${repoId}:${c.id}`, c.usageLimit.resetAt, null);
+    };
+    try {
+      // Only once a project list exists: reading a missing one writes it (registry.mjs readRegistry), and a start must not
+      // register anything (an install-mode start writes nothing).
+      const entries = existsSync(registryFile())
+        ? repoEntries()
+        : app.desktop
+          ? readMachineRepos().map((e) => ({ id: e.id, root: e.root, mode: MACHINE }))
+          : [];
+      for (const entry of entries) {
+        if (probeRepo(entry.root, entry.mode).state !== 'ok') continue;
+        note(entry.id, listChats(entry.root));
+      }
+      if (app.desktop)
+        for (const c of listScratchChats()) {
+          const root = chatRootPeek(c.id);
+          if (peekStore(root)) note(repoIdOf(c.id), listChats(root));
+        }
+    } catch (e) {
+      app.serverLogger.log('usage-limit-rebuild-failed', { message: e && e.message });
+    }
+  }
 
   // ---------- contexts ----------
 
@@ -179,7 +283,7 @@ export function createProjects(app) {
       // The main project's id when this context serves a chat worktree (see worktrees.mjs), else null.
       worktreeOf: null,
       uiVersion: app.uiVersion,
-      // The desktop app's server (dev-server.mjs reads it: the app-local dev command override, plan D).
+      // The desktop app's server (chat.mjs sets the app marker, install-routes.mjs and claude.mjs word things for the app).
       desktop: app.desktop,
       promptTimeoutMs,
       get port() {
@@ -214,10 +318,35 @@ export function createProjects(app) {
         banners.set(banner.id, banner);
         ctx.hub.send('banner', banner);
       },
-      // Takes a banner away (by id), here and in every open page (a `banner` event with `removed`). A no-op when it isn't there.
+      // Takes a banner away (by id), here and in every open page (a `banner` event with `removed`, and its `kind`). A no-op
+      // when it isn't there.
       removeBanner(id) {
-        if (!banners.delete(id)) return;
-        ctx.hub.send('banner', { id, removed: true });
+        const banner = banners.get(id);
+        if (!banner) return;
+        banners.delete(id);
+        ctx.hub.send('banner', { id, kind: banner.kind, removed: true });
+      },
+      // A chat hit its usage limit (chat.mjs): `{ at, text, resetAt }`. A banner of its own (the CLI's browser UI shows it),
+      // and the app-wide `usageLimitUntil` until the reset time, when both go away again.
+      noteUsageLimit(chatId, record) {
+        const bannerId = usageBannerId(chatId);
+        // A reset time that has already passed leaves nothing to show.
+        if (record.resetAt && Date.parse(record.resetAt) <= Date.now())
+          return ctx.forgetUsageLimit(chatId);
+        ctx.addBanner({
+          id: bannerId,
+          kind: 'usage-limit',
+          chatId,
+          text: record.text,
+          resetAt: record.resetAt,
+          at: record.at,
+        });
+        trackUsageLimit(`${id}:${chatId}`, record.resetAt, () => ctx.removeBanner(bannerId));
+      },
+      // The chat is gone: nothing of its usage limit is left to show.
+      forgetUsageLimit(chatId) {
+        untrackUsageLimit(`${id}:${chatId}`);
+        ctx.removeBanner(usageBannerId(chatId));
       },
       // { at, mcpServers } of the most recent chat's system/init in any repo, or null when no chat has started since
       // the server did (the Jira ticket picker's detection).
@@ -303,11 +432,14 @@ export function createProjects(app) {
         ...diagnosticsRoutes(ctx),
         ...ctx.prompts.routes(),
         ...chatRoutes(ctx),
+        ...chatManageRoutes(ctx),
         ...setupRoutes(ctx),
         ...taskRoutes(ctx),
         ...ctx.tickets.routes(),
         ...ctx.pr.routes(),
-        ...installedRoutes(),
+        ...installedRoutes(ctx),
+        // Commit the workflow to the repo (the app's repos only).
+        ...(ctx.projectMode === MACHINE ? workflowExportRoutes(ctx) : []),
       ];
     });
     ctx.mode = 'repo'; // last: until now the install routes answer
@@ -344,6 +476,11 @@ export function createProjects(app) {
 
   // A project this server can serve, as { id, root, group, mode, ... }: the registry, a machine-mode repo, or an adopted one.
   function lookup(id) {
+    // The app reads its own (machine) repos first: every repo there uses the machine setup, committed Shipline or not.
+    if (app.desktop) {
+      const first = findMachineRepo(id);
+      if (first) return { ...first, mode: MACHINE };
+    }
     const reg = findProject(id);
     if (reg) return { ...reg, mode: 'repo' };
     const machine = findMachineRepo(id);
@@ -466,6 +603,11 @@ export function createProjects(app) {
           ...ctx.prompts.routes(),
           ...chatRoutes(ctx).filter((r) => SCRATCH_CHAT_ROUTES.has(`${r.method} ${r.path}`)),
           {
+            method: 'PATCH',
+            path: '/api/chats/:id',
+            handler: ({ params, body }) => renameChatRoute(ctx, params.id, body),
+          },
+          {
             method: 'POST',
             path: '/api/project/create',
             handler: ({ body, who }) => createProject(ctx, body, who),
@@ -484,12 +626,19 @@ export function createProjects(app) {
     return ctx;
   }
 
-  // GET /api/chats-folderless: [{ id, repoId, title, createdAt, running, waiting, movedTo }] newest first, and where the new
-  // project card starts.
+  // GET /api/chats-folderless: [{ id, repoId, title, createdAt, lastActive, running, waiting, movedTo }] by latest activity
+  // (`lastActive` is the session's last_active; null before the first message), and where the new project card starts.
   function folderlessList() {
     const chats = listScratchChats()
       .map((c) => {
         const ctx = contexts.get(repoIdOf(c.id));
+        let lastActive = null;
+        try {
+          const s = listChats(chatRootPeek(c.id)).find((x) => x.id === c.id);
+          lastActive = (s && (s.last_active || s.created)) || null;
+        } catch {
+          // No session yet.
+        }
         const w =
           ctx && ctx.mode === SCRATCH ? ctx.waitingInfo() : { count: 0, chatRunning: false };
         return {
@@ -497,12 +646,15 @@ export function createProjects(app) {
           repoId: repoIdOf(c.id),
           title: c.title,
           createdAt: c.createdAt,
+          lastActive,
           running: w.chatRunning,
           waiting: w.count,
           movedTo: c.movedTo ? { ...c.movedTo, name: path.basename(c.movedTo.root || '') } : null,
         };
       })
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      .sort((a, b) =>
+        String(b.lastActive || b.createdAt).localeCompare(String(a.lastActive || a.createdAt)),
+      );
     return { chats, projectsLocation: defaultProjectsLocation() };
   }
 
@@ -515,16 +667,22 @@ export function createProjects(app) {
 
   // DELETE /api/chats-folderless/:id: stops the chat when it runs, removes its folder, store and session file (never the copy
   // in a project it moved to) and its entry.
-  async function deleteFolderless(chatId) {
+  async function deleteFolderless(chatId, who) {
+    laptopOnly(who);
     if (!isChatId(chatId) || !getScratchChat(chatId))
       throw new HttpError(404, 'unknown-chat', 'No such chat');
     if (moving.has(chatId)) throw new HttpError(409, 'busy', 'This chat is becoming a project.');
+    const entry = getScratchChat(chatId);
     const ctx = contexts.get(repoIdOf(chatId));
     if (ctx) {
       await withLogger(ctx.logger, () => ctx.chats.stop(chatId)).catch(() => {});
       await dispose(ctx);
     }
+    untrackUsageLimit(`${repoIdOf(chatId)}:${chatId}`);
     deleteScratchChat(chatId);
+    // The attached files go with the chat, except when the chat kept its id in a project (a resume move): the project chat
+    // owns them now. A move by brief started another chat, so the old id's folder is no one's.
+    if (!entry.movedTo || entry.movedTo.chatId !== chatId) removeChatFiles(chatId);
     app.serverLogger.log('folderless-deleted', { chatId });
     scheduleChange();
     return { ok: true };
@@ -676,6 +834,7 @@ export function createProjects(app) {
       return false;
     }
     const now = new Date().toISOString();
+    const known = getChat(ctx.root, chatId);
     addChat(project.root, {
       id: chatId,
       title: scratchEntry.title || 'Chat',
@@ -684,6 +843,8 @@ export function createProjects(app) {
       task_dir: null,
       task_dirs: [],
       status: 'ended',
+      // The picks carry over, so the project chat resumes as it was.
+      ...(known && known.controls ? { controls: known.controls } : {}),
     });
     try {
       const health = await claudeInfo();
@@ -737,6 +898,7 @@ export function createProjects(app) {
 
   // Pending prompts and banners are sent again on every SSE connect, tagged with their repo.
   app.hub.onConnect((reply) => {
+    reply('app-info', appInfo());
     for (const ctx of contexts.values()) {
       const tagged = (type, data) => reply(type, { ...data, repoId: ctx.id });
       for (const b of ctx.banners.values()) tagged('banner', b);
@@ -813,6 +975,13 @@ export function createProjects(app) {
     }
   }
 
+  // The folder as the cards show it: `~/…` under the home folder, so the page never has to know the home folder.
+  function displayRootOf(root) {
+    const home = os.homedir();
+    if (root === home) return '~';
+    return root.startsWith(home + path.sep) ? `~${root.slice(home.length)}` : root;
+  }
+
   async function describe(entry) {
     const ctx = contexts.get(entry.id);
     const probe = probeRepo(entry.root, entry.mode);
@@ -821,6 +990,7 @@ export function createProjects(app) {
       id: entry.id,
       mode: entry.mode || 'repo',
       root: entry.root,
+      displayRoot: displayRootOf(entry.root),
       name: path.basename(entry.root),
       group: entry.group ?? null,
       groupName: groupNameOf(entry.group),
@@ -833,8 +1003,10 @@ export function createProjects(app) {
       chatRunning: w.chatRunning,
       message: probe.message,
       note: sharedStoreNote(entry.root, probe),
-      // The desktop app only: a repo with Shipline committed in it is the CLI's to manage.
-      ...(app.desktop && entry.mode !== MACHINE ? { managedByCli: true } : {}),
+      // The app only: the repo's committed Shipline is older than 4.1.0, so its hooks still run next to the app's.
+      ...(app.desktop && entry.mode === MACHINE && committedOlder(entry.root)
+        ? { committedOlder: true }
+        : {}),
     };
   }
 
@@ -843,6 +1015,7 @@ export function createProjects(app) {
       id: ctx.id,
       mode: 'repo',
       root: ctx.install.root,
+      displayRoot: displayRootOf(ctx.install.root),
       name: path.basename(ctx.install.root),
       group: ctx.group,
       groupName: groupNameOf(ctx.group),
@@ -860,6 +1033,8 @@ export function createProjects(app) {
   // GET /api/projects: the registry (sorted by path) plus the install contexts.
   async function list() {
     let { projects } = readRegistry();
+    const machineRepos = app.desktop ? readMachineRepos() : [];
+    const machineIds = new Set(machineRepos.map((m) => m.id));
     // A chat worktree whose folder was deleted by hand is dropped from git and from the list it was recorded in (the
     // registry, or the app's own repos.json).
     if (allEntries().some((p) => p.chatWorktree && !existsSync(p.root))) {
@@ -868,7 +1043,9 @@ export function createProjects(app) {
     }
     const out = [];
     const listed = new Set();
+    // In the app a registry entry whose root is also a machine repo is that machine repo (listed below).
     for (const entry of projects) {
+      if (machineIds.has(entry.id)) continue;
       listed.add(entry.id);
       out.push(await describe(entry));
     }
@@ -911,10 +1088,11 @@ export function createProjects(app) {
   // Every entry of both lists, the registry's and the app's own (marked mode: 'machine'): what the worktree code
   // (pruning, Maintenance) reads, so a worktree finds its main project in either list.
   function allEntries() {
-    return [
-      ...readRegistry().projects,
-      ...readMachineRepos().map((r) => ({ ...r, mode: MACHINE })),
-    ];
+    const machine = readMachineRepos().map((r) => ({ ...r, mode: MACHINE }));
+    // In the app a registry entry whose root is also a machine repo is skipped: the machine repo is the project.
+    const ids = new Set(app.desktop ? machine.map((r) => r.id) : []);
+    const registry = readRegistry().projects.filter((p) => !ids.has(p.id));
+    return app.desktop ? [...machine, ...registry] : [...registry, ...machine];
   }
 
   // The unfinished tasks of one repo for the combined view, without a context. Files and checks are left out.
@@ -955,6 +1133,8 @@ export function createProjects(app) {
         ...(mode === MACHINE ? { mode } : {}),
       });
     };
+    // The app reads its machine repos first (a registry entry for the same root is skipped by `seen`).
+    if (app.desktop) for (const e of readMachineRepos()) add(e.id, e.root, e.worktreeOf, MACHINE);
     for (const e of readRegistry().projects) add(e.id, e.root, e.worktreeOf);
     for (const e of readMachineRepos()) add(e.id, e.root, e.worktreeOf, MACHINE);
     for (const [id, root] of adopted) add(id, root);
@@ -999,8 +1179,17 @@ export function createProjects(app) {
       const waiting = new Map();
       if (loaded) for (const w of ctx.waitingInfo().items) waiting.set(w.chatId, w.reason);
       const branch = entry.worktreeOf ? gitBranch(entry.root) : null;
+      const lock = sessions.some((c) => c.status === 'active')
+        ? liveLock(entry.root, app.port)
+        : null;
       for (const c of sessions) {
+        // Ended the way chat-routes.mjs withStatus reads it: recorded as ended, or active with nothing running it.
+        const running =
+          (loaded && ctx.chats && ctx.chats.activeId() === c.id) ||
+          Boolean(lock && lock.session_id === c.id);
         out.push({
+          busy: Boolean(loaded && ctx.chats && ctx.chats.busyInfo(c.id).busy),
+          ended: c.status !== 'active' || !running,
           id: c.id,
           repoId: entry.id,
           mainRepoId: entry.worktreeOf || entry.id,
@@ -1046,7 +1235,7 @@ export function createProjects(app) {
     if (claudeCache && Date.now() - claudeCache.at < CLAUDE_HEALTH_TTL_MS) return claudeCache.value;
     let value;
     try {
-      const h = await claudeHealth(MIN_CLAUDE_VERSION);
+      const h = await claudeHealth(MIN_CLAUDE_VERSION, { desktop: app.desktop });
       value = {
         path: h.bin,
         installed: h.installed,
@@ -1104,7 +1293,12 @@ export function createProjects(app) {
           if (l) lock = { pid: l.pid ?? null, port: l.port ?? null };
         }
       }
-      const warnings = ctx && ctx.mode === 'repo' ? ctx.banners.size : configError ? 1 : 0;
+      const warnings =
+        ctx && ctx.mode === 'repo'
+          ? [...ctx.banners.keys()].filter((b) => !b.startsWith('usage-limit:')).length
+          : configError
+            ? 1
+            : 0;
       const row = {
         id: p.id,
         state: p.state,
@@ -1113,8 +1307,10 @@ export function createProjects(app) {
         warnings,
         message: p.message,
         version: p.version,
+        // A machine project always runs the app's own setup: there is nothing to upgrade.
         upgradeAvailable: Boolean(
           p.state === 'ok' &&
+          p.mode !== MACHINE &&
           p.version &&
           p.version.package &&
           semverGt(app.uiVersion, p.version.package),
@@ -1257,7 +1453,7 @@ export function createProjects(app) {
   // POST /api/chats while a chat is active in `ctx`: a worktree, a repo context for it, and the chat started there
   // (the same code path as a normal start, with the worktree note in front of the first message).
   // -> { id, repoId }. A failure after the folder was made removes the worktree again.
-  async function startWorktreeChat(ctx, { message, images }) {
+  async function startWorktreeChat(ctx, { message, images, files, controls }) {
     const main = mainOf(ctx);
     const machine = ctx.projectMode === MACHINE;
     const chatId = crypto.randomUUID();
@@ -1274,6 +1470,8 @@ export function createProjects(app) {
           message: message.trim() ? `${note}\n\n${message}` : note,
           title: message,
           images,
+          files,
+          controls,
           claudeVersion: (await claudeInfo()).version,
         });
       });
@@ -1356,12 +1554,89 @@ export function createProjects(app) {
     return result;
   }
 
+  // ---------- renaming and deleting a chat ----------
+
+  const TITLE_MAX = 120;
+  // The title of a PATCH body: trimmed, 1-120 characters.
+  function titleOfBody(body) {
+    const title = isObject(body) && typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > TITLE_MAX)
+      throw new HttpError(400, 'bad-title', `A title of 1 to ${TITLE_MAX} characters is required.`);
+    return title;
+  }
+
+  // PATCH /api/chats/:id { title }: the chat's title in sessions.json (a folderless chat's in chats.json), and the `chats` event.
+  function renameChatRoute(ctx, chatId, body) {
+    const title = titleOfBody(body);
+    if (ctx.mode === SCRATCH) {
+      if (!ctx.scratchChatId || ctx.scratchChatId !== chatId || !renameScratchChat(chatId, title))
+        throw new HttpError(404, 'not-found', 'No such chat');
+    } else if (!isChatId(chatId) || !renameChat(ctx.root, chatId, title)) {
+      throw new HttpError(404, 'not-found', 'No such chat');
+    }
+    scheduleChange();
+    return { ok: true, title };
+  }
+
+  // The chat routes of a repo context that live here because they need the project manager: rename, and delete.
+  function chatManageRoutes(ctx) {
+    return [
+      {
+        method: 'PATCH',
+        path: '/api/chats/:id',
+        handler: ({ params, body }) => renameChatRoute(ctx, params.id, body),
+      },
+      {
+        method: 'DELETE',
+        path: '/api/chats/:id',
+        handler: ({ params, who }) => deleteChat(ctx, params.id, who),
+      },
+    ];
+  }
+
+  // DELETE /api/chats/:id: stops the chat when it runs, takes it out of sessions.json and deletes Claude's session file for
+  // it (the direct path only) with its <id>/ folder. A worktree chat's worktree goes too when it is clean; a dirty one is
+  // kept. -> { ok, worktree?: 'removed' | 'kept', reason? }
+  async function deleteChat(ctx, chatId, who) {
+    laptopOnly(who);
+    const chat = isChatId(chatId) ? getChat(ctx.root, chatId) : null;
+    // A chat belongs to the project its session list entry names: a worktree's own, else the main checkout's.
+    const owned =
+      chat &&
+      (ctx.worktreeOf
+        ? chat.worktree_id === ctx.id
+        : !chat.worktree_id || !lookup(chat.worktree_id));
+    if (!owned) throw new HttpError(404, 'not-found', 'No such chat');
+    const sessionRoot = ctx.root;
+    const main = mainOf(ctx);
+    await withLogger(ctx.logger, () => ctx.chats.stop(chatId)).catch(() => {});
+    let result = { ok: true };
+    if (ctx.worktreeOf) {
+      // The existing remove-worktree sequence (it stops the worktree's dev servers); it keeps a worktree with changes.
+      const r = await removeWorktree(ctx.id);
+      result = r.removed
+        ? { ok: true, worktree: 'removed' }
+        : { ok: true, worktree: 'kept', reason: r.reason };
+    } else {
+      await stopDevServer(chatId).catch(() => {});
+    }
+    removeChat(main.root, chatId);
+    deleteTranscript(sessionRoot, chatId);
+    removeChatFiles(chatId);
+    ctx.forgetUsageLimit(chatId);
+    ctx.removeBanner(`lost-task:${chatId}`);
+    app.serverLogger.log('chat-deleted', { chatId, repoId: ctx.id, worktree: result.worktree });
+    scheduleChange();
+    return result;
+  }
+
   // ---------- opening a folder (the desktop app, and the install wizard's "Use without installing") ----------
 
   // POST /api/projects/open { dir, mode? } -> { repoId, mode, root } when it is open, or { install: true, root, repoId }
   // when the folder has no Shipline yet and the wizard must choose (committed install or the machine setup). A folder with
   // committed Shipline is opened as that repo's own project (mode 'machine' on it is 409); a folder outside git is 400.
-  // This is the only place a machine project is registered.
+  // In the desktop app every git folder opens as a machine project, committed Shipline or not, and `install` is never
+  // answered. This is the only place a machine project is registered.
   async function openFolder(body) {
     if (!body || typeof body.dir !== 'string' || !body.dir)
       throw new HttpError(400, 'bad-request', 'dir is required');
@@ -1372,7 +1647,7 @@ export function createProjects(app) {
     const dir = path.resolve(body.dir);
     if (!isDirectory(dir)) throw new HttpError(400, 'bad-dir', `${dir} is not a directory.`);
 
-    const repoRoot = findRepoRoot(dir);
+    const repoRoot = app.desktop ? null : findRepoRoot(dir);
     if (repoRoot) {
       if (body.mode === MACHINE)
         throw new HttpError(
@@ -1398,7 +1673,7 @@ export function createProjects(app) {
     const real = realRootOf(gitRoot);
     const id = projectId(real);
     const known = findMachineRepo(id);
-    if (known || body.mode === MACHINE) {
+    if (app.desktop || known || body.mode === MACHINE) {
       try {
         ensureMachineSetup();
         // Re-adding refreshes lastOpenedAt; the commands are detected again while they were never edited.
@@ -1495,6 +1770,8 @@ export function createProjects(app) {
     return { url, id, root, installRoot, version: app.uiVersion, ...(phone ? { phone } : {}) };
   }
 
+  rebuildUsageLimits();
+
   return {
     contextFor,
     openInstall,
@@ -1545,11 +1822,12 @@ export function createProjects(app) {
             {
               method: 'DELETE',
               path: '/api/chats-folderless/:id',
-              handler: ({ params }) => deleteFolderless(params.id),
+              handler: ({ params, who }) => deleteFolderless(params.id, who),
             },
           ]
         : []),
       { method: 'GET', path: '/api/health', handler: () => health() },
+      { method: 'GET', path: '/api/app-info', handler: () => appInfo() },
       ...usage.routes(),
       ...liveReviewRoutes(liveReview, auto),
       {
@@ -1574,6 +1852,8 @@ export function createProjects(app) {
     // chat and its lock.
     async closeWatches() {
       stopped = true;
+      for (const t of limitTimers.values()) clearTimeout(t);
+      limitTimers.clear();
       usage.stop();
       auto.clearQueues();
       liveReview.stopAll();

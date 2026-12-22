@@ -9,3 +9,6 @@ test (plan item 19, question 8) when they exist.
   a Bash tool_use and result, a guard denial, a sidechain (sub-agent) line, a
   meta line, and one line that does not parse.
 - `corrupted.jsonl`: no line parses.
+- `usage-limit.jsonl`: a user message, an assistant reply, and the synthetic assistant message Claude Code writes when a
+  usage limit stops a turn (`isApiErrorMessage`, `error: rate_limit`, model `<synthetic>`). The limit text and the record's
+  shape are from a real session file (2026-12-18); the rest of its content is made up.

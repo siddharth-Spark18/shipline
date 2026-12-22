@@ -281,7 +281,7 @@ describe('explain', () => {
     const r = stage(dir, ['explain'], s);
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /guardrail print_credentials \(currently deny\)/);
-    assert.match(r.stdout, /rails\.print_credentials: ask\|off in \.shipline\/config\.yml/);
+    assert.match(r.stdout, /rails\.print_credentials: ask\|off: in the Shipline app, Settings > Workflow; with the CLI, \.shipline\/config\.yml\./);
   });
 
   test('a protected path (an ask) names its protected_paths entry', () => {
@@ -577,6 +577,27 @@ describe('the step log across sessions, resume and abandon', () => {
     } finally {
       git(dir, 'worktree', 'remove', '--force', wt);
     }
+  });
+});
+
+// 4.1.0: in a chat the desktop app starts (SHIPLINE_APP_CHAT=1), the committed stage.mjs refuses unless it runs in machine mode.
+describe('stage.mjs in an app chat', () => {
+  const STAGE = () => path.join(dir, '.shipline', 'bin', 'stage.mjs');
+  const MESSAGE = "This chat runs in the Shipline app: use the app's workflow commands from your instructions, not .shipline/bin/stage.mjs.";
+
+  test('SHIPLINE_APP_CHAT=1 outside machine mode: the message on stderr, exit 1, no task is made', () => {
+    const before = readdirSync(tasksOf()).length;
+    const r = run(HOOK_NODE, [STAGE(), 'start', '--title', 'app chat refusal', '--session', nextSession('app')], { cwd: dir, env: { SHIPLINE_APP_CHAT: '1' } });
+    assert.equal(r.code, 1);
+    assert.ok(r.stderr.includes(MESSAGE), r.stderr);
+    assert.equal(readdirSync(tasksOf()).length, before);
+  });
+
+  test('without the marker, or in machine mode, it does not refuse', () => {
+    const plain = run(HOOK_NODE, [STAGE(), 'status'], { cwd: dir, env: { SHIPLINE_APP_CHAT: '' } });
+    assert.ok(!plain.stderr.includes(MESSAGE), plain.stderr);
+    const machine = run(HOOK_NODE, [STAGE(), 'status'], { cwd: dir, env: { SHIPLINE_APP_CHAT: '1', SHIPLINE_MACHINE: '1' } });
+    assert.ok(!machine.stderr.includes(MESSAGE), machine.stderr);
   });
 });
 

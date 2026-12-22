@@ -284,3 +284,33 @@ describe('anchors and the working-time total (plan B)', () => {
     assert.equal(n, 3);
   });
 });
+
+describe('the usage-limit notice', () => {
+  const record = { at: '2026-12-18T10:05:00.000Z', text: "You've hit your 5-hour limit", resetAt: '2026-12-18T12:10:00.000Z' };
+  const user = (text, at) => ({ type: 'user', text, at });
+
+  test('a rebuilt log puts the saved notice at the end of the turn that was running at `at`', () => {
+    const history = [user('first', '2026-12-18T09:00:00.000Z'), { type: 'text', text: 'ok' }, user('second', '2026-12-18T10:00:00.000Z'), { type: 'text', text: 'partial' }, user('later', '2026-12-18T11:00:00.000Z')];
+    const log = createChatLog({ history, usageLimit: record });
+    const kinds = log.slice(undefined, 20).map((e) => e.type);
+    assert.deepEqual(kinds, ['user', 'text', 'user', 'text', 'notice', 'user']);
+    const n = log.get(5);
+    assert.deepEqual([n.level, n.text, n.resetAt], ['usage-limit', record.text, record.resetAt]);
+  });
+
+  test('with no message that has a time, the notice goes at the end; no record, no notice', () => {
+    const history = [{ type: 'user', text: 'a' }, { type: 'text', text: 'b' }];
+    assert.equal(createChatLog({ history, usageLimit: record }).last().type, 'notice');
+    assert.equal(createChatLog({ history }).slice(undefined, 5).some((e) => e.type === 'notice'), false);
+  });
+
+  test('a live usage-limit result is a usage-limit notice (not an info line with the raw text)', () => {
+    const log = createChatLog();
+    const folder = createFolder(log);
+    const ev = { type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1767225600' };
+    const out = folder.ingest(ev, [{ kind: 'usage-limit', text: 'Claude AI usage limit reached', resetAt: '2026-01-01T00:00:00.000Z' }]);
+    const notices = out.filter((e) => e.type === 'notice');
+    assert.equal(notices.length, 1);
+    assert.deepEqual([notices[0].level, notices[0].text, notices[0].resetAt], ['usage-limit', 'Claude AI usage limit reached', '2026-01-01T00:00:00.000Z']);
+  });
+});

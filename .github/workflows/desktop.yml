@@ -1,7 +1,9 @@
 name: desktop
 
 # Builds the unsigned, universal macOS .dmg of the Shipline desktop app when a v<major>.<minor>.<patch> tag is pushed, runs
-# the packaged app once against a fixture repo, and attaches the .dmg to the tag's GitHub Release.
+# the packaged app once against a fixture repo, and attaches the .dmg to the tag's GitHub Release "Shipline <version>".
+# The tag must be v + the version in packages/desktop/package.json. The npm CLI is released from cli-v<version> tags
+# (publish.yml), never from these.
 on:
   push:
     tags:
@@ -19,6 +21,14 @@ jobs:
       contents: write # create or update the GitHub Release and upload the .dmg
     steps:
       - uses: actions/checkout@v7
+
+      - name: Tag must match the desktop app version
+        run: |
+          version=$(node -p "require('./packages/desktop/package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match packages/desktop/package.json version v${version}" >&2
+            exit 1
+          fi
 
       - uses: pnpm/action-setup@v6
 
@@ -40,5 +50,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --generate-notes
+          version="${GITHUB_REF_NAME#v}"
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || gh release create "${GITHUB_REF_NAME}" --title "Shipline ${version}" --generate-notes
           gh release upload "${GITHUB_REF_NAME}" packages/desktop/dist/*.dmg --clobber

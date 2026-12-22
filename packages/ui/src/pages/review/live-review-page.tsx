@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ArrowLeftIcon, ListTreeIcon, MoreHorizontalIcon, SquareIcon } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +36,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import {
@@ -46,10 +47,10 @@ import {
   useStopLiveReview,
 } from '@/lib/queries';
 import { pageDetail } from '@/lib/layout';
-import { REVIEW_HASH, USAGE_HASH, chatHash, reviewChatHash, reviewTaskHash } from '@/lib/routes';
-import { LiveReviewListPage } from '@/pages/review/live-review-list-page';
+import { REVIEW_HASH, USAGE_HASH, chatHash } from '@/lib/routes';
 import { fmtCost } from '@/lib/usage';
 import type { LiveReviewData, ReviewModel, ReviewTarget } from '@/lib/types';
+import { COMPOSER_FIELD_CLASS, ComposerShell, SendButton } from '@/pages/chat/composer';
 import { MessageList } from '@/pages/chat/message-list';
 import { buildItems } from '@/pages/chat/timeline';
 import { WhatHappened } from '@/pages/review/what-happened';
@@ -89,26 +90,8 @@ const costLine = (cost: number | null) =>
  * and only when you ask. The answer streams in over SSE; the conversation is kept, so you can come back to it.
  */
 export function LiveReviewPage({ target }: { target: ReviewTarget }) {
-  // From 1400px the list of reviews stands beside the open one (a narrow window opens the review full width).
-  const beside = useMediaQuery('(min-width: 1400px)');
-  if (!beside) return <ReviewPage target={target} />;
-  return (
-    <div className={cn('mx-auto flex min-h-0 w-full flex-1', pageDetail)}>
-      <aside aria-label="All reviews" className="w-[360px] shrink-0 overflow-y-auto border-r">
-        <LiveReviewListPage
-          search=""
-          selected={
-            target.kind === 'task'
-              ? reviewTaskHash(target.repoId, target.slug)
-              : reviewChatHash(target.repoId, target.chatId)
-          }
-        />
-      </aside>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <ReviewPage target={target} />
-      </div>
-    </div>
-  );
+  // "← All reviews" (in the review's header) is the one way back to the list.
+  return <ReviewPage target={target} />;
 }
 
 function ReviewPage({ target }: { target: ReviewTarget }) {
@@ -191,6 +174,7 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   const key = data.key;
   const state = useLiveReviewState(key);
   const send = useSendLiveReview(target);
+  const isMobile = useIsMobile();
   const stop = useStopLiveReview(target);
   const startOver = useStartOverLiveReview(target, local);
   const [model, setModel] = useState<ReviewModel | null>(null);
@@ -301,7 +285,6 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
         loadingEarlier={false}
         onLoadEarlier={() => {}}
         onSendToClaude={async () => false}
-        startLabel="Start of review"
       />
     );
 
@@ -312,51 +295,59 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
           <AlertDescription>Claude Code isn&apos;t available.</AlertDescription>
         </Alert>
       )}
-      <Textarea
-        ref={box}
-        aria-label="Ask a question about this review"
-        placeholder="Ask about what happened…"
-        rows={2}
-        className="max-h-40 min-h-16 resize-none"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKey}
+      <ComposerShell
+        field={
+          <Textarea
+            ref={box}
+            aria-label="Ask a question about this review"
+            placeholder="Ask about what happened…"
+            rows={2}
+            className={cn(COMPOSER_FIELD_CLASS, 'max-h-40 min-h-12 overflow-y-auto')}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKey}
+          />
+        }
+        chips={
+          <>
+            <Select value={picked} onValueChange={(v) => setModel(v as ReviewModel)}>
+              <SelectTrigger size="sm" className="max-md:h-11" aria-label="Model">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {MODELS.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {cost && <span className="text-xs text-muted-foreground tabular-nums">{cost}</span>}
+            <span className="flex-1" />
+          </>
+        }
+        action={
+          <>
+            {busy && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="max-md:h-11"
+                disabled={stop.isPending}
+                onClick={() => stop.mutate()}
+              >
+                <SquareIcon /> Stop
+              </Button>
+            )}
+            <SendButton
+              label="Send"
+              mobile={isMobile}
+              disabled={busy || send.isPending || !text.trim()}
+              onClick={() => ask(text)}
+            />
+          </>
+        }
       />
-      <div className="flex flex-wrap items-center gap-2">
-        <Select value={picked} onValueChange={(v) => setModel(v as ReviewModel)}>
-          <SelectTrigger size="sm" className="max-md:h-11" aria-label="Model">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {MODELS.map((m) => (
-              <SelectItem key={m.value} value={m.value}>
-                {m.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        {cost && <span className="text-xs text-muted-foreground">{cost}</span>}
-        <span className="flex-1" />
-        {busy && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="max-md:h-11"
-            disabled={stop.isPending}
-            onClick={() => stop.mutate()}
-          >
-            <SquareIcon /> Stop
-          </Button>
-        )}
-        <Button
-          size="sm"
-          className="max-md:h-11"
-          disabled={busy || send.isPending || !text.trim()}
-          onClick={() => ask(text)}
-        >
-          Send
-        </Button>
-      </div>
     </div>
   );
 

@@ -532,13 +532,9 @@ export function writeDevOverride(root, command) {
   renameSync(tmp, file);
 }
 
-// `commands.dev` for this project: the app's override (the desktop app only), else the config (machine.json for a machine
-// project, config.yml for a committed one). '' when none.
+// `commands.dev` for this project: the config (machine.json for a machine project, config.yml for a committed one). ''
+// when none. (4.0.0's app-local override is gone: the app migrates it into machine.json, app-migration.mjs.)
 export function devCommandOf(app) {
-  if (app.desktop) {
-    const o = readDevOverride(app.repo.root);
-    if (o) return o;
-  }
   try {
     const c = app.repo.lib.loadConfig(app.repo.root).commands;
     return c && typeof c.dev === 'string' ? c.dev.trim() : '';
@@ -547,10 +543,9 @@ export function devCommandOf(app) {
   }
 }
 
-// Where a dev command the user confirms is remembered: 'machine' (machine.json), 'app' (the override, desktop app only) or
-// 'config' (the committed config.yml, saved by the client through Setup).
-export const saveTargetOf = (app) =>
-  app.repo.mode === 'machine' ? 'machine' : app.desktop ? 'app' : 'config';
+// Where a dev command the user confirms is remembered: 'machine' (machine.json) or 'config' (the committed config.yml,
+// saved by the client through Setup).
+export const saveTargetOf = (app) => (app.repo.mode === 'machine' ? 'machine' : 'config');
 
 // The committed hooks catch Claude's dev-server start from 4.0.0 on. A machine project is always current; a missing or
 // unreadable VERSION counts as old.

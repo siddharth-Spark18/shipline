@@ -11,6 +11,8 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
+  screen,
   session,
   shell,
   Tray,
@@ -23,9 +25,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { materializeMachineSetup, readMachineRepos } from '@forgeyard/shipline/src/machine.mjs';
 import { readRegistry } from '@forgeyard/shipline/src/registry.mjs';
+import { readPreferences } from '@forgeyard/shipline/src/ui/preferences.mjs';
 import { serverLogFile } from '@forgeyard/shipline/src/ui/log.mjs';
 import { readServerRecord, serverFile } from '@forgeyard/shipline/src/ui/server-record.mjs';
 import { loginPath } from './login-path.mjs';
+import { attachmentAction } from './open-attachment.mjs';
 import { checkForUpdate, startUpdateChecks } from './update-check.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -36,14 +40,30 @@ const IPC_OPEN = 'desktop:open-dir';
 const IPC_NAVIGATE = 'desktop:navigate';
 const IPC_NEW_CHAT = 'desktop:new-chat';
 const IPC_EXTERNAL = 'desktop:open-external';
+const IPC_REVEAL = 'desktop:reveal-in-finder';
+const IPC_OPEN_ATTACHMENT = 'desktop:open-attachment';
 const IPC_LOGIN_ITEM = 'desktop:login-item';
+const IPC_ONBOARDING_DONE = 'desktop:onboarding-done';
+const IPC_NATIVE_THEME = 'desktop:native-theme';
+// What the page may ask the app to open when the first-run flow finishes: a hash route, nothing else.
+const FINISH_HASH = /^#\/[A-Za-z0-9/_-]*$/;
 const RECENT_MENU = 10;
 const RECENT_TRAY = 5;
 const STOP_WAIT_MS = 12_000;
 
 app.setName('Shipline');
 
+// The main window only; null while the first-run (onboarding) window is up.
 let win = null;
+let onboardingWin = null;
+// Set just before the onboarding window is closed by finishing, so its `closed` handler doesn't quit the app.
+let finishingOnboarding = false;
+// The server's address (it ends in a fragment: window URLs replace it, see urlWithHash).
+let serverUrl = null;
+// An update notice that arrived while there was no main window: sent once it has loaded.
+let heldUpdate = null;
+// The main window was closed while full-screen: it left full-screen to hide, and is saved as full-screen.
+let hidingFromFullScreen = false;
 let tray = null;
 let appOrigin = null;
 let quitting = false;
@@ -90,11 +110,16 @@ async function start() {
     app.quit();
     return;
   }
-  createWindow(target.url);
+  serverUrl = target.url;
+  appOrigin = new URL(serverUrl).origin;
+  // A first launch shows the small onboarding window; the main window opens when it is finished.
+  if (readPreferences().onboardingCompleted === true) createMainWindow(serverUrl);
+  else createOnboardingWindow();
   createTray();
   rebuildMenus();
   startUpdateChecks((info) => {
-    if (win && !win.isDestroyed()) win.webContents.send('desktop:update-available', info);
+    if (mainReady()) win.webContents.send('desktop:update-available', info);
+    else heldUpdate = info;
   });
   app.on('activate', () => showWindow());
   // Closing the last window only hides it: the app (and its chats) keep running in the menu bar.
@@ -258,7 +283,7 @@ function stopOwnServer() {
 
 // How many chats are running, asked from inside the page (it holds the session): the app never calls the server's API itself.
 async function runningChats() {
-  if (!win || win.isDestroyed()) return 0;
+  if (!mainReady()) return 0;
   try {
     const script =
       "fetch('/api/projects', { credentials: 'same-origin' }).then((r) => r.json()).then((l) => Array.isArray(l) ? l.filter((p) => p.chatRunning).length : 0)";
@@ -294,9 +319,21 @@ async function confirmAndQuit() {
 
 // ---------- the window ----------
 
+// The server's address with another fragment (`hash` starts with #). Never appended: the address already has one.
+function urlWithHash(url, hash) {
+  const u = new URL(url);
+  u.hash = hash.replace(/^#/, '');
+  return u.toString();
+}
+
+const mainReady = () => Boolean(win && !win.isDestroyed());
+
 function loadApp(url) {
+  serverUrl = url;
   appOrigin = new URL(url).origin;
-  if (!win || win.isDestroyed()) return createWindow(url);
+  if (onboardingWin && !onboardingWin.isDestroyed())
+    return void onboardingWin.loadURL(urlWithHash(url, '#/onboarding'));
+  if (!mainReady()) return createMainWindow(url);
   void win.loadURL(url);
 }
 
@@ -329,51 +366,190 @@ function installPermissionRules() {
   );
 }
 
-function createWindow(url) {
-  appOrigin = new URL(url).origin;
-  win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 720,
-    minHeight: 480,
-    title: 'Shipline',
-    // The page draws the top strip itself; the traffic lights sit inset in it.
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 18 },
-    webPreferences: {
-      preload: path.join(here, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // The window is only hidden when closed: its page keeps receiving events and showing notifications.
-      backgroundThrottling: false,
-      additionalArguments: [`--shipline-version=${app.getVersion()}`],
-    },
-  });
-  win.webContents.setWindowOpenHandler(({ url: target }) => {
+const windowPreferences = () => ({
+  preload: path.join(here, 'preload.cjs'),
+  contextIsolation: true,
+  nodeIntegration: false,
+  sandbox: true,
+  // The window is only hidden when closed: its page keeps receiving events and showing notifications.
+  backgroundThrottling: false,
+  additionalArguments: [`--shipline-version=${app.getVersion()}`],
+});
+
+// Only the server's own address loads in a window; any other link opens in the default browser.
+function guardNavigation(w) {
+  w.webContents.setWindowOpenHandler(({ url: target }) => {
     openExternal(target);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (event, target) => {
+  w.webContents.on('will-navigate', (event, target) => {
     if (isAppUrl(target)) return;
     event.preventDefault();
     openExternal(target);
   });
-  win.on('close', (event) => {
+  w.on('focus', () => rebuildMenus());
+}
+
+// The first-run window: small, centred, fixed size. Closing it quits the app unless it was closed by finishing.
+function createOnboardingWindow() {
+  const w = new BrowserWindow({
+    width: 560,
+    height: 640,
+    center: true,
+    resizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    minimizable: true,
+    title: 'Shipline',
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 18 },
+    webPreferences: windowPreferences(),
+  });
+  onboardingWin = w;
+  guardNavigation(w);
+  w.on('closed', () => {
+    if (onboardingWin === w) onboardingWin = null;
+    if (finishingOnboarding) finishingOnboarding = false;
+    else app.quit();
+  });
+  void w.loadURL(urlWithHash(serverUrl, '#/onboarding'));
+}
+
+// The first-run flow is done: close its window and open the main window (full-screen) on `hash`.
+function finishOnboarding(hash) {
+  if (!onboardingWin || onboardingWin.isDestroyed() || mainReady()) return;
+  finishingOnboarding = true;
+  onboardingWin.close();
+  createMainWindow(urlWithHash(serverUrl, hash), { fullScreen: true });
+}
+
+// ---------- the main window's size and place ----------
+
+const stateFile = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function readWindowState() {
+  try {
+    const s = JSON.parse(readFileSync(stateFile(), 'utf8'));
+    const b = s && s.bounds;
+    if (!b || !['x', 'y', 'width', 'height'].every((k) => Number.isFinite(b[k]))) return null;
+    return { bounds: b, fullScreen: s.fullScreen === true };
+  } catch {
+    return null;
+  }
+}
+
+// Saved at close and quit, from the normal (not full-screen) bounds, so a full-screen window comes back at its own size.
+function saveWindowState() {
+  if (!mainReady()) return;
+  try {
+    const { x, y, width, height } = win.getNormalBounds();
+    writeFileSync(
+      stateFile(),
+      JSON.stringify({
+        bounds: { x, y, width, height },
+        fullScreen: win.isFullScreen() || hidingFromFullScreen,
+      }) + '\n',
+    );
+  } catch {
+    // Not fatal: the next launch uses the default size.
+  }
+}
+
+// The saved bounds put on a display that is still there (else centred on the primary one), no larger than its work area.
+function usableBounds(b) {
+  const primary = screen.getPrimaryDisplay().workArea;
+  const size = (area) => ({
+    width: Math.min(Math.max(Math.round(b.width), 720), area.width),
+    height: Math.min(Math.max(Math.round(b.height), 480), area.height),
+  });
+  const area = screen.getAllDisplays().find((d) => {
+    const a = d.workArea;
+    return (
+      b.x + b.width - 100 > a.x &&
+      b.x + 100 < a.x + a.width &&
+      b.y + b.height - 100 > a.y &&
+      b.y + 100 < a.y + a.height
+    );
+  })?.workArea;
+  if (!area) return size(primary);
+  return { x: Math.round(b.x), y: Math.round(b.y), ...size(area) };
+}
+
+function createMainWindow(url, { fullScreen = false } = {}) {
+  const state = fullScreen ? null : readWindowState();
+  const bounds = state ? usableBounds(state.bounds) : null;
+  const wantFull = fullScreen || state?.fullScreen === true;
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    ...(bounds ?? {}),
+    minWidth: 720,
+    minHeight: 480,
+    show: false,
+    title: 'Shipline',
+    // The page draws the top strip itself; the traffic lights sit inset in it.
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 16, y: 18 },
+    // macOS: the window is the sidebar's vibrancy material; the page paints the opaque main area itself (the onboarding window
+    // stays opaque).
+    ...(process.platform === 'darwin'
+      ? { vibrancy: 'sidebar', visualEffectState: 'followWindow', backgroundColor: '#00000000' }
+      : {}),
+    webPreferences: windowPreferences(),
+  });
+  const w = win;
+  hidingFromFullScreen = false;
+  guardNavigation(w);
+  let shown = false;
+  const reveal = () => {
+    if (shown || w.isDestroyed()) return;
+    shown = true;
+    w.show();
+    if (wantFull) w.setFullScreen(true);
+  };
+  w.once('ready-to-show', reveal);
+  setTimeout(reveal, 10_000).unref();
+  w.webContents.on('did-finish-load', () => {
+    if (!heldUpdate) return;
+    w.webContents.send('desktop:update-available', heldUpdate);
+    heldUpdate = null;
+  });
+  w.on('close', (event) => {
+    saveWindowState();
     if (quitting) return;
     event.preventDefault();
-    win.hide();
+    hideMain();
   });
-  win.on('focus', () => rebuildMenus());
-  void win.loadURL(url);
+  void w.loadURL(url);
+  rebuildMenus();
+}
+
+// Closing the main window hides it (the app stays in the menu bar). A full-screen window leaves full-screen first: hiding it
+// as it is would leave an empty black Space.
+function hideMain() {
+  if (!mainReady()) return;
+  const w = win;
+  if (!w.isFullScreen()) return w.hide();
+  hidingFromFullScreen = true;
+  w.once('leave-full-screen', () => {
+    if (!w.isDestroyed()) w.hide();
+  });
+  w.setFullScreen(false);
 }
 
 function showWindow() {
-  if (!win || win.isDestroyed()) return;
+  const target = mainReady()
+    ? win
+    : onboardingWin && !onboardingWin.isDestroyed()
+      ? onboardingWin
+      : null;
+  if (!target) return;
+  // Shown again, it stays as it is (not full-screen).
+  if (target === win) hidingFromFullScreen = false;
   app.dock?.show();
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  if (target.isMinimized()) target.restore();
+  target.show();
+  target.focus();
 }
 
 // ---------- opening folders ----------
@@ -386,10 +562,12 @@ const senderIsApp = (event) => {
 function registerIpc() {
   ipcMain.handle(IPC_PICK, async (event) => {
     if (!senderIsApp(event)) return null;
-    const result = await dialog.showOpenDialog(win, {
-      title: 'Open Folder',
-      properties: ['openDirectory', 'createDirectory'],
-    });
+    // A sheet on the window that asked (the onboarding window, or the main one).
+    const options = { title: 'Open Folder', properties: ['openDirectory', 'createDirectory'] };
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const result = parent
+      ? await dialog.showOpenDialog(parent, options)
+      : await dialog.showOpenDialog(options);
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0];
   });
   ipcMain.on(IPC_SHOW, (event) => {
@@ -404,6 +582,37 @@ function registerIpc() {
       // Not a URL.
     }
   });
+  // "Reveal in Finder" on a project card: the page names an absolute folder; true when it was shown, false when it is gone.
+  ipcMain.handle(IPC_REVEAL, (event, dir) => {
+    if (!senderIsApp(event) || typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
+    if (!existsSync(dir)) return false;
+    shell.showItemInFolder(dir);
+    return true;
+  });
+  // A chip of an attached file: opened in its default app when its type is a safe one, else shown in Finder. Only a file inside
+  // <this app's data folder>/attachments/ (open-attachment.mjs). true when it was handled, false when the file is gone.
+  ipcMain.handle(IPC_OPEN_ATTACHMENT, async (event, file) => {
+    if (!senderIsApp(event)) return false;
+    const decision = attachmentAction(file, process.env.SHIPLINE_HOME);
+    if (decision.action === 'refuse') return false;
+    if (decision.action === 'reveal') {
+      shell.showItemInFolder(decision.file);
+      return true;
+    }
+    return (await shell.openPath(decision.file)) === '';
+  });
+  // The first-run flow is finished: its window closes and the main window opens (full-screen) on the hash it names.
+  ipcMain.on(IPC_ONBOARDING_DONE, (event, hash) => {
+    if (!senderIsApp(event) || typeof hash !== 'string' || !FINISH_HASH.test(hash)) return;
+    if (!onboardingWin || onboardingWin.isDestroyed() || event.sender !== onboardingWin.webContents)
+      return;
+    finishOnboarding(hash);
+  });
+  // The app's theme setting, so the vibrancy material follows it ('system' follows macOS).
+  ipcMain.on(IPC_NATIVE_THEME, (event, mode) => {
+    if (!senderIsApp(event)) return;
+    if (mode === 'light' || mode === 'dark' || mode === 'system') nativeTheme.themeSource = mode;
+  });
   ipcMain.handle(IPC_LOGIN_ITEM, (event, enabled) => {
     if (!senderIsApp(event)) return false;
     if (typeof enabled === 'boolean') app.setLoginItemSettings({ openAtLogin: enabled });
@@ -413,12 +622,14 @@ function registerIpc() {
 
 // A folder from a menu: show the window and let the page open it (the page owns the open flow).
 function openDir(dir) {
+  if (!mainReady()) return; // nothing opens during the first-run flow
   showWindow();
-  if (win && !win.isDestroyed()) win.webContents.send(IPC_OPEN, { dir });
+  win.webContents.send(IPC_OPEN, { dir });
   setTimeout(rebuildMenus, 1500);
 }
 
 async function pickAndOpen() {
+  if (!mainReady()) return;
   showWindow();
   const result = await dialog.showOpenDialog(win, {
     title: 'Open Folder',
@@ -467,7 +678,7 @@ function rebuildMenus() {
         {
           label: 'Check for Updates…',
           click: () =>
-            void checkForUpdate({ parent: win }).then((update) => {
+            void checkForUpdate({ parent: win ?? onboardingWin }).then((update) => {
               if (update) openExternal(update.url);
             }),
         },
@@ -475,6 +686,7 @@ function rebuildMenus() {
         {
           label: 'Settings…',
           accelerator: 'CmdOrCtrl+,',
+          enabled: mainReady(),
           click: () => {
             showWindow();
             if (win && !win.isDestroyed()) win.webContents.send(IPC_NAVIGATE, '#/settings');
@@ -495,13 +707,25 @@ function rebuildMenus() {
           // A chat without a folder, from any page (even inside a project); the page makes it and opens it.
           label: 'New Chat',
           accelerator: 'CmdOrCtrl+N',
+          enabled: mainReady(),
           click: () => {
             showWindow();
             if (win && !win.isDestroyed()) win.webContents.send(IPC_NEW_CHAT);
           },
         },
-        { label: 'Open Folder…', accelerator: 'CmdOrCtrl+O', click: () => void pickAndOpen() },
-        { label: 'Open Recent', submenu: recentItems(RECENT_MENU) },
+        {
+          label: 'Open Folder…',
+          accelerator: 'CmdOrCtrl+O',
+          enabled: mainReady(),
+          click: () => void pickAndOpen(),
+        },
+        {
+          label: 'Open Recent',
+          enabled: mainReady(),
+          submenu: mainReady()
+            ? recentItems(RECENT_MENU)
+            : [{ label: 'No recent repos', enabled: false }],
+        },
         { type: 'separator' },
         { role: 'close' },
       ],
@@ -547,9 +771,13 @@ function refreshTray() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Shipline', click: () => showWindow() },
-      { label: 'Open Folder…', click: () => void pickAndOpen() },
-      { type: 'separator' },
-      ...recentItems(RECENT_TRAY),
+      ...(mainReady()
+        ? [
+            { label: 'Open Folder…', click: () => void pickAndOpen() },
+            { type: 'separator' },
+            ...recentItems(RECENT_TRAY),
+          ]
+        : []),
       { type: 'separator' },
       { label: 'Quit Shipline', click: () => app.quit() },
     ]),

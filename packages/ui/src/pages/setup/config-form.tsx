@@ -1,13 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
-import { api, getCurrentRepo } from '@/lib/api';
-import { desktop } from '@/lib/desktop';
 import { Field, FormCard } from '@/components/field';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { useIsApp } from '@/lib/desktop';
 import {
   jiraProjectError,
   plansDirError,
@@ -83,38 +79,6 @@ function TextField({
   );
 }
 
-/**
- * Desktop app, committed repo: a dev command confirmed in a chat is kept in this app (not in config.yml) and wins over
- * `commands.dev`. Shown only while one exists; Remove goes back to config.yml's.
- */
-function DevOverrideNote() {
-  const qc = useQueryClient();
-  const key = ['dev-override', getCurrentRepo()];
-  const q = useQuery({ queryKey: key, queryFn: api.devOverride, enabled: desktop() !== null });
-  const remove = useMutation({
-    mutationFn: api.devOverrideRemove,
-    onSuccess: () => void qc.invalidateQueries({ queryKey: key }),
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't remove it."),
-  });
-  if (!q.data?.override) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2 text-[13px]" role="status">
-      <span>
-        Dev command overridden in this app:{' '}
-        <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{q.data.override}</code>
-      </span>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={remove.isPending}
-        onClick={() => remove.mutate()}
-      >
-        Remove
-      </Button>
-    </div>
-  );
-}
-
 export function ConfigForm({
   file,
   model,
@@ -133,6 +97,7 @@ export function ConfigForm({
   /** A machine project: the commands are this repo's own (not config.yml's), so their card is the repo's. */
   machineRepoId?: string;
 }) {
+  const inApp = useIsApp();
   if (file.parseError !== undefined || !model) {
     return (
       <div className="flex flex-col gap-3">
@@ -185,8 +150,8 @@ export function ConfigForm({
           <p className="text-xs text-muted-foreground">
             The rest of the machine config (branch names, plans folder, rules) is shared by every
             repo:{' '}
-            <a className="underline" href="#/settings">
-              Settings &gt; Shipline rules &amp; config
+            <a className="underline" href="#/settings/workflow">
+              Settings &gt; Workflow
             </a>
             .
           </p>
@@ -220,7 +185,6 @@ export function ConfigForm({
             hint="Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it."
             onChange={(v) => onChange(withDevCommand(model, v))}
           />
-          <DevOverrideNote />
           {model.commands && (
             <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev']} />
           )}
@@ -294,7 +258,9 @@ export function ConfigForm({
                     onCheckedChange={(on) => onChange(withPlansOutOfRepo(model, on))}
                   />
                   <Label htmlFor="cfg-plans-out">
-                    Keep plans out of the repo (they stay in the task folder under ~/.shipline)
+                    {inApp
+                      ? "Keep plans out of the repo (they stay in Shipline's task folder on this Mac)"
+                      : 'Keep plans out of the repo (they stay in the task folder under ~/.shipline)'}
                   </Label>
                 </div>
               </div>

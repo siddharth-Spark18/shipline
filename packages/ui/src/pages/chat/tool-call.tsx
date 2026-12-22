@@ -1,4 +1,14 @@
-import { ChevronRightIcon, WrenchIcon } from 'lucide-react';
+import {
+  BotIcon,
+  ChevronRightIcon,
+  FileTextIcon,
+  GlobeIcon,
+  PlugIcon,
+  SearchIcon,
+  TerminalIcon,
+  WrenchIcon,
+} from 'lucide-react';
+import type { ComponentType } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { FileLink } from '@/components/file-viewer';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -6,7 +16,32 @@ import { useRepoRoot } from '@/lib/queries';
 import { repoRelativePath } from '@/lib/review-panel';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { parseQuestions } from '@/pages/chat/question-card';
-import { inputSummary, type ToolItem } from '@/pages/chat/timeline';
+import { inputSummary, toolLabel, type ToolItem } from '@/pages/chat/timeline';
+
+/** The icon of a tool row, by type: a terminal for Bash, a file for Read and Edit, a magnifier for Grep and Glob, a globe for the web, a plug for an MCP tool. */
+function toolIconOf(name: string): ComponentType<{ className?: string }> {
+  switch (name) {
+    case 'Bash':
+      return TerminalIcon;
+    case 'Read':
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+    case 'NotebookEdit':
+      return FileTextIcon;
+    case 'Grep':
+    case 'Glob':
+      return SearchIcon;
+    case 'WebFetch':
+    case 'WebSearch':
+      return GlobeIcon;
+    case 'Task':
+    case 'Agent':
+      return BotIcon;
+    default:
+      return name.startsWith('mcp__') ? PlugIcon : WrenchIcon;
+  }
+}
 
 const TONE = {
   blocked: 'border-notice-blocked/40 bg-notice-blocked/10 text-notice-blocked',
@@ -126,6 +161,7 @@ function PlainToolCall({ item }: { item: ToolItem }) {
     </>
   );
   const detail = mobile ? detailOf(item) : '';
+  const ToolIcon = toolIconOf(item.name);
   return (
     <Collapsible className="group rounded-md">
       <div className="flex items-center gap-1">
@@ -141,8 +177,8 @@ function PlainToolCall({ item }: { item: ToolItem }) {
             <>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="font-medium">{item.name}</span>
+                  <ToolIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="font-medium">{toolLabel(item.name)}</span>
                   <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                     {summary}
                   </span>
@@ -155,8 +191,8 @@ function PlainToolCall({ item }: { item: ToolItem }) {
             </>
           ) : (
             <>
-              <WrenchIcon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="font-medium">{item.name}</span>
+              <ToolIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="font-medium">{toolLabel(item.name)}</span>
               <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                 {summary}
               </span>

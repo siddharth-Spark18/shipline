@@ -35,7 +35,7 @@ describe('isDevCommand', () => {
   const is = (cmd, dev = null, cwd = root) => isDevCommand(cmd, dev, { root, cwd });
 
   test('known dev commands match; other commands do not', () => {
-    for (const c of ['npm run dev', 'npm start', 'pnpm dev', 'pnpm run dev', 'yarn dev', 'bun run dev', 'npx vite', 'next dev', 'ng serve', 'python manage.py runserver', 'flask run', 'rails s', 'bin/dev'])
+    for (const c of ['npm run dev', 'pnpm dev', 'pnpm run dev', 'yarn dev', 'bun run dev', 'npx vite', 'next dev', 'ng serve', 'python manage.py runserver', 'flask run', 'rails s', 'bin/dev'])
       assert.equal(is(c), true, c);
     for (const c of ['npm test', 'npm run build', 'pnpm install', 'ls', 'git status', 'node server.mjs', 'NPM run dev', ''])
       assert.equal(is(c), false, c);
@@ -63,6 +63,57 @@ describe('isDevCommand', () => {
     assert.equal(is('npm run dev', 'cd packages/web && npm run dev', '/repo/packages/web'), true);
     assert.equal(is('cd packages/api && npm run dev', 'cd packages/web && npm run dev'), false);
     assert.equal(is('cd packages/web && npm run dev', 'npm run dev'), false);
+  });
+});
+
+describe('isDevCommand: start forms', () => {
+  const startRoot = (script) => {
+    const d = makeRepo({ commitInit: true });
+    if (script === undefined) writeFileSync(path.join(d, 'package.json'), JSON.stringify({ name: 'x' }));
+    else if (script !== null) writeFileSync(path.join(d, 'package.json'), JSON.stringify({ scripts: { start: script } }));
+    return d;
+  };
+  const STARTS = ['npm start', 'npm run start', 'pnpm start', 'pnpm run start', 'yarn start', 'bun start', 'bun run start'];
+  const counts = (script, cmds = STARTS) => {
+    const d = startRoot(script);
+    try {
+      return cmds.map((c) => isDevCommand(c, null, { root: d, cwd: d }));
+    } finally {
+      removeDir(d);
+    }
+  };
+
+  test('a start script that runs a dev server counts for every start form', () => {
+    for (const script of ['vite', 'next start', 'npm run build && vite preview', 'nodemon server.js', 'serve -s build'])
+      assert.deepEqual(counts(script), STARTS.map(() => true), script);
+    assert.deepEqual(counts('vite', ['npm start -- --port 4000']), [true]);
+  });
+
+  test('a start script that is not a dev server, no script, no package.json or a bad file do not count', () => {
+    assert.deepEqual(counts('node bin/cli.js'), STARTS.map(() => false));
+    assert.deepEqual(counts('vite-node build.ts'), STARTS.map(() => false), 'a longer name is not the word');
+    assert.deepEqual(counts(undefined), STARTS.map(() => false), 'no start script');
+    assert.deepEqual(counts(null), STARTS.map(() => false), 'no package.json');
+    const d = startRoot(null);
+    try {
+      writeFileSync(path.join(d, 'package.json'), '{ nope');
+      assert.equal(isDevCommand('npm start', null, { root: d, cwd: d }), false);
+      assert.equal(isDevCommand('npm start', null), false, 'no root given: not read');
+    } finally {
+      removeDir(d);
+    }
+  });
+
+  test("commands.dev as `npm start` still counts; a subfolder's start does not", () => {
+    const d = startRoot('node bin/cli.js');
+    try {
+      assert.equal(isDevCommand('npm start', 'npm start', { root: d, cwd: d }), true);
+      mkdirSync(path.join(d, 'web'));
+      writeFileSync(path.join(d, 'web', 'package.json'), JSON.stringify({ scripts: { start: 'vite' } }));
+      assert.equal(isDevCommand('cd web && npm start', null, { root: d, cwd: d }), false);
+    } finally {
+      removeDir(d);
+    }
   });
 });
 

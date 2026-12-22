@@ -34,7 +34,7 @@ function packFiles() {
 describe('package.json', () => {
   test('name, version, bin and files', () => {
     assert.equal(pkg.name, '@forgeyard/shipline');
-    assert.equal(pkg.version, '4.0.0');
+    assert.equal(pkg.version, '4.1.0');
     assert.deepEqual(pkg.bin, { shipline: 'bin/shipline.mjs' });
     // npm adds LICENSE on its own but not CHANGELOG.md; both are listed (1.0 plan, item 1-2).
     for (const f of ['bin', 'src', 'templates', 'ui-dist', 'CHANGELOG.md', 'LICENSE']) assert.ok(pkg.files.includes(f), f);
@@ -252,8 +252,15 @@ describe('known-hashes.json', () => {
     }
     // The templates 4.0 changed (machine mode for the desktop app; the guard's dev-server catch, plan D; SKILL.md's note on
     // where the plan and wireframes go) are recorded as 4.0.0.
-    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/guard.mjs', '.claude/skills/shipline-workflow/SKILL.md']) {
+    for (const p of ['.shipline/bin/guard.mjs', '.claude/skills/shipline-workflow/SKILL.md']) {
       assert.equal(KNOWN[p][current[p]], '4.0.0', p);
+    }
+    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/stage.mjs']) {
+      assert.ok(Object.values(KNOWN[p]).includes('4.0.0'), `${p} keeps its 4.0.0 hash`);
+    }
+    // The templates 4.1 changed (the review fixes in lib.mjs; the app-chat marker in run-hook.mjs and stage.mjs) are recorded as 4.1.0.
+    for (const p of ['.shipline/bin/lib.mjs', '.shipline/bin/run-hook.mjs', '.shipline/bin/stage.mjs']) {
+      assert.equal(KNOWN[p][current[p]], '4.1.0', p);
     }
   });
 
@@ -324,8 +331,9 @@ describe('scripts/hash-templates.mjs', () => {
 describe('.github/workflows/publish.yml', () => {
   const yml = readFileSync(path.join(REPO, '.github', 'workflows', 'publish.yml'), 'utf8');
 
-  test('runs on a v*.*.* tag push with contents: read and id-token: write', () => {
-    assert.match(yml, /on:\n\s+push:\n\s+tags:\n\s+- 'v\*\.\*\.\*'/);
+  test('runs on a cli-v*.*.* tag push only (v*.*.* is the desktop app), with contents: read and id-token: write', () => {
+    assert.match(yml, /on:\n\s+push:\n\s+tags:\n\s+- 'cli-v\*\.\*\.\*'\n/);
+    assert.doesNotMatch(yml, /- 'v\*\.\*\.\*'/);
     assert.match(yml, /permissions:\n\s+contents: read\n\s+id-token: write/);
   });
 
@@ -337,7 +345,7 @@ describe('.github/workflows/publish.yml', () => {
       assert.ok(i > at, `${s} comes after the previous step`);
       at = i;
     }
-    assert.match(yml, /\$\{GITHUB_REF_NAME\}" != "v\$\{version\}"/);
+    assert.match(yml, /\$\{GITHUB_REF_NAME\}" != "cli-v\$\{version\}"/);
     assert.match(yml, /working-directory: packages\/cli/);
     // Trusted publishing (OIDC): no token secret, npm 11.5.1+ via Node 24, and an already-published version is skipped.
     assert.doesNotMatch(yml, /NPM_TOKEN|NODE_AUTH_TOKEN/);
@@ -388,6 +396,29 @@ describe('.github/workflows/publish.yml safety guards (Plan E, E9)', () => {
   });
 });
 
+describe('.github/workflows/desktop.yml (4.1.0: the app has its own tags)', () => {
+  const yml = readFileSync(path.join(REPO, '.github', 'workflows', 'desktop.yml'), 'utf8');
+
+  test('runs on v*.*.* tags only, and the tag must equal v + the desktop package version, before the build', () => {
+    assert.match(yml, /on:\n\s+push:\n\s+tags:\n\s+- 'v\*\.\*\.\*'\n/);
+    assert.doesNotMatch(yml, /- 'cli-v/);
+    assert.match(yml, /packages\/desktop\/package\.json/);
+    assert.match(yml, /\$\{GITHUB_REF_NAME\}" != "v\$\{version\}"/);
+    assert.ok(yml.indexOf('Tag must match the desktop app version') < yml.indexOf('pnpm desktop:dist'));
+  });
+
+  test('the release is named "Shipline <version>" and gets the dmg; nothing publishes npm', () => {
+    assert.match(yml, /--title "Shipline \$\{version\}"/);
+    assert.match(yml, /gh release upload/);
+    assert.doesNotMatch(yml, /npm publish/);
+  });
+
+  test('the desktop package version is 4.1.0 in this release', () => {
+    const desktop = JSON.parse(readFileSync(path.join(REPO, 'packages', 'desktop', 'package.json'), 'utf8'));
+    assert.equal(desktop.version, '4.1.0');
+  });
+});
+
 describe('LICENSE and CHANGELOG.md', () => {
   test('MIT, 2026 Siddharth Paneri, at the repo root and in the package (same text)', () => {
     const root = readFileSync(path.join(REPO, 'LICENSE'), 'utf8');
@@ -400,7 +431,8 @@ describe('LICENSE and CHANGELOG.md', () => {
     const log = readFileSync(path.join(CLI_ROOT, 'CHANGELOG.md'), 'utf8');
     assert.match(log, /Keep a Changelog/);
     assert.ok(log.includes(`## [${PACKAGE_VERSION}] - `), `## [${PACKAGE_VERSION}]`);
-    assert.equal(PACKAGE_VERSION, '4.0.0');
+    assert.equal(PACKAGE_VERSION, '4.1.0');
+    assert.ok(log.indexOf('## [4.1.0] - ') < log.indexOf('## [4.0.0] - '), 'newest first');
     assert.ok(log.indexOf('## [4.0.0] - ') < log.indexOf('## [3.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.2.0] - ') < log.indexOf('## [2.1.0] - '), 'newest first');
     assert.ok(log.indexOf('## [2.1.0] - ') < log.indexOf('## [2.0.0] - '), 'newest first');

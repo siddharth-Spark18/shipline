@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { CheckIcon, ChevronRightIcon, CircleXIcon, SquareIcon } from 'lucide-react';
 import type { AgentState, ChatAgent } from '@/lib/types';
 import { AgentSteps } from '@/pages/chat/agent-steps';
@@ -186,14 +186,17 @@ export function AgentsCard({
   item,
   agents,
   chatId,
-  onOpenAgents,
+  onOpenAgent,
 }: {
   item: AgentsItem;
   agents: ChatAgent[];
   chatId: string;
-  onOpenAgents?: () => void;
+  /** "Open in the panel": opens an agent's tab (the running one of this card, else its first). */
+  onOpenAgent?: (agentId: string) => void;
 }) {
   const rows = rowsOf(item, agents);
+  const openable =
+    rows.find((r) => r.state === 'running' && r.agentId) ?? rows.find((r) => r.agentId);
   const running = rows.filter((r) => r.state === 'running').length;
   return (
     <section
@@ -204,11 +207,11 @@ export function AgentsCard({
         <h3 className="font-medium text-foreground">Agents ({rows.length})</h3>
         {running > 0 && <span>{running} running</span>}
         <span className="flex-1" />
-        {onOpenAgents && (
+        {onOpenAgent && openable?.agentId && (
           <button
             type="button"
             className="underline-offset-2 hover:text-foreground hover:underline"
-            onClick={onOpenAgents}
+            onClick={() => onOpenAgent(openable.agentId as string)}
           >
             Open in the panel
           </button>
@@ -220,44 +223,5 @@ export function AgentsCard({
         ))}
       </div>
     </section>
-  );
-}
-
-/**
- * The right panel's Agents tab: every agent of the chat, running ones first (the server's order). Agents whose starting call
- * isn't in this chat's loaded messages (a terminal session's earlier turns, say) are listed under "Other agents".
- */
-export function AgentsPane({
-  agents,
-  chatId,
-  knownToolUseIds,
-}: {
-  agents: ChatAgent[];
-  chatId: string;
-  knownToolUseIds: ReadonlySet<string>;
-}) {
-  if (agents.length === 0)
-    return <p className="text-xs text-muted-foreground">No agents in this chat.</p>;
-  const mine = agents.filter((a) => a.toolUseId && knownToolUseIds.has(a.toolUseId));
-  const other = agents.filter((a) => !(a.toolUseId && knownToolUseIds.has(a.toolUseId)));
-  const list = (items: ChatAgent[]) => (
-    <div className="flex flex-col">
-      {items.map((a) => (
-        <AgentRow key={a.agentId} row={fromAgent(a)} chatId={chatId} />
-      ))}
-    </div>
-  );
-  return (
-    <div className="flex flex-col gap-3">
-      {mine.length > 0 && list(mine)}
-      {other.length > 0 && (
-        <div className="flex flex-col gap-1">
-          {mine.length > 0 && (
-            <h3 className="px-2 text-xs font-medium text-muted-foreground">Other agents</h3>
-          )}
-          {list(other)}
-        </div>
-      )}
-    </div>
   );
 }

@@ -10,11 +10,12 @@ import {
   SquareIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { api } from '@/lib/api';
+import { isDesktop } from '@/lib/desktop';
 import type { DevLive, DevServer } from '@/lib/types';
 import { chatStore, useChatLive } from '@/pages/chat/chat-store';
 
@@ -151,7 +152,7 @@ export function PreviewPane({
 }: {
   chatId: string;
   phone?: boolean;
-  /** "Open Setup" in the empty state (this project's Setup). */
+  /** "Open Setup" (in the desktop app, "Open settings") in the empty state: this project's Setup or Settings. */
   onOpenSetup?: () => void;
 }) {
   const live = useChatLive(chatId).dev;
@@ -230,12 +231,13 @@ export function PreviewPane({
         action={
           onOpenSetup && (
             <Button variant="outline" size="sm" onClick={onOpenSetup}>
-              Open Setup
+              {isDesktop() ? 'Open settings' : 'Open Setup'}
             </Button>
           )
         }
       >
-        Set a dev command in Setup to run your app from here, for example npm run dev.
+        Set a dev command in {isDesktop() ? 'Settings' : 'Setup'} to run your app from here, for
+        example npm run dev.
       </Empty>
     );
   }

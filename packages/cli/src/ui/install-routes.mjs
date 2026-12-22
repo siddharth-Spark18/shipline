@@ -116,8 +116,13 @@ async function install(app, body) {
   return { installed: true, nextSteps: nextSteps() };
 }
 
+// The desktop app has no install wizard: its repos always use the machine setup.
+function notInApp() {
+  throw new HttpError(404, 'not-in-app', 'This is not available in the app');
+}
+
 export function routes(app) {
-  return [
+  const table = [
     {
       method: 'GET',
       path: '/api/status',
@@ -131,12 +136,16 @@ export function routes(app) {
     { method: 'GET', path: '/api/install/info', handler: () => infoBody(app) },
     { method: 'POST', path: '/api/install', handler: ({ body }) => install(app, body) },
   ];
+  return app.desktop
+    ? table.map((r) => (r.path.startsWith('/api/install') ? { ...r, handler: notInApp } : r))
+    : table;
 }
 
 // The install routes once the repo is installed (a second tab, or a reload racing the switch): 409 installed,
 // on which the screen reloads into the normal UI.
-export function installedRoutes() {
+export function installedRoutes(app) {
   const installed = () => {
+    if (app && app.desktop) return notInApp();
     throw new HttpError(409, 'installed', 'Shipline is installed here');
   };
   return [

@@ -1,0 +1,3 @@
+{"type":"user","uuid":"ul-1","timestamp":"2026-12-18T10:00:00.000Z","message":{"role":"user","content":"Add a CSV export"}}
+{"type":"assistant","uuid":"ul-2","timestamp":"2026-12-18T10:00:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Starting on it."}]}}
+{"type":"assistant","uuid":"ul-3","timestamp":"2026-12-18T10:05:00.000Z","error":"rate_limit","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"You've hit your 5-hour limit · resets 5:40pm (Asia/Calcutta)"}]}}

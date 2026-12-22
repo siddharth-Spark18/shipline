@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, templateSettings } from './hashes.mjs';
 import { detectCommands } from './detect-commands.mjs';
+import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
 import { pickCommands } from './install.mjs';
 import { projectId, realRootOf } from './registry.mjs';
@@ -59,6 +60,7 @@ export function machinePaths() {
     marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
     settings: path.join(dir, 'settings.json'),
     systemPrompt: path.join(dir, 'system-prompt.md'),
+    systemPromptCommitted: path.join(dir, 'system-prompt-committed.md'),
     repos: path.join(dir, 'repos.json'),
     version: path.join(dir, 'version'),
   };
@@ -70,7 +72,7 @@ export function machinePaths() {
 const shQuote = (p) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
 // The data folder ($SHIPLINE_HOME) as the model should read it: `~/...` when it is under the home folder, else the absolute path.
 // (The default, ~/.shipline, stays as it is; the desktop app's is ~/Library/Application Support/Shipline.)
-function homeForModel() {
+export function homeForModel() {
   const home = shiplineHome();
   const rel = path.relative(os.homedir(), home);
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? `~/${rel.split(path.sep).join('/')}` : home;
@@ -108,6 +110,7 @@ export function renderMachineText(text, { code = false } = {}) {
   rep(/\.claude\/skills\/shipline-workflow\/rules\.md/g, fit(p.rules));
   rep(/\.shipline\/config\.yml/g, fit(p.config));
   rep(/run \\?`npx @forgeyard\/shipline upgrade\\?` or fix \.shipline\/bin/g, 'open the Shipline app once to repair the setup');
+  rep(/Run \\?`npx @forgeyard\/shipline upgrade\\?`\./g, 'Update the Shipline app.');
   rep(/\.shipline\/bin\//g, fit(`${p.bin}/`));
   rep(/\.shipline\/bin(?![\w/])/g, fit(p.bin));
   rep(/Config lives in `\.shipline\/` \(config\.yml\)/g, fit(`Config lives in \`${p.dir}/\` (config.yml)`));
@@ -134,7 +137,8 @@ export function renderSystemPrompt() {
   text = renderMachineText(text);
   return (
     text.trimEnd() +
-    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are `shipline:planner`, `shipline:builder`, `shipline:reviewer`, `shipline:qa-bug-hunter` and `shipline:wireframe-proposer`.\n'
+    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are `shipline:planner`, `shipline:builder`, `shipline:reviewer`, `shipline:qa-bug-hunter` and `shipline:wireframe-proposer`.\n' +
+    '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n'
   );
 }
 
@@ -316,6 +320,7 @@ export function materializeMachineSetup({ runtime }) {
   );
   writeIfChanged(p.settings, JSON.stringify(renderSettings(), null, 2) + '\n');
   writeIfChanged(p.systemPrompt, renderSystemPrompt());
+  writeIfChanged(p.systemPromptCommitted, renderCommittedSystemPrompt());
   writeIfChanged(p.version, `${PACKAGE_VERSION}\n`);
   return p;
 }
@@ -350,6 +355,15 @@ function writeJson(file, value) {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
   renameSync(tmp, file);
+}
+
+// The system prompt for a repo that also has Shipline committed (for terminal use): the same text and one paragraph that
+// keeps Claude on the app's workflow.
+export function renderCommittedSystemPrompt() {
+  return (
+    renderSystemPrompt().trimEnd() +
+    "\n- This repo also has Shipline committed for terminal use. In this app, follow the app's workflow (the `shipline:` plugin skills and agents), not the Shipline block in the repo's CLAUDE.md, `.claude/skills/shipline-*` or `.shipline/bin`.\n"
+  );
 }
 
 const isRepoEntry = (r) => r && typeof r === 'object' && typeof r.id === 'string' && typeof r.root === 'string';
@@ -499,8 +513,18 @@ export function machineChatFlags(root) {
   return {
     settings: readMachineData(root).terminal ? null : p.settings,
     pluginDir: p.plugin,
-    systemPrompt: p.systemPrompt,
+    systemPrompt: hasCommittedShipline(root) ? p.systemPromptCommitted : p.systemPrompt,
   };
+}
+
+// True when the repo has Shipline committed (a CLI install): its .shipline/config.yml exists.
+export const hasCommittedShipline = (root) => existsSync(path.join(root, '.shipline', 'config.yml'));
+
+// True when that committed Shipline is older than 4.1.0 (or legacy), so its hooks don't step aside in the app's chats.
+export function committedOlder(root) {
+  if (!hasCommittedShipline(root)) return false;
+  const v = readRepoVersion(root);
+  return Boolean(v.legacy) || !v.package || semverGt('4.1.0', v.package);
 }
 
 // ---------- the terminal toggle ----------

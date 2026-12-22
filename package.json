@@ -13,7 +13,8 @@
     "a11y": "node scripts/a11y.mjs",
     "desktop:dev": "pnpm --filter @shipline/desktop dev",
     "desktop:dist": "pnpm --filter @shipline/desktop dist",
-    "desktop:smoke": "pnpm --filter @shipline/desktop smoke"
+    "desktop:smoke": "pnpm --filter @shipline/desktop smoke",
+    "desktop:screens": "pnpm --filter @shipline/desktop screens"
   },
   "devDependencies": {
     "axe-core": "^4.14.1",

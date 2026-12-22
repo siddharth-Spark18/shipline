@@ -17,10 +17,11 @@ import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
 import { ChangesView } from '@/components/changes-view';
+import { SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
 import { FileNotes, isError, previewChanges } from '@/pages/setup/save-dialog';
 import { ApiError, api } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
-import type { AgentsChange, ConfigModel, SetupData } from '@/lib/types';
+import type { AgentsChange, ConfigModel, MachineAgents, SetupData } from '@/lib/types';
 
 const agentPath = (name: string) => `.claude/agents/${name}.md`;
 
@@ -328,6 +329,50 @@ export function AgentsSkills({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/**
+ * Settings > Agents & skills in the desktop app: Shipline's agents and skills come with the app as a plugin, so the lists are
+ * read-only: a name and one line of what it does (cut to one line, the full text in its tooltip). No toggles, no "Installed".
+ * The repo's own skills belong to a project and are not listed here.
+ */
+export function MachineAgentsList({ data }: { data: MachineAgents }) {
+  const row = (i: { name: string; description: string }) => (
+    <SettingsRow
+      key={i.name}
+      label={<span className="font-mono text-sm">{i.name}</span>}
+      description={
+        i.description ? (
+          <span className="block truncate" title={i.description}>
+            {i.description}
+          </span>
+        ) : undefined
+      }
+    />
+  );
+  return (
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col gap-2" aria-labelledby="agents-heading">
+        <div className="flex flex-col gap-0.5">
+          <h3 id="agents-heading" className="text-section-title">
+            Agents
+          </h3>
+          <p className="text-meta">
+            They can&apos;t be added or removed. Your own agents and skills in a repo still work.
+          </p>
+        </div>
+        <SettingsGroup as="div">{data.agents.map(row)}</SettingsGroup>
+      </section>
+      {data.skills.length > 0 && (
+        <section className="flex flex-col gap-2" aria-labelledby="skills-heading">
+          <h3 id="skills-heading" className="text-section-title">
+            Skills
+          </h3>
+          <SettingsGroup as="div">{data.skills.map(row)}</SettingsGroup>
+        </section>
+      )}
     </div>
   );
 }

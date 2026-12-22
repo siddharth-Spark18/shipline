@@ -1,13 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ChevronRightIcon, GitBranchIcon } from 'lucide-react';
+import { toast } from 'sonner';
+import { CopyIconButton } from '@/components/copy-button';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { api, getCurrentRepo } from '@/lib/api';
+import { desktop } from '@/lib/desktop';
 import { chatText } from '@/lib/layout';
 import type { ChatAgent, ChatAnchor, PromptEvent } from '@/lib/types';
 import { Markdown } from '@/components/markdown';
 import { ChatImages } from '@/components/image-viewer';
 import { ActivityGroup } from '@/pages/chat/activity-group';
+import { FileChip, parseAttached, type AttachedFile } from '@/pages/chat/attachments';
 import { AgentsCard } from '@/pages/chat/agents-card';
 import { Minimap } from '@/pages/chat/minimap';
 import { CompactedNotice, NoticeItem } from '@/pages/chat/notices';
@@ -15,6 +20,34 @@ import { ShellBlock } from '@/pages/chat/shell-block';
 import { userAnchors, type Item } from '@/pages/chat/timeline';
 import { ToolCall } from '@/pages/chat/tool-call';
 import { WorkingIndicator, formatElapsed } from '@/pages/chat/working-indicator';
+
+/** A sent message's attached file as a chip: the desktop app opens it, a phone or a browser downloads it. */
+function AttachedChip({ file, chatId }: { file: AttachedFile; chatId: string }) {
+  const app = desktop();
+  const repoId = getCurrentRepo();
+  if (app)
+    return (
+      <FileChip
+        name={file.name}
+        size={file.size}
+        onOpen={() =>
+          void app
+            .openAttachment(file.path)
+            .then((ok) => {
+              if (!ok) toast.error('That file is no longer there.');
+            })
+            .catch(() => toast.error('That file is no longer there.'))
+        }
+      />
+    );
+  return (
+    <FileChip
+      name={file.name}
+      size={file.size}
+      href={repoId ? api.attachmentUrl(repoId, chatId, file.uploadId, file.name) : undefined}
+    />
+  );
+}
 
 /** How close to the top (px) a scroll has to be for the earlier entries to load by themselves. */
 const TOP_EDGE = 40;
@@ -31,9 +64,8 @@ const LOAD_WAIT_MS = 10_000;
 /**
  * The chat's items in a centered column (Claude's text unboxed, your messages as bubbles, tool calls as quiet activity
  * lines), then the working line while a turn runs. Sticks to the bottom while new items arrive. At the top, "Load earlier"
- * (also when scrolled to the top) adds older entries without moving what is on screen; when there are none the list starts
- * with "Start of chat". The minimap rail on the left jumps to your messages. Waiting questions and approvals are not
- * here: the decision dock attached to the composer shows them.
+ * (also when scrolled to the top) adds older entries without moving what is on screen. The minimap rail on the left jumps
+ * to your messages. Waiting questions and approvals are not here: the decision dock attached to the composer shows them.
  *
  * It is a `log` landmark whose own announcements are off (a streamed reply would be read word by word); a finished
  * assistant message is announced once, politely, through a hidden live region.
@@ -50,11 +82,11 @@ export function MessageList({
   loadingEarlier,
   onLoadEarlier,
   onSendToClaude,
-  startLabel = 'Start of chat',
   reserveRight = 0,
   anchors: serverAnchors,
   agents = [],
-  onOpenAgents,
+  onOpenAgent,
+  onOpenBackground,
 }: {
   items: Item[];
   prompts: PromptEvent[];
@@ -68,8 +100,6 @@ export function MessageList({
   loadingEarlier: boolean;
   onLoadEarlier: () => void | Promise<void>;
   onSendToClaude: (text: string) => Promise<boolean>;
-  /** The note above the first entry (the Live review says "Start of review"). */
-  startLabel?: string;
   /**
    * Pixels kept clear on the right of the content, for the floating Changes card laid over the chat. The padding is
    * inside the scroll box, so its scrollbar stays at the window's edge.
@@ -80,7 +110,9 @@ export function MessageList({
   /** The chat's agents (from Claude Code's files), for the agents cards. */
   agents?: ChatAgent[];
   /** The agents cards' "Open in the panel": the right card's Agents tab. */
-  onOpenAgents?: () => void;
+  onOpenAgent?: (agentId: string) => void;
+  /** A background-task notice links to that task's tab. */
+  onOpenBackground?: (taskId: string) => void;
 }) {
   const mobile = useIsMobile();
   const working = busy && prompts.length === 0 && !ended;
@@ -110,6 +142,27 @@ export function MessageList({
       if (!next.delete(id)) next.add(id);
       return next;
     });
+
+  // The last item of each finished run of text items -> the run's Markdown source, for "Copy reply". A run still streaming is
+  // left out, and so is one at the very end while the turn runs.
+  const replies = useMemo(() => {
+    const out = new Map<number, string>();
+    items.forEach((it, i) => {
+      if (it.kind !== 'text' || items[i + 1]?.kind === 'text') return;
+      const parts: string[] = [];
+      let streaming = false;
+      for (let j = i; j >= 0; j--) {
+        const t = items[j];
+        if (t.kind !== 'text') break;
+        parts.unshift(t.text);
+        streaming = streaming || Boolean(t.streaming);
+      }
+      if (streaming || (i === items.length - 1 && busy && !ended)) return;
+      const source = parts.join('\n\n');
+      if (source.trim()) out.set(i, source);
+    });
+    return out;
+  }, [items, busy, ended]);
 
   const last = items[items.length - 1];
   const grow =
@@ -306,13 +359,10 @@ export function MessageList({
                 </Button>
               </div>
             )}
-            {loaded && !hasEarlier && items.length > 0 && (
-              <p className="text-center text-xs text-muted-foreground">{startLabel}</p>
-            )}
             {loaded && items.length === 0 && !working && (
               <p className="text-sm text-muted-foreground">No messages yet.</p>
             )}
-            {items.map((item) => {
+            {items.map((item, index) => {
               switch (item.kind) {
                 case 'user':
                   return (
@@ -322,10 +372,12 @@ export function MessageList({
                       className="ml-auto flex w-fit max-w-[85%] flex-col items-end gap-2"
                     >
                       {(() => {
-                        // The worktree note Shipline put in front of a worktree chat's first message: shown as a quiet
-                        // line above the bubble, not as part of what you typed.
-                        const m = WORKTREE_NOTE.exec(item.text);
-                        const text = m ? item.text.slice(m[0].length) : item.text;
+                        // The list of attached files at the end becomes chips; the worktree note Shipline put in front of
+                        // a worktree chat's first message is shown as a quiet line above the bubble, not as part of what
+                        // you typed.
+                        const attached = parseAttached(item.text);
+                        const m = WORKTREE_NOTE.exec(attached.text);
+                        const text = m ? attached.text.slice(m[0].length) : attached.text;
                         return (
                           <>
                             {m && (
@@ -338,6 +390,18 @@ export function MessageList({
                               <div className="w-fit rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-sm break-words whitespace-pre-wrap text-foreground">
                                 {text}
                               </div>
+                            )}
+                            {attached.files.length > 0 && (
+                              <ul
+                                className="flex flex-wrap justify-end gap-2"
+                                aria-label="Attached files"
+                              >
+                                {attached.files.map((f) => (
+                                  <li key={f.path} className="min-w-0">
+                                    <AttachedChip file={f} chatId={chatId} />
+                                  </li>
+                                ))}
+                              </ul>
                             )}
                           </>
                         );
@@ -365,8 +429,21 @@ export function MessageList({
                       />
                     </div>
                   );
-                case 'text':
-                  return <Markdown key={item.id}>{item.text}</Markdown>;
+                case 'text': {
+                  const reply = replies.get(index);
+                  // Before "Worked for ..." the button sits in that row instead.
+                  const inWorkedRow = items[index + 1]?.kind === 'worked';
+                  return (
+                    <div key={item.id}>
+                      <Markdown>{item.text}</Markdown>
+                      {reply !== undefined && !inWorkedRow && (
+                        <div className="mt-1">
+                          <CopyIconButton label="Copy reply" getText={() => reply} />
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
                 case 'tool':
                   return (
                     <div key={item.id} data-wide>
@@ -380,7 +457,7 @@ export function MessageList({
                       item={item}
                       agents={agents}
                       chatId={chatId}
-                      onOpenAgents={onOpenAgents}
+                      onOpenAgent={onOpenAgent}
                     />
                   );
                 case 'activity':
@@ -389,24 +466,38 @@ export function MessageList({
                   );
                 case 'worked': {
                   const open = openTurns.has(item.id);
+                  const reply = replies.get(index - 1);
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-expanded={open}
-                      className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                      onClick={() => toggleTurn(item.id)}
-                    >
-                      Worked for {formatElapsed(item.durationMs / 1000)}
-                      <ChevronRightIcon
-                        className={cn('size-3 transition-transform', open && 'rotate-90')}
-                        aria-hidden
-                      />
-                    </button>
+                    <div key={item.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                        onClick={() => toggleTurn(item.id)}
+                      >
+                        Worked for {formatElapsed(item.durationMs / 1000)}
+                        <ChevronRightIcon
+                          className={cn('size-3 transition-transform', open && 'rotate-90')}
+                          aria-hidden
+                        />
+                      </button>
+                      {reply !== undefined && (
+                        <CopyIconButton label="Copy reply" getText={() => reply} />
+                      )}
+                    </div>
                   );
                 }
                 case 'notice':
-                  return <NoticeItem key={item.id} level={item.level} text={item.text} />;
+                  return (
+                    <NoticeItem
+                      key={item.id}
+                      level={item.level}
+                      text={item.text}
+                      resetAt={item.resetAt}
+                      chatId={chatId}
+                      onOpenBackground={onOpenBackground}
+                    />
+                  );
                 case 'compact':
                   return <CompactedNotice key={item.id} text={item.text} />;
                 default:

@@ -17,6 +17,7 @@ import { routes as machineRoutes } from './machine-routes.mjs';
 import { createRemote } from './remote.mjs';
 import { routes as remoteRoutes } from './remote-routes.mjs';
 import { resolveRepo } from './repo.mjs';
+import { cleanupPending } from './attachments.mjs';
 import { removeServerRecord, serverFile, writeServerRecord } from './server-record.mjs';
 import { stopEverything as stopAllDevServers } from './dev-server.mjs';
 import { stopEverything as stopAllShells } from './shell.mjs';
@@ -280,10 +281,17 @@ export async function startServer({
           throw new HttpError(405, 'method-not-allowed', 'Method not allowed');
         throw new HttpError(404, 'not-found', 'Not found');
       }
-      const body =
-        req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE'
-          ? parseJsonBody(await readBody(req, { max: route.maxBody }))
-          : undefined;
+      // A route with `raw: true` (an upload) gets the body as a Buffer, not parsed as JSON.
+      const hasBody =
+        req.method === 'POST' ||
+        req.method === 'PUT' ||
+        req.method === 'PATCH' ||
+        req.method === 'DELETE';
+      const body = !hasBody
+        ? undefined
+        : route.raw
+          ? await readBody(req, { max: route.maxBody })
+          : parseJsonBody(await readBody(req, { max: route.maxBody }));
       const result = await withLogger(logger, () =>
         route.handler({ req, res, url, body, params: route.params, who }),
       );
@@ -313,6 +321,8 @@ export async function startServer({
     });
   });
   app.port = server.address().port;
+  // Unsent uploads left from an earlier run (older than a day) go; best effort.
+  cleanupPending();
   app.remote = createRemote({ app, devices });
   app.auth = createAuth(app.port, app);
   app.projects = createProjects(app);

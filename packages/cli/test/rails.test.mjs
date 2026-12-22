@@ -475,7 +475,7 @@ describe('install_packages in the guard (a real repo)', () => {
   test('a fresh install asks, with the packages in the reason', () => {
     const r = bash('npm install lodahs left-pad');
     assert.equal(decision(r), 'ask');
-    assert.match(reason(r), /^Shipline rail install_packages: Installs packages: lodahs, left-pad \(npm\)\. Check each name is the one you meant and exists on the official registry before allowing\. To change this rail: rails\.install_packages in \.shipline\/config\.yml \(or Setup, Guardrails\)\.$/);
+    assert.match(reason(r), /^Shipline rail install_packages: Installs packages: lodahs, left-pad \(npm\)\. Check each name is the one you meant and exists on the official registry before allowing\. To change this rail: rails\.install_packages: in the Shipline app, Settings > Workflow; with the CLI, \.shipline\/config\.yml\.$/);
     assert.ok(!reason(r).includes('Do not work around this'));
   });
 
@@ -569,7 +569,7 @@ describe('the guard: decisions and config', () => {
       assert.equal(decision(r), 'deny', command);
       assert.match(reason(r), new RegExp(`^Shipline rail ${id}: `), command);
       assert.match(reason(r), /Do not work around this\./);
-      assert.match(reason(r), new RegExp(`To change this rail: rails\\.${id} in \\.shipline/config\\.yml \\(or Setup, Guardrails\\)\\.$`));
+      assert.match(reason(r), new RegExp(`To change this rail: rails\\.${id}: in the Shipline app, Settings > Workflow; with the CLI, \\.shipline/config\\.yml\\.$`));
     }
   });
 
@@ -583,7 +583,7 @@ describe('the guard: decisions and config', () => {
     ]) {
       const r = bash(command);
       assert.equal(decision(r), 'ask', command);
-      assert.match(reason(r), new RegExp(`^Shipline rail ${id}: .*To change this rail: rails\\.${id} `), command);
+      assert.match(reason(r), new RegExp(`^Shipline rail ${id}: .*To change this rail: rails\\.${id}: in the Shipline app, Settings > Workflow; with the CLI, \\.shipline/config\\.yml\\.$`), command);
       assert.ok(!reason(r).includes('Do not work around this'), 'an ask is a question, not a refusal');
     }
   });

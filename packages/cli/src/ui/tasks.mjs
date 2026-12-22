@@ -703,6 +703,72 @@ async function resolveRequested(app, requested) {
   return { rel, change, real };
 }
 
+// ---------- the Files tab's tree ----------
+
+const TREE_TTL_MS = 5000;
+const TREE_LIMIT = 2000; // entries of one folder sent at once; the rest is only counted
+const treeCache = new Map(); // root -> { at, files }
+
+// Every path git tracks plus the untracked ones that aren't ignored, relative to `root`; cached for a few seconds.
+async function listTreeFiles(root) {
+  const hit = treeCache.get(root);
+  if (hit && Date.now() - hit.at < TREE_TTL_MS) return hit.files;
+  let stdout;
+  try {
+    ({ stdout } = await gitRun(root, ['ls-files', '-co', '--exclude-standard', '-z']));
+  } catch {
+    throw new HttpError(409, 'not-git', 'This folder is not a git checkout');
+  }
+  const files = stdout.split('\0').filter(Boolean);
+  if (treeCache.size >= 20) treeCache.delete(treeCache.keys().next().value);
+  treeCache.set(root, { at: Date.now(), files });
+  return files;
+}
+
+const TREE_MARKS = { added: 'A', modified: 'M', deleted: 'D', renamed: 'R' };
+
+// The direct children of `dir` ('' is the root): { entries: [{ name, kind, change? }], more? }, folders first, then
+// alphabetical. Secret files are left out; `change` is the Changes view's marker.
+export async function treeListing(root, dir) {
+  if (dir.includes('\0')) throw badPath();
+  const rel = dir.replace(/\\/g, '/');
+  const norm = rel === '' ? '' : path.posix.normalize(rel).replace(/\/+$/, '');
+  if (norm === '..' || norm.startsWith('../') || path.posix.isAbsolute(norm) || norm === '.')
+    throw notFound();
+  if (norm !== '') {
+    try {
+      resolveInsideWorktree(root, norm);
+    } catch (e) {
+      if (e instanceof AssetError) throw notFound();
+      throw e;
+    }
+  }
+  const files = await listTreeFiles(root);
+  const prefix = norm === '' ? '' : `${norm}/`;
+  const dirs = new Set();
+  const leaves = new Set();
+  for (const f of files) {
+    if (!f.startsWith(prefix) || isSecretFile(f)) continue;
+    const rest = f.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    if (slash >= 0) dirs.add(rest.slice(0, slash));
+    else leaves.add(rest);
+  }
+  const changes = new Map((await gitChanges(root)).map((c) => [c.path, c]));
+  const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const entries = [
+    ...[...dirs].sort(byName).map((name) => ({ name, kind: 'dir' })),
+    ...[...leaves].sort(byName).map((name) => {
+      const c = changes.get(prefix + name);
+      const mark = c ? (c.index === '?' ? '?' : TREE_MARKS[changeStatus(c)]) : undefined;
+      return { name, kind: 'file', ...(mark ? { change: mark } : {}) };
+    }),
+  ];
+  return entries.length > TREE_LIMIT
+    ? { entries: entries.slice(0, TREE_LIMIT), more: entries.length - TREE_LIMIT }
+    : { entries };
+}
+
 // ?raw=1: the file's bytes, for what the browser renders itself (the review panel's wireframes iframe and images).
 // Only HTML and image files, always with a sandboxing Content-Security-Policy: a wireframe may run scripts but has
 // no origin of its own, so it can't reach the UI's API or cookies.
@@ -735,6 +801,12 @@ function sendRaw(res, real) {
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/tasks', handler: () => collectTasks(app) },
+    {
+      // One folder of the checkout for the Files tab: ?dir=<repo-relative folder, empty for the root>.
+      method: 'GET',
+      path: '/api/files/tree',
+      handler: ({ url }) => treeListing(app.repo.root, url.searchParams.get('dir') ?? ''),
+    },
     {
       method: 'GET',
       path: '/api/file',

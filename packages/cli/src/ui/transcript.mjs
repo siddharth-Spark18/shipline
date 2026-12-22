@@ -1,6 +1,6 @@
 // Reads Claude's own session file so a reopened chat shows its history, terminal turns included, as chat-log entries.
 // Ported from the v1 hub (removed). Node 20+, no dependencies.
-import { closeSync, existsSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
@@ -12,7 +12,7 @@ import {
   capText,
   taskNotificationText,
 } from './chat-log.mjs';
-import { guardDenial, toolResultText } from './stream.mjs';
+import { guardDenial, isUsageLimit, toolResultText } from './stream.mjs';
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUMMARY_LIMIT = 200;
@@ -39,6 +39,16 @@ export function findTranscript(root, sessionId) {
     // No Claude projects dir: nothing to show.
   }
   return null;
+}
+
+// Deletes Claude's session file for `sessionId` and its <id>/ folder (sub-agents, tool results) under the project folder
+// of `root`: the direct path only, never a search (a scan could find another project's copy of a moved chat).
+export function deleteTranscript(root, sessionId) {
+  if (!SESSION_ID.test(sessionId)) return false;
+  const dir = path.join(projectsDir(), encodePath(root));
+  rmSync(path.join(dir, `${sessionId}.jsonl`), { force: true });
+  rmSync(path.join(dir, sessionId), { recursive: true, force: true });
+  return true;
 }
 
 // Changes when the session file does (size and mtime), or '' when there is none. A cached log built from the
@@ -78,6 +88,8 @@ export function* fileLines(file) {
   }
 }
 
+// Only `text` blocks count: the `document` blocks of a folderless chat's attached files are ignored on rebuild (the chips
+// come from the "Attached files" block in the text).
 function textOf(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -173,6 +185,14 @@ export function readEntries(
         if (entry.type === 'user') lastUser = at;
         return at;
       };
+      // Claude writes a usage limit into the session as a synthetic assistant message (`<synthetic>` model, the API-error
+      // flag). The chat's saved usage-limit record already shows it as a notice, so it is nothing here.
+      if (
+        e.type === 'assistant' &&
+        (e.isApiErrorMessage === true || e.message.model === '<synthetic>') &&
+        isUsageLimit(textOf(content))
+      )
+        continue;
       if (e.type === 'assistant' && Array.isArray(content)) {
         content.forEach((b, bi) => {
           if (!b) return;

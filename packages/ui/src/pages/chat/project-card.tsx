@@ -163,7 +163,7 @@ export function ProjectCard({
         <FolderPlusIcon className="size-4 shrink-0" aria-hidden />
         <span className="min-w-0 flex-1 truncate">Create a project</span>
         {counter && <span className="text-xs font-normal text-muted-foreground">{counter}</span>}
-        <Countdown expiresAt={prompt.expiresAt} outcome="Not now automatically" />
+        <Countdown expiresAt={prompt.expiresAt} outcome="Not now" />
       </div>
       <p className="text-sm text-muted-foreground">
         {reason ||

@@ -17,6 +17,7 @@ import {
   terminalApplied,
   writeMachineRules,
 } from '../machine.mjs';
+import { agentDescription, shippedAgents, shippedSkills } from '../install.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { textDiff } from './git.mjs';
 import { HttpError } from './http.mjs';
@@ -240,6 +241,15 @@ export function routes(app) {
 
   return [
     { method: 'GET', path: '/api/machine/settings', handler: () => getSettings() },
+    // Shipline's agents and skills with their descriptions: the app's plugin, the same for every project (no project needed).
+    {
+      method: 'GET',
+      path: '/api/machine/agents',
+      handler: () => ({
+        agents: shippedAgents().map((name) => ({ name, description: agentDescription(name) })),
+        skills: shippedSkills(),
+      }),
+    },
     {
       method: 'POST',
       path: '/api/machine/settings/preview',

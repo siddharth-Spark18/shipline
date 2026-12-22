@@ -1,12 +1,13 @@
 name: publish
 
-# Publishes @forgeyard/shipline to npm when a v<major>.<minor>.<patch> tag is pushed.
+# Publishes @forgeyard/shipline to npm when a cli-v<major>.<minor>.<patch> tag is pushed. (Plain v<...> tags are the desktop
+# app's: desktop.yml.)
 # Uses npm trusted publishing (OIDC, no token): the package's Settings → Trusted publishing on npmjs.com must name this
 # repo and this workflow file (publish.yml). Trusted publishing needs npm 11.5.1+, so this job runs on Node 24.
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - 'cli-v*.*.*'
 
 # One publish per tag at a time; a second run for the same tag waits instead of racing the first.
 concurrency:
@@ -14,7 +15,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The platforms the npm CLI supports beyond the PR checks (Linux, Node 22): Windows (where path bugs show up) and
+  # the newest supported Node. Run only here, before a CLI release; the desktop app is macOS-only.
+  platforms:
+    name: test (Node ${{ matrix.node }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 26 }
+          - { os: windows-latest, node: 22 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      # Windows: keep LF in the checkout so the fixtures and templates match byte for byte.
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          # No dependency cache in the release workflow (see the publish job).
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ./packages/cli test
+
   publish:
+    needs: platforms
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -52,8 +81,8 @@ jobs:
       - name: Tag must match the package version
         run: |
           version=$(node -p "require('./packages/cli/package.json').version")
-          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match packages/cli/package.json version v${version}" >&2
+          if [ "${GITHUB_REF_NAME}" != "cli-v${version}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match packages/cli/package.json version cli-v${version}" >&2
             exit 1
           fi
 

@@ -1,13 +1,28 @@
 import { useEffect, useState } from 'react';
-import { cn } from 'cn';
+import { cn } from '@/lib/cn';
 import { ClockIcon, CoinsIcon, UsersIcon } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useChatUsage } from '@/lib/queries';
 import { usageSessionHash } from '@/lib/routes';
-import type { ChatAgent } from '@/lib/types';
+import type { ChatAgent, UsageTotals } from '@/lib/types';
 import { cacheWrite, fmtCost, fmtTokens } from '@/lib/usage';
 import { toMs, type ChatResult } from '@/pages/chat/timeline';
 import { formatElapsed } from '@/pages/chat/working-indicator';
+
+/** The tooltip line under the cost: what the number is. */
+export const COST_NOTE = 'API-equivalent cost of every request in this chat, subagents included';
+
+/** The tokens of a chat as the details and the header's cost chip say them: in (new + cache reads + cache writes) and out. */
+export function tokenParts(t: UsageTotals) {
+  return {
+    inTokens: t.input + t.cacheRead + cacheWrite(t),
+    lines: [
+      `${fmtTokens(t.input)} new`,
+      `${fmtTokens(t.cacheRead)} cache read`,
+      `${fmtTokens(cacheWrite(t))} cache write`,
+    ],
+  };
+}
 
 /** "1 min 12 s", for a screen reader ("1m 12s" is read as letters). */
 export function spokenDuration(ms: number): string {
@@ -123,10 +138,7 @@ export function SessionDetails({
         <>
           <li className={item}>
             <CoinsIcon className={icon} aria-hidden />
-            <span
-              title="API-equivalent cost of every request in this chat, subagents included"
-              className="tabular-nums"
-            >
+            <span title={COST_NOTE} className="tabular-nums">
               <span className="sr-only">Cost </span>
               {fmtCost(t.costUsd)}
             </span>

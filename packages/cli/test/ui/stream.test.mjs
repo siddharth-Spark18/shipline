@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { FIXTURES } from '../helpers.mjs';
-import { classifyHookMessage, guardDenial, hookSystemMessage, initMcpServers, jiraServer, jiraStatus } from '../../src/ui/stream.mjs';
+import { classifyHookMessage, guardDenial, hookSystemMessage, initMcpServers, isUsageLimit, jiraServer, jiraStatus, parseUsageLimit } from '../../src/ui/stream.mjs';
 
 const REMINDER = 'Shipline reminder: the "Plan" stage isn\'t done yet (warn mode).';
 
@@ -165,5 +165,41 @@ describe('initMcpServers', () => {
     assert.equal(initMcpServers({ type: 'system', subtype: 'status', mcp_servers: list }), null);
     assert.equal(initMcpServers({ type: 'result', mcp_servers: list }), null);
     assert.equal(initMcpServers(null), null);
+  });
+});
+
+// Usage-limit text, in the forms seen: "<message>|<epoch seconds>" (older builds), and the 2026-12 real session-file text
+// "You've hit your 5-hour limit · resets 5:40pm (Asia/Calcutta)" (also "resets Dec 10 at 2:30am (zone)").
+describe('parseUsageLimit', () => {
+  const AT = Date.parse('2026-12-18T10:00:00Z'); // 15:30 in Asia/Calcutta
+
+  test('"<message>|<epoch>": the text without the epoch, resetAt from the epoch', () => {
+    const r = parseUsageLimit('Claude AI usage limit reached|1767225600', AT);
+    assert.deepEqual(r, { text: 'Claude AI usage limit reached', resetAt: '2026-01-01T00:00:00.000Z' });
+  });
+
+  test('"resets 5:40pm (Asia/Calcutta)": the next 5:40 pm in that zone after the time of the hit', () => {
+    const text = "You've hit your 5-hour limit · resets 5:40pm (Asia/Calcutta)";
+    assert.deepEqual(parseUsageLimit(text, AT), { text, resetAt: '2026-12-18T12:10:00.000Z' });
+    // 1:50pm has passed that day (it is 15:30 there): the next one is tomorrow's.
+    const early = "You've hit your 5-hour limit · resets 1:50pm (Asia/Calcutta)";
+    assert.equal(parseUsageLimit(early, AT).resetAt, '2026-12-19T08:20:00.000Z');
+  });
+
+  test('"resets Dec 20 at 2:30am (zone)" names the day', () => {
+    const text = "You've hit your weekly limit · resets Dec 20 at 2:30am (Asia/Calcutta)";
+    assert.equal(parseUsageLimit(text, AT).resetAt, '2026-12-19T21:00:00.000Z');
+  });
+
+  test('neither form: the text as it is and no resetAt', () => {
+    assert.deepEqual(parseUsageLimit("You've hit your usage limit.", AT), { text: "You've hit your usage limit.", resetAt: null });
+    // An unknown zone cannot be resolved.
+    assert.equal(parseUsageLimit('limit · resets 5pm (Not/AZone)', AT).resetAt, null);
+  });
+
+  test('the detector (one, shared with the chat log) knows both forms', () => {
+    assert.ok(isUsageLimit("You've hit your 5-hour limit · resets 5:40pm (Asia/Calcutta)"));
+    assert.ok(isUsageLimit('Claude AI usage limit reached|1767225600'));
+    assert.ok(!isUsageLimit('Done.'));
   });
 });

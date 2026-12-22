@@ -35,8 +35,8 @@ const RESERVED = new Set([
   'node_modules',
 ]);
 
-// What a folderless chat may not use: every tool that reads or changes files or runs commands. Image attachments travel
-// inside the user message, so they still work. Any other tool (the user's own MCP servers) still asks on a card.
+// What a folderless chat may not use: every tool that reads or changes files or runs commands. Image and file attachments
+// travel inside the user message, so they still work. Any other tool (the user's own MCP servers) still asks on a card.
 export const DENIED_TOOLS = [
   'Edit',
   'Write',
@@ -76,7 +76,7 @@ export function chatRoot(chatId) {
 }
 
 // The same path without creating anything (the folder may be gone).
-function chatRootPeek(chatId) {
+export function chatRootPeek(chatId) {
   let base = chatsDir();
   try {
     base = realpathSync(base);
@@ -129,20 +129,37 @@ export function createScratchChat() {
   return entry;
 }
 
-// The chat's title as a project chat's is made: the first message on one line, at most 60 characters.
-export const titleOf = (message) =>
+// The chat's title as a project chat's is made: the first message on one line, at most 60 characters. A message of
+// only files or images is titled `fallback` (the first file's name), else "Image".
+export const titleOf = (message, fallback) =>
   String(message ?? '')
     .replace(/\r\n|\r|\n/g, ' ')
     .trim()
-    .slice(0, TITLE_LIMIT) || 'Image';
+    .slice(0, TITLE_LIMIT) ||
+  String(fallback ?? '').slice(0, TITLE_LIMIT) ||
+  'Image';
 
 // Sets the title from the first message (a chat that already has one keeps it). -> the entry, or null when unknown.
-export function setScratchTitle(id, message) {
+export function setScratchTitle(id, message, fallback) {
   let found = null;
   writeList(
     listScratchChats().map((c) => {
       if (c.id !== id) return c;
-      found = c.title ? c : { ...c, title: titleOf(message) };
+      found = c.title ? c : { ...c, title: titleOf(message, fallback) };
+      return found;
+    }),
+  );
+  return found;
+}
+
+// Renames a folderless chat (an explicit title replaces the one made from its first message). -> the entry, or null when
+// unknown.
+export function renameScratchChat(id, title) {
+  let found = null;
+  writeList(
+    listScratchChats().map((c) => {
+      if (c.id !== id) return c;
+      found = { ...c, title };
       return found;
     }),
   );
@@ -207,7 +224,8 @@ export function checkProjectName(raw) {
 const SYSTEM_PROMPT = `# Shipline chat without a project folder
 
 This chat has no project folder. You can talk, search the web (WebSearch) and fetch pages (WebFetch), and you can look at
-images and files the user attaches to a message. You cannot read, edit or create files, and you cannot run commands.
+the images and files the user attaches to a message: they arrive inside the message itself, so there is nothing to open
+or read. You cannot read, edit or create files on disk, and you cannot run commands.
 
 When the user wants something built or planned in files (an app, a script, a document set, code changes), call the tool
 \`${REQUEST_PROJECT_TOOL}\` with \`{ "name": "<a short folder name for the project>", "reason": "<one sentence on why files are needed>" }\`.

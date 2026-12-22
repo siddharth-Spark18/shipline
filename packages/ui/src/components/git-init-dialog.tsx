@@ -34,6 +34,7 @@ export function GitInitDialog({
   dir,
   blocked = null,
   onInitialized,
+  onOpened,
   onChooseAnother,
   onCancel,
 }: {
@@ -41,8 +42,10 @@ export function GitInitDialog({
   dir: string | null;
   /** Set when git must not be started there: the dialog explains and offers another folder instead. */
   blocked?: InitBlocked | null;
-  /** Git was initialized in `dir`: open it again. */
-  onInitialized: (dir: string) => void;
+  /** Git was initialized in `dir`: open it again. May answer with the project it opened (null when it did not open). */
+  onInitialized: (dir: string) => void | Promise<{ repoId: string } | null>;
+  /** Called with the project once `onInitialized` opened it (the first-run flow waits for this to finish). */
+  onOpened?: (repoId: string) => void;
   onChooseAnother: () => void;
   onCancel: () => void;
 }) {
@@ -56,6 +59,11 @@ export function GitInitDialog({
     setBusy(false);
   };
 
+  const opened = async (folder: string) => {
+    const r = await onInitialized(folder);
+    if (r) onOpened?.(r.repoId);
+  };
+
   const run = async (given?: { name: string; email: string }) => {
     if (!dir) return;
     setBusy(true);
@@ -63,7 +71,7 @@ export function GitInitDialog({
     try {
       await api.gitInit(dir, given);
       reset();
-      onInitialized(dir);
+      await opened(dir);
     } catch (e) {
       if (e instanceof ApiError && e.code === 'git-identity') {
         setIdentity(identityFromDetails(e.details));
@@ -72,7 +80,7 @@ export function GitInitDialog({
       } else if (e instanceof ApiError && e.code === 'already-git') {
         // Someone made it a repository meanwhile: just open it.
         reset();
-        onInitialized(dir);
+        await opened(dir);
       } else setError(e instanceof Error ? e.message : "Couldn't set up git here. Try again.");
     } finally {
       setBusy(false);
@@ -120,7 +128,7 @@ export function GitInitDialog({
                   className="w-full justify-start font-mono text-xs"
                   onClick={() => {
                     reset();
-                    onInitialized(`${dir.replace(/[\\/]+$/, '')}/${rel}`);
+                    void opened(`${dir.replace(/[\\/]+$/, '')}/${rel}`);
                   }}
                 >
                   Open {rel}

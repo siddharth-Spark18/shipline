@@ -4,6 +4,15 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [4.1.0] - Unreleased
+
+Not released to npm yet: the desktop app 4.1.0 is released on its own `v4.1.0` tag, and the CLI now uses `cli-v<version>`
+tags. The version is bumped here because templates changed (`lib.mjs`, `run-hook.mjs`, `stage.mjs`).
+
+- Changed: `run-hook.mjs` does nothing in a chat the desktop app starts (`SHIPLINE_APP_CHAT=1`, not machine mode), so the
+  hooks committed in a repo no longer run next to the app's own. `stage.mjs` refuses to run there too. Neither changes
+  anything in a terminal.
+
 ## [4.0.0] - 2026-12-17
 
 The INTERFACE stays 3, and little changes for a repo that has Shipline committed: its files and the CLI's output are the

@@ -104,19 +104,19 @@ async function until(pred, ms = 8000) {
 }
 
 describe('the dev command, the save target and the hooks version', () => {
-  test('save target: machine.json for a machine repo, the app override in the app, config.yml in the browser UI', () => {
+  test('save target: machine.json for a machine repo, config.yml otherwise (4.1.0: the app has no override target)', () => {
     assert.equal(saveTargetOf(appOf({ mode: 'machine' })), 'machine');
     assert.equal(saveTargetOf(appOf({ mode: 'machine', desktop: true })), 'machine');
-    assert.equal(saveTargetOf(appOf({ desktop: true })), 'app');
+    assert.equal(saveTargetOf(appOf({ desktop: true })), 'config');
     assert.equal(saveTargetOf(appOf()), 'config');
   });
 
-  test('the override wins in the app only, and removing it falls back to the config', () => {
+  test('the override file is only read by the migration: no app or browser UI reads it for the dev command (4.1.0)', () => {
     writeDevOverride(dir, '  npm run serve  ');
     try {
       assert.equal(readDevOverride(dir), 'npm run serve');
-      assert.equal(devCommandOf(appOf({ dev: 'vite', desktop: true })), 'npm run serve');
-      assert.equal(devCommandOf(appOf({ dev: 'vite' })), 'vite', 'the browser UI ignores the override');
+      assert.equal(devCommandOf(appOf({ dev: 'vite', desktop: true })), 'vite');
+      assert.equal(devCommandOf(appOf({ dev: 'vite' })), 'vite');
     } finally {
       writeDevOverride(dir, '');
     }
@@ -162,14 +162,14 @@ describe('autoDev', () => {
   });
 
   test('no dev command: asks once in-app with a guess and the save target, starts nothing', async () => {
-    const { events, ctx } = ctxOf(appOf({ desktop: true }));
+    const { events, ctx } = ctxOf(appOf({ mode: 'machine', desktop: true }));
     const chat = chatOf();
     await autoDev(ctx, chat, bash('npm run dev', 'tu-need'));
     const need = events.find((e) => e.kind === 'dev-command-needed');
     assert.ok(need, JSON.stringify(events));
     assert.equal(need.chatId, chat.id);
     assert.equal(need.toolUseId, 'tu-need');
-    assert.equal(need.saveTarget, 'app');
+    assert.equal(need.saveTarget, 'machine');
     assert.equal(typeof need.guess, 'string');
     assert.equal(status(chat.id).state, 'stopped');
   });

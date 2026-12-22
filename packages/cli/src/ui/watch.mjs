@@ -79,7 +79,17 @@ export async function watchRepo(root, onChange, opts = {}) {
     }, DEBOUNCE_MS);
   };
 
-  const bases = () => (opts.taskBases ? opts.taskBases() : []);
+  // The task folders to watch. Finding them can fail (the store can't be created, say): the rest is still watched, and
+  // an error here must never escape a watcher or timer callback and take the server down.
+  const bases = () => {
+    if (!opts.taskBases) return [];
+    try {
+      return opts.taskBases();
+    } catch (e) {
+      log('watch-bases-failed', { message: e && e.message });
+      return [];
+    }
+  };
 
   let gitDir = null;
   try {

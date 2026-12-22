@@ -25,6 +25,7 @@ jobs:
     outputs:
       code: ${{ steps.files.outputs.code }}
       app: ${{ steps.files.outputs.app }}
+      hooks: ${{ steps.files.outputs.hooks }}
     steps:
       - id: files
         env:
@@ -41,6 +42,12 @@ jobs:
             echo "app=true" >> "$GITHUB_OUTPUT"
           else
             echo "app=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The hook scripts and what writes or tests them: run on Windows too (teammates in a terminal may be on Windows).
+          if printf '%s\n' "$files" | grep -qE '^(packages/cli/templates/shipline/bin/|packages/cli/templates/settings-hooks\.json$|packages/cli/src/(install|upgrade)\.mjs$|packages/cli/test/(windows\.test|helpers)\.mjs$|\.github/workflows/cli\.yml$)'; then
+            echo "hooks=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hooks=false" >> "$GITHUB_OUTPUT"
           fi
 
   # The server and UI tests on Linux, Node 22 (the oldest supported Node; the app ships its own). The UI typecheck,
@@ -114,11 +121,38 @@ jobs:
       - run: '"$SHIPLINE_TEST_HOOK_NODE" --version && node --version && node scripts/run-tests.mjs hooks'
         working-directory: packages/cli
 
+  # The non-UI suite (test/*.test.mjs) on Windows, with every vendored hook script on Node 18, like hooks-node18. Only
+  # when a PR changes the hook scripts or what writes or tests them (it takes several minutes on Windows).
+  hooks-windows:
+    name: hooks (Node 18, windows-latest)
+    needs: changes
+    if: needs.changes.outputs.hooks == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep LF in the checkout so the fixtures and templates match byte for byte (before checkout).
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 18
+      # A Windows path (C:\...) for spawnSync, not Git Bash's /c/... form.
+      - run: echo "SHIPLINE_TEST_HOOK_NODE=$(cygpath -w "$(command -v node)")" >> "$GITHUB_ENV" && node --version
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - run: '"$SHIPLINE_TEST_HOOK_NODE" --version && node --version && node scripts/run-tests.mjs hooks'
+        working-directory: packages/cli
+
   # The one required status check (main's ruleset): passes when the tests and the app job passed or were skipped,
   # fails when any test job failed or was cancelled.
   ci:
     if: always()
-    needs: [changes, test, hooks-node18, app]
+    needs: [changes, test, hooks-node18, hooks-windows, app]
     runs-on: ubuntu-latest
     steps:
       - run: |
@@ -126,4 +160,5 @@ jobs:
           [ "${{ needs.changes.result }}" = success ] || exit 1
           case "${{ needs.test.result }}" in success|skipped) ;; *) exit 1 ;; esac
           case "${{ needs.hooks-node18.result }}" in success|skipped) ;; *) exit 1 ;; esac
+          case "${{ needs.hooks-windows.result }}" in success|skipped) ;; *) exit 1 ;; esac
           case "${{ needs.app.result }}" in success|skipped) ;; *) exit 1 ;; esac

@@ -1,6 +1,6 @@
 # Changelog
 
-## [4.1.0] - Unreleased
+## [4.1.0] - 2026-12-22
 
 - Fixed: `npm start` (and the other `start` forms) counts as starting the dev server only when the repo's `start` script runs a dev server or is the saved dev command. A CLI or script repo's `npm start` is no longer denied or moved to Preview.
 - Fixed: pressing Create on a project card no longer waits about 72 s when the card's id is out of date.

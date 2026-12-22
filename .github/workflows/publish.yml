@@ -15,7 +15,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The platforms the npm CLI supports beyond the PR checks (Linux, Node 22): Windows (where path bugs show up) and
+  # the newest supported Node. Run only here, before a CLI release; the desktop app is macOS-only.
+  platforms:
+    name: test (Node ${{ matrix.node }}, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 26 }
+          - { os: windows-latest, node: 22 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      # Windows: keep LF in the checkout so the fixtures and templates match byte for byte.
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          # No dependency cache in the release workflow (see the publish job).
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ./packages/cli test
+
   publish:
+    needs: platforms
     runs-on: ubuntu-latest
     permissions:
       contents: read

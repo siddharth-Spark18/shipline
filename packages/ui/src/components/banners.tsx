@@ -30,11 +30,11 @@ export const STATE_LABEL: Record<ProjectState, string | null> = {
 
 // A repo on an older 1.x interface than this UI (none yet: 1.0 is interface 1).
 const UPGRADE_TEXT =
-  'This repo was set up with an older Shipline. Run `npx @forgeyard/shipline upgrade` to update it (or `upgrade --all` for every repo).';
+  'This repo was set up with an older Shipline. Choose Update it, or Update workflow… on All projects.';
 
 // Fallback only: the server sends the pre-1.0 text in status.versionMessage (shared with `upgrade`).
 const PRE_ONE_TEXT =
-  'This repo was set up with a pre-1.0 Shipline. Run `npx @forgeyard/shipline uninstall --yes` then `init`; task data in ~/.shipline is kept.';
+  'This repo was set up with a pre-1.0 Shipline. Choose Update workflow… on All projects; task data in ~/.shipline is kept.';
 
 const TITLES: Record<BannerKind, string> = {
   version: 'Shipline version',
@@ -66,7 +66,7 @@ export function versionBanner(status: Status | undefined): BannerEvent | null {
   return {
     id: 'version',
     kind: 'version',
-    text: `This repo was set up with Shipline ${repoPackage(status)}. Run \`npx @forgeyard/shipline@${status.repoVersion.package ?? '<version>'} ui\`. Saving is disabled; the Tasks tab is read-only.`,
+    text: `This repo was set up with Shipline ${repoPackage(status)}, newer than this app. Update the Shipline app. Saving is disabled; the Tasks tab is read-only.`,
   };
 }
 
@@ -243,7 +243,7 @@ function healthText(
 ) {
   const current = h.version?.package ?? 'an unknown version';
   if (h.state === 'ok' && h.upgradeAvailable)
-    return `This repo has Shipline ${current}; ${h.uiVersion} is available. Run \`npx @forgeyard/shipline upgrade --dir ${h.root}\`, or \`upgrade --all\` for every repo.`;
+    return `This repo has Shipline ${current}; ${h.uiVersion} is available. Choose Update it, or Update workflow… on All projects.`;
   if (h.state !== 'ok') return h.message;
   return null;
 }

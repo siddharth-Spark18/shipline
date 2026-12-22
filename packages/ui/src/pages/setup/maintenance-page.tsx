@@ -213,7 +213,7 @@ function ProjectsSection() {
               </Button>
             </>
           ) : (
-            <p>No projects yet. Run `shipline init` or `shipline ui` in a repo.</p>
+            <p>No projects yet. Open a folder in the Shipline app on your Mac.</p>
           )}
         </div>
       ) : (
@@ -249,7 +249,7 @@ function ProjectsSection() {
             <DialogDescription>
               {isDesktop()
                 ? 'The folder and its task data stay. Open the folder again to add it back.'
-                : 'The folder and its task data stay. Run `shipline ui` in it again to add it back.'}
+                : 'The folder and its task data stay. Open it again in the Shipline app to add it back.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

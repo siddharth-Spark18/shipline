@@ -195,6 +195,9 @@ function exportRules() {
   };
   swap(shQuote(p.stage), 'node .shipline/bin/stage.mjs');
   swap(p.stage, 'node .shipline/bin/stage.mjs');
+  swap(shQuote(p.qaRun), 'node .shipline/bin/qa-run.mjs');
+  swap(p.qaRun, 'node .shipline/bin/qa-run.mjs');
+  swap(`${p.security}/`, '.claude/skills/shipline-workflow/security/');
   swap(p.rules, RULES_PATH);
   swap(p.config, CONFIG_PATH);
   swap(`${p.bin}/`, '.shipline/bin/');

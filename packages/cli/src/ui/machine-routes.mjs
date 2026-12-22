@@ -2,7 +2,7 @@
 // own commands and terminal toggle. All are server-wide (not under /api/repos/:id) and
 // use the normal session auth. Node 22+, no dependencies.
 import crypto from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import {
   LOCAL_SETTINGS,
@@ -62,7 +62,17 @@ export function routes(app) {
 
   const rulesOf = () => {
     const raw = readText(machinePaths().rules);
-    return { kind: 'rules', raw, hash: raw === null ? null : sha256(raw) };
+    return { kind: 'rules', raw, hash: raw === null ? null : sha256(raw), notice: noticeOf() };
+  };
+
+  // Set while rules-notice.json exists: 4.2.0 merged its new step rules into the user's edited rules.md.
+  const noticeOf = () => {
+    try {
+      const n = JSON.parse(readFileSync(machinePaths().rulesNotice, 'utf8'));
+      return isObj(n) && typeof n.version === 'string' ? { version: n.version } : null;
+    } catch {
+      return null;
+    }
   };
 
   // GET /api/machine/settings
@@ -124,6 +134,11 @@ export function routes(app) {
 
   // PUT /api/machine/settings: the hashes are all checked before the first write.
   async function saveSettings(body) {
+    // dismissNotice: true removes the rules notice; the other fields are then optional.
+    if (isObj(body) && body.dismissNotice === true) {
+      rmSync(machinePaths().rulesNotice, { force: true });
+      if (!Array.isArray(body.files) || body.files.length === 0) return { written: [] };
+    }
     const parts = split(body);
     let rules = null;
     if (parts.rules) {

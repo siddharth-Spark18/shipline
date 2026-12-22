@@ -28,6 +28,9 @@ importers:
       '@forgeyard/shipline':
         specifier: workspace:*
         version: link:../cli
+      playwright-core:
+        specifier: ^1.65.2
+        version: 1.65.2
     devDependencies:
       electron:
         specifier: 45.7.0

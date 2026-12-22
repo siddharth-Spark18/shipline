@@ -194,18 +194,6 @@ export function unregisterProjects(rootsOrIds) {
   return removed;
 }
 
-// `relink`: the repo moved from oldRoot to newRoot. Drops the old entry and adds the new one (keeping `addedAt`).
-export function relinkProject(oldRoot, newRoot) {
-  const oldId = projectId(oldRoot);
-  const fresh = entryFor(newRoot);
-  update((projects) => {
-    const old = projects.find((p) => p.id === oldId);
-    const prev = projects.find((p) => p.id === fresh.id);
-    const entry = { ...fresh, addedAt: (prev && prev.addedAt) || (old && old.addedAt) || fresh.addedAt };
-    return [...projects.filter((p) => p.id !== oldId && p.id !== fresh.id), entry].sort((a, b) => a.root.localeCompare(b.root));
-  });
-}
-
 // A registry that can't be written is a warning, never a failed command.
 export function registerQuietly(root, warn = (m) => console.warn(m)) {
   try {

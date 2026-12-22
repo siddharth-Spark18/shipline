@@ -17,10 +17,9 @@ import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  findRoot, loadConfig, readSession, readStdinJson, stateDir, storeDir, shiplineHome, isInside, listOpenTasks,
-  currentBranch, safeId, out, failOpen, parseCommand, makeMatchCtx, matchRailTier, matchInstallPackages, bashWriteTargets,
-  resolveTarget, repoRelative, globMatches, globNamesCredential, credentialTier, defaultConfig, touchOwner, writeJson,
-  decisionPath, railReason, RAIL_IDS, isDevCommand, devServerFor,
+  findRoot, loadConfig, readSession, readStdinJson, stateDir, storeDir, isInside, listOpenTasks,
+  currentBranch, safeId, out, failOpen, defaultConfig, touchOwner, writeJson,
+  decisionPath, isDevCommand, devServerFor, FILE_TOOLS, STORE_DENY, bashReachesProgress, railDecisions,
 } from './lib.mjs';
 
 const DEV_WAIT_MS = () => {
@@ -39,11 +38,6 @@ async function waitForDevServer(root) {
     await new Promise((resolve) => setTimeout(resolve, Math.min(500, left)));
   }
 }
-
-const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-
-const STORE_DENY =
-  'Shipline: progress and approvals can only change through `stage.mjs` and your answers to its questions.';
 
 // Set when config.yml can't be read: added as the system message to everything this hook prints.
 let configWarning = null;
@@ -111,26 +105,6 @@ function isProtectedStorePath(store, file) {
   return false;
 }
 
-// Does this Bash command text reach the store's progress files or run the recorder?
-function bashReachesProgress(command, store) {
-  if (/record-answer\.mjs/.test(command)) return true;
-  const flat = command.replace(/\\/g, '/');
-  const storeFwd = store.replace(/\\/g, '/');
-  const mentionsStore = [command, flat].some(
-    (c) =>
-      c.includes(store) ||
-      c.includes(storeFwd) ||
-      c.includes(shiplineHome().replace(/\\/g, '/')) ||
-      c.includes('~/.shipline') ||
-      c.includes('$HOME/.shipline') ||
-      c.includes('${HOME}/.shipline') ||
-      c.includes('$SHIPLINE_HOME') ||
-      c.includes('${SHIPLINE_HOME}') ||
-      c.includes('%SHIPLINE_HOME%'),
-  );
-  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /\/state\//.test(flat));
-}
-
 const ask = (reason, meta) => {
   if (NON_INTERACTIVE()) {
     deny(`${reason} (non-interactive run: this needs a developer's approval)`, meta);
@@ -139,71 +113,6 @@ const ask = (reason, meta) => {
   recordDecision('ask', reason, meta);
   emit({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: reason } });
 };
-
-// Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).
-// Claude Code's own worktrees (.claude/worktrees/**) hold ordinary repo files, not configuration.
-const isAgentConfigPath = (rel) =>
-  (/^(\.claude|\.shipline)(\/|$)/i.test(rel) && !/^\.claude\/worktrees(\/|$)/i.test(rel)) || /^(CLAUDE\.md|\.mcp\.json)$/i.test(rel);
-
-// The guardrails for one tool call: { deny, ask } (the first reason of each, or null). A rail set to `off` is skipped.
-function railDecisions(input, root, cfg) {
-  const tool = String(input.tool_name || '');
-  const ti = input.tool_input || {};
-  const ctx = makeMatchCtx(root, input.cwd || root, cfg);
-  ctx.commandText = tool === 'Bash' ? ti.command : '';
-  const denies = [];
-  const asks = [];
-  // soft: a finding that always asks, even for a rail set to deny (env consumers, `.env.<name>` reads).
-  const raise = (id, what, soft = false) => (cfg.rails[id] === 'deny' && !soft ? denies : asks).push({ text: railReason(id, what, soft ? 'ask' : cfg.rails[id]), kind: 'rail', id });
-  const on = (id) => cfg.rails[id] !== 'off';
-  const protectedPath = (rel) => {
-    if (isAgentConfigPath(rel)) {
-      if (on('agent_config')) raise('agent_config', `${rel} is Claude Code or Shipline configuration`);
-    } else if (cfg.protected_paths.some((g) => globMatches(g, rel) || globMatches(g, `${rel}/`))) {
-      const g = cfg.protected_paths.find((x) => globMatches(x, rel) || globMatches(x, `${rel}/`));
-      asks.push({ text: `Shipline: ${rel} is protected in this repo (protected_paths in .shipline/config.yml)`, kind: 'protected', id: g });
-    }
-  };
-
-  if (FILE_TOOLS.has(tool)) {
-    const p = ti.file_path || ti.notebook_path;
-    if (typeof p === 'string' && p) {
-      const rel = repoRelative(root, resolveTarget(ctx, null, p));
-      if (rel !== null) protectedPath(rel);
-    }
-  } else if (tool === 'Read') {
-    const p = ti.file_path;
-    const tier = typeof p === 'string' && p ? credentialTier(p, ctx, null) : null;
-    if (on('read_credentials') && tier) raise('read_credentials', `${p} holds credentials`, tier === 'ask');
-  } else if (tool === 'Grep') {
-    // Searching a credential file prints its lines: Grep goes through the same rail as Read.
-    if (on('read_credentials')) {
-      const tier = typeof ti.path === 'string' && ti.path ? credentialTier(ti.path, ctx, null) : null;
-      if (tier) raise('read_credentials', `${ti.path} holds credentials`, tier === 'ask');
-      else if (typeof ti.glob === 'string' && globNamesCredential(ti.glob)) raise('read_credentials', `the glob ${ti.glob} names credential files`, true);
-    }
-  } else if (tool === 'Bash' && typeof ti.command === 'string') {
-    const parts = parseCommand(ti.command);
-    for (const id of RAIL_IDS) {
-      if (!on(id)) continue;
-      if (id === 'install_packages') {
-        // One reason for the whole command, listing every package a chain fetches.
-        const what = matchInstallPackages(parts, ctx);
-        if (what) raise(id, what);
-        continue;
-      }
-      for (const part of parts) {
-        const hit = matchRailTier(part, id, ctx);
-        if (hit) {
-          raise(id, hit.what, hit.ask);
-          break;
-        }
-      }
-    }
-    for (const t of bashWriteTargets(parts, ctx)) if (!path.isAbsolute(t)) protectedPath(t);
-  }
-  return { deny: denies[0] || null, ask: asks[0] || null };  // each { text, kind, id }
-}
 
 // A session with no task: warn once if the branch belongs to an unfinished task. Only for an edit: a read, the
 // workflow Skill or `stage.mjs start` itself comes before the session has had a chance to track the task. Never

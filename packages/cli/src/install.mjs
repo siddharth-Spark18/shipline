@@ -217,7 +217,7 @@ export function nextSteps() {
     'Next step',
     '  Commit the setup (git add .shipline .claude CLAUDE.md && git commit -m "Add Shipline"), open Claude Code in this folder (`claude`)',
     '  and trust it when asked, so the hooks run, then ask for a change: Shipline guides it along the standard path.',
-    '  To tailor the rules to this repo, run /shipline-setup in Claude Code (or `npx @forgeyard/shipline ui`, then Setup).',
+    '  To tailor the rules to this repo, run /shipline-setup in Claude Code (or Setup in the Shipline app).',
   ];
 }
 

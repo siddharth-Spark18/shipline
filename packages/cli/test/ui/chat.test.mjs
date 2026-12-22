@@ -996,7 +996,7 @@ describe('a pre-1.0 repo', () => {
     try {
       legacyUi = await startUi(legacy);
       const message =
-        'This repo was set up with a pre-1.0 Shipline (0.14.0). Run `npx @forgeyard/shipline uninstall --yes` then `init`; task data in ~/.shipline is kept.';
+        'This repo was set up with a pre-1.0 Shipline (0.14.0). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept.';
       const listed = (await api(legacyUi, 'GET', '/api/projects')).json.find(
         (x) => x.id === legacyUi.repoId,
       );

@@ -45,7 +45,7 @@ export function semverGt(a, b) {
 
 // A repo set up with a Shipline before 1.0: its VERSION names a package below 1.0.0, names none, or is missing or
 // unreadable (readRepoVersion's { legacy: true }). 1.0 is the first version with an upgrade path, so such a repo starts
-// over: uninstall, then init. Used by `upgrade` and the UI.
+// over: update the workflow in the app. Used by `upgrade` and the UI.
 export function isPreOne(version) {
   return !version || Boolean(version.legacy) || !version.package || semverGt('1.0.0', version.package);
 }
@@ -53,7 +53,7 @@ export function isPreOne(version) {
 // The guidance for a pre-1.0 repo, shared by `upgrade`'s refusal and the UI.
 export function preOneMessage(version) {
   const v = version && version.package ? version.package : 'unknown version';
-  return `This repo was set up with a pre-1.0 Shipline (${v}). Run \`npx @forgeyard/shipline uninstall --yes\` then \`init\`; task data in ~/.shipline is kept.`;
+  return `This repo was set up with a pre-1.0 Shipline (${v}). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept.`;
 }
 
 // repo and ui are interface numbers or { interface } objects.

@@ -1,17 +1,7 @@
 import type { StepStatus, TaskAnswers, TaskStep } from '@/lib/types';
 
-/** The nine steps of the standard path, in order (the ids `stage.mjs step` takes). */
-export const STEP_IDS = [
-  'understand',
-  'explore',
-  'plan',
-  'build',
-  'test',
-  'verify',
-  'review',
-  'pr',
-  'followup',
-] as const;
+/** The six steps of the standard path, in order (the ids `stage.mjs step` takes). */
+export const STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup'] as const;
 
 export const STATUS_LABEL: Record<StepStatus, string> = {
   pending: 'Pending',
@@ -25,7 +15,7 @@ export function currentStep(steps: readonly TaskStep[] | null | undefined): Task
   return steps?.find((s) => s.status === 'current');
 }
 
-/** "3 of 9 steps done": done and skipped steps count as behind the task. */
+/** "3 of 6 steps done": done and skipped steps count as behind the task. */
 export function stepProgress(steps: readonly { status: StepStatus }[]): string {
   const behind = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
   return `${behind} of ${steps.length} steps`;

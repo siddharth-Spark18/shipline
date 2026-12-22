@@ -3,7 +3,10 @@
 // repos using it (repos.json) and each repo's own machine data (machine.json in its store), and plans the optional
 // terminal toggle. Node 22+, no dependencies.
 //
-//   <machine>/config.yml, rules.md       the one global config and project rules (yours: kept across launches)
+//   <machine>/config.yml, rules.md       the one global config and project rules (yours: kept across launches; an edited rules.md
+//                                        written for the nine-step path is merged into the new one once, with rules-notice.json)
+//   <machine>/security/                  the security rule files (core, stacks, appsec checklist, requirements): replaced on a
+//                                        launch while unedited, kept once edited
 //   <machine>/bin/                       the hook scripts (rendered copies of templates/shipline/bin) and the sh wrappers
 //   <machine>/plugin/                    the Claude Code plugin `shipline` (agents and skills)
 //   <machine>/.claude-plugin/            the local marketplace that lists plugin/ (for the terminal toggle)
@@ -25,7 +28,9 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, templateSettings } from './hashes.mjs';
+import { fileURLToPath } from 'node:url';
+import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, sha256, templateSettings } from './hashes.mjs';
+import { mergeRules } from './rules-migration.mjs';
 import { detectCommands } from './detect-commands.mjs';
 import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
@@ -55,6 +60,9 @@ export function machinePaths() {
     bin: path.join(dir, 'bin'),
     runHook: path.join(dir, 'bin', 'run-hook'),
     stage: path.join(dir, 'bin', 'stage'),
+    qaRun: path.join(dir, 'bin', 'qa-run'),
+    security: path.join(dir, 'security'),
+    rulesNotice: path.join(dir, 'rules-notice.json'),
     plugin: path.join(dir, 'plugin'),
     marketplace: dir,
     marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
@@ -87,8 +95,17 @@ const jsEscape = (t) => t.replace(/[\\'"`$]/g, (c) => `\\${c}`);
 
 const AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
 
+// The committed-repo wording of the templates' hook messages (run-hook.mjs, stage.mjs), which the app words for itself.
+const UPDATE_HINT =
+  "Update the workflow from the Shipline desktop app \\(All projects, the repo's ⋯ menu, Update workflow…\\), or ask whoever added Shipline to this repo to update it";
+const UPDATE_RE_CRASH = new RegExp(`${UPDATE_HINT}, or fix \\.shipline/bin\\.`, 'g');
+const UPDATE_RE = new RegExp(UPDATE_HINT, 'g');
+const SETUP_RE =
+  /Set the repo up from the Shipline desktop app \(Commit workflow to repo\), or ask whoever added Shipline to this repo to do it/g;
 // Rewrites text written for a committed repo (the templates) for the machine setup. The replacement table, in order:
-//   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run)
+//   0. the hook messages' committed-repo wording ("Update the workflow from the Shipline desktop app...") -> app-side wording
+//   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run); `qa-run.mjs` likewise
+//      `.claude/skills/shipline-workflow/security/`    -> <machine>/security/
 //   2. `.claude/skills/shipline-workflow/rules.md`     -> <machine>/rules.md
 //   3. `.shipline/config.yml`                          -> <machine>/config.yml
 //   4. `.shipline/bin/` (and a bare `.shipline/bin`)    -> <machine>/bin/
@@ -106,11 +123,15 @@ export function renderMachineText(text, { code = false } = {}) {
   };
   // The store lives under this app's own data folder, not under ~/.shipline (the hook scripts keep their own literal).
   if (!code) rep(/~\/\.shipline(?![\w-])/g, homeForModel());
+  // The committed-repo wording becomes the app-side wording; before the path rewrites below.
+  rep(UPDATE_RE_CRASH, 'Open the Shipline app once to repair the setup.');
+  rep(UPDATE_RE, 'Update the Shipline app');
+  rep(SETUP_RE, 'Open the Shipline app once to repair the setup');
   rep(/node \.shipline\/bin\/stage\.mjs/g, fit(shQuote(p.stage)));
+  rep(/node \.shipline\/bin\/qa-run\.mjs/g, fit(shQuote(p.qaRun)));
+  rep(/\.claude\/skills\/shipline-workflow\/security\//g, fit(`${p.security}/`));
   rep(/\.claude\/skills\/shipline-workflow\/rules\.md/g, fit(p.rules));
   rep(/\.shipline\/config\.yml/g, fit(p.config));
-  rep(/run \\?`npx @forgeyard\/shipline upgrade\\?` or fix \.shipline\/bin/g, 'open the Shipline app once to repair the setup');
-  rep(/Run \\?`npx @forgeyard\/shipline upgrade\\?`\./g, 'Update the Shipline app.');
   rep(/\.shipline\/bin\//g, fit(`${p.bin}/`));
   rep(/\.shipline\/bin(?![\w/])/g, fit(p.bin));
   rep(/Config lives in `\.shipline\/` \(config\.yml\)/g, fit(`Config lives in \`${p.dir}/\` (config.yml)`));
@@ -132,8 +153,8 @@ export function renderSystemPrompt() {
   let text = claudeMdSection()
     .replace(/<!-- shipline:(start|end) -->\n?/g, '')
     .replace('This repo uses Shipline:', 'Shipline is set up on this machine (nothing is installed in this repo):')
-    .replace(' or `npx @forgeyard/shipline ui`', ' or the Shipline app (Setup)')
-    .replace(' The hooks need Node 18+; the `shipline` CLI and UI need Node 22+.', '');
+    .replace(" or the Shipline desktop app's Settings", ' or the Shipline app (Setup)')
+    .replace(' The hooks need Node 18+.', '');
   text = renderMachineText(text);
   return (
     text.trimEnd() +
@@ -161,13 +182,77 @@ export function renderSettings() {
   const allow = t.permissions.allow.map((r) =>
     r === 'Bash(node .shipline/bin/stage.mjs:*)'
       ? `Bash(${shQuote(p.stage)}:*)`
-      : r.replace(/^(Read|Edit)\(~\/\.shipline\/\*\*\)$/, (_m, tool) => `${tool}(${homeForRule()}/**)`),
+      : r === 'Bash(node .shipline/bin/qa-run.mjs:*)'
+        ? `Bash(${shQuote(p.qaRun)}:*)`
+        : r.replace(/^(Read|Edit)\(~\/\.shipline\/\*\*\)$/, (_m, tool) => `${tool}(${homeForRule()}/**)`),
   );
   return { permissions: { allow }, hooks };
 }
 
 // True for a hook entry that the machine settings added (it calls the run-hook wrapper).
 const isMachineHookEntry = (entry) => JSON.stringify(entry).includes(machinePaths().runHook);
+
+// ---------- rules.md and the security files: written once, then kept or moved on ----------
+
+const SECURITY_SRC = path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'security');
+const RELEASED = path.join(path.dirname(fileURLToPath(import.meta.url)), 'released');
+const OLD_RULES_HEADINGS = /^##[ \t]+(Explore|Test|Self-review)[ \t]*$/m;
+
+const readText = (file) => {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+const securityFileNames = () => (existsSync(SECURITY_SRC) ? readdirSync(SECURITY_SRC).filter((n) => n.endsWith('.md')).sort() : []);
+
+// rules.md: written when missing. A file written for the nine-step path (4.0.0 and 4.1.0 wrote the 3.1.0 text) becomes the new
+// one when it is unedited; when it was edited, its edits are merged into the new one (marked "(review)") and
+// rules-notice.json tells Settings to show a notice until it is dismissed. Anything else is the user's and stays.
+function syncMachineRules(p) {
+  const shipped = renderMachineText(
+    readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'),
+  );
+  const cur = readText(p.rules);
+  if (cur === null) {
+    writeIfMissing(p.rules, shipped);
+    return;
+  }
+  if (cur === shipped) return;
+  const previous = (readText(p.version) || '').trim();
+  const oldVersion = previous !== '' && semverGt('4.2.0', previous);
+  if (!oldVersion && !OLD_RULES_HEADINGS.test(cur)) return;
+  const old = renderMachineText(readFileSync(path.join(RELEASED, 'rules-3.1.0.md'), 'utf8'));
+  const r = mergeRules(cur, old, shipped);
+  writeIfChanged(p.rules, r.text);
+  if (r.merged) writeIfChanged(p.rulesNotice, JSON.stringify({ version: '4.2.0', at: new Date().toISOString() }) + '\n');
+}
+
+// <machine>/security/*.md: the shipped files worded for the machine. Written when missing; on a later launch replaced when
+// the file is still what was written last time (.shipped.json holds the hash), kept when edited.
+function syncSecurityFiles(p) {
+  const recordFile = path.join(p.security, '.shipped.json');
+  let record = {};
+  try {
+    record = JSON.parse(readFileSync(recordFile, 'utf8')) || {};
+  } catch {
+    record = {};
+  }
+  const next = {};
+  for (const name of securityFileNames()) {
+    const target = path.join(p.security, name);
+    const shipped = renderMachineText(readFileSync(path.join(SECURITY_SRC, name), 'utf8'));
+    const cur = readText(target);
+    if (cur === null) writeIfMissing(target, shipped);
+    else if (cur !== shipped && record[name] && sha256(cur) === record[name]) writeIfChanged(target, shipped);
+    const now = readText(target);
+    // Unedited (the shipped text, or the text written last time): remember it. Edited: forget, so it stays the user's.
+    if (now === shipped || (record[name] && sha256(now) === record[name])) next[name] = sha256(now);
+  }
+  if (Object.keys(next).length || existsSync(recordFile)) writeIfChanged(recordFile, JSON.stringify(next, null, 2) + '\n');
+}
 
 // ---------- writing ----------
 
@@ -215,12 +300,12 @@ const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function wrapper({ runtime, script, missing }) {
   return `#!/bin/sh
-# Written by Shipline (the app, or \`shipline ui\`) on every launch. Do not edit.
+# Written by Shipline (the Shipline app) on every launch. Do not edit.
 APP=${sh(runtime)}
 if [ ! -x "$APP" ]; then
 ${missing}
 fi
-# SHIPLINE_HOME: the hooks use the store of the app (or \`shipline ui\`) that wrote this wrapper.
+# SHIPLINE_HOME: the hooks use the store of the app that wrote this wrapper.
 ELECTRON_RUN_AS_NODE=1 SHIPLINE_MACHINE=1 SHIPLINE_HOME=${sh(shiplineHome())} exec "$APP" ${sh(script)} "$@"
 `;
 }
@@ -251,12 +336,8 @@ export function materializeMachineSetup({ runtime }) {
 
   // The user's files.
   writeIfMissing(p.config, machineConfigText());
-  writeIfMissing(
-    p.rules,
-    renderMachineText(
-      readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'),
-    ),
-  );
+  syncMachineRules(p);
+  syncSecurityFiles(p);
 
   // bin/: the hook scripts and the wrappers.
   const binSrc = path.join(TEMPLATES, 'shipline', 'bin');
@@ -275,6 +356,11 @@ export function materializeMachineSetup({ runtime }) {
   writeIfChanged(
     p.stage,
     wrapper({ runtime, script: path.join(p.bin, 'stage.mjs'), missing: STAGE_MISSING }),
+    0o755,
+  );
+  writeIfChanged(
+    p.qaRun,
+    wrapper({ runtime, script: path.join(p.bin, 'qa-run.mjs'), missing: STAGE_MISSING }),
     0o755,
   );
 
@@ -297,6 +383,11 @@ export function materializeMachineSetup({ runtime }) {
     plugin[rel] = renderMachineText(readFileSync(path.join(claude, rel), 'utf8'));
   }
   plugin['skills/shipline-workflow/rules.md'] = readFileSync(p.rules, 'utf8');
+  // The security files are the machine's own copies (edited or not), like rules.md.
+  for (const name of securityFileNames()) {
+    const mine = readText(path.join(p.security, name));
+    if (mine !== null) plugin[`skills/shipline-workflow/security/${name}`] = mine;
+  }
   syncDir(p.plugin, plugin);
 
   writeIfChanged(
@@ -325,7 +416,7 @@ export function materializeMachineSetup({ runtime }) {
   return p;
 }
 
-// The server needs the machine folder before it opens a machine project. The app writes it at launch; a `shipline ui` that
+// The server needs the machine folder before it opens a machine project. The app writes it at launch; a dev-cli `ui` that
 // is asked to open one without the app having run writes it here (hooks then run with this process's own binary).
 export function ensureMachineSetup() {
   const p = machinePaths();

@@ -1,7 +1,7 @@
 // Turns the index into what the Usage explorer, the task and session pages, the CSV and `shipline usage` show: rows for any
 // grouping, totals and a daily trend. Attribution (task, step) and the agent of every request and tool call are worked out
 // here, at query time, from the index and the task manifests. Node 20+, no dependencies.
-import { STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
+import { RETIRED_STEPS, STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
 import { branchAt, makeAttributor } from './attribute.mjs';
 import { costOf } from './prices.mjs';
 
@@ -465,7 +465,12 @@ function pushDays(trend, days, from, to) {
 
 // ---------- the task and session pages ----------
 
-const stepRank = (s) => (s === NO_STEP ? 1e6 : STEP_IDS.includes(s) ? STEP_IDS.indexOf(s) : 1000);
+// A retired step id (explore, test, review) ranks as the step that took it over.
+const stepRank = (s) => {
+  if (s === NO_STEP) return 1e6;
+  const id = Object.prototype.hasOwnProperty.call(RETIRED_STEPS, s) ? RETIRED_STEPS[s] : s;
+  return STEP_IDS.includes(id) ? STEP_IDS.indexOf(id) : 1000;
+};
 
 // The GET /api/usage/task body (without `indexing`): the task's header, its totals over all time, the three
 // tables and the step sections. null when the repo has no such task.

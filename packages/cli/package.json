@@ -1,13 +1,10 @@
 {
   "name": "@forgeyard/shipline",
-  "version": "4.1.0",
-  "description": "Install a repo-committed Claude Code workflow (stages, rules, enforcement hooks, task artifacts stored outside the repo) with `npx @forgeyard/shipline init`.",
+  "version": "4.2.0",
+  "description": "Shipline's workflow, server and UI library, used by the desktop app.",
+  "private": true,
   "type": "module",
-  "bin": {
-    "shipline": "bin/shipline.mjs"
-  },
   "files": [
-    "bin",
     "src",
     "templates",
     "ui-dist",
@@ -17,16 +14,12 @@
   "scripts": {
     "test": "node scripts/run-tests.mjs",
     "test:hooks": "node scripts/run-tests.mjs hooks",
-    "prepack": "node scripts/build-ui.mjs",
     "check:ui": "node scripts/check-ui.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/siddharth-Spark18/shipline.git",

@@ -412,7 +412,7 @@ function planAgents(app, body) {
   const version = readVersionFile(root);
   if (!version.data)
     throw badRequest(
-      '.shipline/bin/VERSION is missing or unreadable; run `npx @forgeyard/shipline upgrade`',
+      '.shipline/bin/VERSION is missing or unreadable; choose Update workflow… on All projects',
     );
   const files = isObj(version.data.files) ? { ...version.data.files } : {};
   const excluded = new Set(excludedOf(version.data));

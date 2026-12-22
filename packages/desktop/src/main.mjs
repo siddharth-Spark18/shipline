@@ -21,6 +21,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { materializeMachineSetup, readMachineRepos } from '@forgeyard/shipline/src/machine.mjs';
@@ -77,6 +78,14 @@ let owned = null;
 if (process.env.SHIPLINE_DESKTOP_HOME) app.setPath('userData', process.env.SHIPLINE_DESKTOP_HOME);
 process.env.SHIPLINE_HOME = app.getPath('userData');
 process.env.SHIPLINE_DESKTOP_RUNTIME = process.execPath;
+// For the QA runner (qa-run.mjs): where the bundled playwright-core is, and, when this is a bare Electron binary run
+// from source (`electron .`), the app folder it has to be given to start QA mode.
+try {
+  process.env.SHIPLINE_QA_PLAYWRIGHT = path.dirname(createRequire(import.meta.url).resolve('playwright-core/package.json'));
+} catch {
+  /* playwright-core isn't installed: UI test cases report that they can't run */
+}
+if (process.defaultApp) process.env.SHIPLINE_QA_APP = app.getAppPath();
 
 // ---------- single instance ----------
 

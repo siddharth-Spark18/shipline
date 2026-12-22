@@ -1,4 +1,4 @@
-// `shipline ui`: the local server. Node 20+, no dependencies.
+// The local server (the desktop app runs it in-process; scripts/dev-cli.mjs ui starts it on its own, for tests). Node 20+, no dependencies.
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -47,7 +47,7 @@ function fail(message) {
   process.exit(1);
 }
 
-const UI_USAGE = `Usage: npx @forgeyard/shipline ui [--dir <path>] [--port <n>] [--no-open] [--remote]
+const UI_USAGE = `Usage: node packages/cli/scripts/dev-cli.mjs ui [--dir <path>] [--port <n>] [--no-open] [--remote]
 
 Local web UI for setup and tasks (Node 20+). One server serves every repo on this machine: when one is already
 running, this opens the folder in it instead of starting another.
@@ -79,15 +79,16 @@ export function parseUiArgs(argv) {
     else if (a === '--remote') remote = true;
     else if (a === '--dir' || a.startsWith('--dir=')) {
       const value = a === '--dir' ? argv[++i] : a.slice('--dir='.length);
-      if (!value) usageError('--dir needs a path (see shipline ui --help)');
+      if (!value) usageError('--dir needs a path (see scripts/dev-cli.mjs ui --help)');
       dir = value;
     } else if (a === '--port' || a.startsWith('--port=')) {
       const value = a === '--port' ? argv[++i] : a.slice('--port='.length);
       if (value === undefined || !/^\d+$/.test(value) || Number(value) > 65535) {
-        usageError('--port needs a number from 0 to 65535 (see shipline ui --help)');
+        usageError('--port needs a number from 0 to 65535 (see scripts/dev-cli.mjs ui --help)');
       }
       port = Number(value);
-    } else if (a.startsWith('-')) usageError(`unknown option ${a} (see shipline ui --help)`);
+    } else if (a.startsWith('-'))
+      usageError(`unknown option ${a} (see scripts/dev-cli.mjs ui --help)`);
     else usageError(`unexpected argument ${a} (use --dir)`);
   }
   return { dir: dir === null ? process.cwd() : path.resolve(dir), port, open, remote };
@@ -210,7 +211,7 @@ export async function startServer({
     projects: null,
     serverLogger,
     log: (event, data) => serverLogger.log(event, data),
-    // The key a later `shipline ui` run shows to the handoff routes (it is also in server.json, mode 0600).
+    // The key a later `dev-cli.mjs ui` run shows to the handoff routes (it is also in server.json, mode 0600).
     serverKey: crypto.randomBytes(32).toString('hex'),
     table: [],
   };
@@ -360,7 +361,7 @@ export async function startServer({
       startedAt: new Date().toISOString(),
     });
   } catch (e) {
-    // The server works without it; a later `shipline ui` just can't find it to hand over.
+    // The server works without it; a later `dev-cli.mjs ui` just can't find it to hand over.
     console.error(
       `shipline: could not write ${recordFile} (${e.message}); other terminals will start their own UI.`,
     );

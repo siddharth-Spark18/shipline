@@ -328,7 +328,7 @@ export function OverviewPage({
           description={
             onOpenFolder
               ? 'Open a folder with your code'
-              : 'Run `shipline init` or `shipline ui` in a repo.'
+              : 'Open a folder in the Shipline app on your Mac.'
           }
           action={onOpenFolder && <Button onClick={onOpenFolder}>Open folder…</Button>}
         />
@@ -429,7 +429,7 @@ export function OverviewPage({
             <DialogDescription>
               {onOpenFolder
                 ? 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are. Open the folder again to add it back.'
-                : 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are, and `shipline init`, `ui` or `upgrade` in it adds it back.'}
+                : 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are. Open the folder again in the Shipline app to add it back.'}
             </DialogDescription>
           </DialogHeader>
           <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all">

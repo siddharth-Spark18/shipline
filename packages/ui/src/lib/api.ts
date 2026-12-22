@@ -189,10 +189,10 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     throw new ApiError(
       0,
       'network',
-      // The desktop app runs its own server: never point its users at the npm CLI.
+      // The desktop app wording is above; a phone or browser tab reaches the app's server, so it asks to restart the app.
       isDesktop()
         ? 'Lost the connection to Shipline. Try again in a moment; if it keeps happening, quit and reopen the app.'
-        : 'Could not reach the Shipline UI server. Is `npx @forgeyard/shipline ui` still running?',
+        : 'Could not reach Shipline. Restart the app.',
     );
   }
   if (!res.ok) {
@@ -222,7 +222,13 @@ function repoRequest<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  return request<T>(method, repoPath(path), body);
+  // No project selected (a chat without a folder, New chat with No folder): a rejected promise, never a synchronous
+  // throw, so a caller's .catch (or React Query) handles it instead of it escaping a render or an effect.
+  try {
+    return request<T>(method, repoPath(path), body);
+  } catch (e) {
+    return Promise.reject(e);
+  }
 }
 
 /** The explorer's query: a range, a grouping and the filters (its chips). */
@@ -341,6 +347,11 @@ export const api = {
   saveMachineSettings: (files: MachineSettingsEntry[]) =>
     request<{ written: { kind: string; hash: string }[] }>('PUT', '/api/machine/settings', {
       files,
+    }),
+  /** Dismisses the notice that 4.2.0 merged its new step rules into edited rules. */
+  dismissRulesNotice: () =>
+    request<{ written: { kind: string; hash: string }[] }>('PUT', '/api/machine/settings', {
+      dismissNotice: true,
     }),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
   setPreferences: (
@@ -506,16 +517,19 @@ export const api = {
    */
   uploadAttachment: (file: File, repoId?: string) => {
     const query = `?name=${encodeURIComponent(file.name || 'file')}`;
-    return send<UploadedFile>(
-      repoId
+    let url: string;
+    try {
+      url = repoId
         ? `/api/repos/${encodeURIComponent(repoId)}/attachments${query}`
-        : repoPath(`/api/attachments${query}`),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-      },
-    );
+        : repoPath(`/api/attachments${query}`);
+    } catch (e) {
+      return Promise.reject(e); // no project selected: a failed upload, not a throw
+    }
+    return send<UploadedFile>(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
   },
   /** The download URL of an attached file (a phone's chip, or any browser's), from the chat's own project. */
   attachmentUrl: (repoId: string, chatId: string, uploadId: string, name: string) =>

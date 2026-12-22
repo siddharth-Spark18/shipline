@@ -84,15 +84,15 @@ describe('refusals', () => {
       const before = snapshot(dir);
       const r = upgrade(dir, '--yes');
       assert.equal(r.code, 1, r.stdout);
-      assert.match(r.stderr, new RegExp(`set up with Shipline ${v.package.replace(/\./g, '\\.')}, which is newer than this CLI \\(${PACKAGE_VERSION.replace(/\./g, '\\.')}\\)`));
-      assert.match(r.stderr, new RegExp(`npx @forgeyard/shipline@${v.package.replace(/\./g, '\\.')}`));
+      assert.match(r.stderr, new RegExp(`set up with Shipline ${v.package.replace(/\./g, '\\.')}, which is newer than this version \\(${PACKAGE_VERSION.replace(/\./g, '\\.')}\\)`));
+      assert.match(r.stderr, /Update the Shipline app\. Nothing was changed/);
       assert.match(r.stderr, /Nothing was changed/);
       assert.deepEqual(snapshot(dir), before);
     }
   });
 
   // 1.0 plan, item 3: a repo whose VERSION package is below 1.0.0 (or that has no VERSION) starts over.
-  test('a pre-1.0 repo (0.14.0, 0.6.0, no package, no VERSION) is refused with the uninstall-then-init message; nothing is written', () => {
+  test('a pre-1.0 repo (0.14.0, 0.6.0, no package, no VERSION) is refused with the update-the-workflow message; nothing is written', () => {
     const cases = [
       ['0.14.0', (d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), JSON.stringify({ package: '0.14.0', interface: 7, files: {} }) + '\n')],
       ['0.6.0', (d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), JSON.stringify({ package: '0.6.0', interface: 2 }) + '\n')],
@@ -113,19 +113,19 @@ describe('refusals', () => {
         assert.equal(r.stdout, '', `${shown}: no preview`);
         assert.equal(
           r.stderr,
-          `shipline: This repo was set up with a pre-1.0 Shipline (${shown}). Run \`npx @forgeyard/shipline uninstall --yes\` then \`init\`; task data in ~/.shipline is kept. Nothing was changed.\n`,
+          `shipline: This repo was set up with a pre-1.0 Shipline (${shown}). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept. Nothing was changed.\n`,
         );
         assert.deepEqual(snapshot(dir), before, `${shown} ${flags.join(' ')}`);
       }
     }
   });
 
-  test('no .shipline/ says to run init', () => {
+  test('no .shipline/ says to set the repo up first', () => {
     const dir = tmpDir();
     dirs.push(dir);
     const r = upgrade(dir, '--yes');
     assert.equal(r.code, 1);
-    assert.match(r.stderr, /no \.shipline\/ found here\. Run `npx @forgeyard\/shipline init` first\./);
+    assert.match(r.stderr, /no \.shipline\/ found here\. Set the repo up first/);
     assert.deepEqual(readdirSync(dir), []);
   });
 
@@ -348,28 +348,6 @@ describe('edited files', () => {
       const r = upgrade(dir, '--yes');
       assert.equal(r.code, 0, r.stderr);
       assert.equal(read(dir, '.shipline/bin/my-helper.mjs'), '// ours\n');
-    });
-    test('--all marks that repo failed and goes on with the others', () => {
-      const bad = editedBinRepo();
-      const good = makeRepo({ commitInit: true });
-      dirs.push(good);
-      const home = homeFor(bad);
-      const env = { SHIPLINE_HOME: home };
-      // Register both repos (any non-dry-run upgrade does), then make the second one need an upgrade.
-      upgrade(good, '--yes');
-      run(process.execPath, [BIN, 'upgrade', '--dir', bad, '--yes'], { cwd: bad, env });
-      run(process.execPath, [BIN, 'upgrade', '--dir', good, '--yes'], { cwd: good, env });
-      const old = '// stage.mjs from an older release\n';
-      writeFileSync(path.join(good, '.shipline/bin/stage.mjs'), old);
-      const v = version(good);
-      v.files['.shipline/bin/stage.mjs'] = sha(old);
-      writeFileSync(path.join(good, '.shipline/bin/VERSION'), JSON.stringify(v, null, 2) + '\n');
-      const r = run(process.execPath, [BIN, 'upgrade', '--all', '--yes'], { cwd: bad, env });
-      assert.equal(r.code, 1, r.stdout + r.stderr);
-      assert.match(r.stderr, /has local edits \(lib\.mjs\)/);
-      assert.match(r.stdout, /upgraded: 1\n\s+.*\n\s+already current: 0|upgraded: 1/);
-      assert.match(r.stdout, /failed: 1/);
-      assert.equal(read(good, '.shipline/bin/stage.mjs'), template('.shipline/bin/stage.mjs').toString());
     });
   });
 
@@ -807,5 +785,75 @@ describe('edited files: per-file choices and .shipline-new', () => {
     assert.equal(version(dir).interface, INTERFACE);
     assert.ok(existsSync(path.join(storeOf(dir), 'tasks', 'kept-task', 'manifest.json')));
     assert.ok(!existsSync(old), 'the old folder was renamed away, not left in place');
+  });
+});
+
+// 4.2.0: rules.md written for the nine-step path is replaced when unedited and merged (marked "(review)") when edited.
+describe('rules.md of a repo from before 4.2.0', () => {
+  const RULES = '.claude/skills/shipline-workflow/rules.md';
+  const released = (v) => readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'released', `rules-${v}.md`), 'utf8');
+  const headings = (text) => [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
+
+  // A repo as 4.1.0 (or 3.0.0) left it: this version's files, but rules.md is the old text and VERSION says so.
+  function repoWith(oldText, from, recorded = true) {
+    const dir = makeRepo({ commitInit: true });
+    dirs.push(dir);
+    writeFileSync(path.join(dir, RULES), oldText);
+    const v = version(dir);
+    v.package = from;
+    if (recorded) v.files[RULES] = sha(released(from === '3.0.0' ? '3.0.0' : '3.1.0'));
+    else delete v.files[RULES];
+    writeFileSync(path.join(dir, '.shipline/bin/VERSION'), JSON.stringify(v, null, 2) + '\n');
+    git(dir, 'commit', '-q', '-am', `as ${from} left it`);
+    return dir;
+  }
+
+  test('unedited: replaced by the new rules.md, nothing merged, nothing to review', () => {
+    const dir = repoWith(released('3.1.0'), '4.1.0');
+    const r = upgrade(dir, '--yes');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /~ replace {2}\.claude\/skills\/shipline-workflow\/rules\.md\n/);
+    assert.ok(!/merged with your edits/.test(r.stdout));
+    assert.equal(sha(read(dir, RULES)), sha(template(RULES)), 'exactly the shipped file');
+    assert.deepEqual(headings(read(dir, RULES)), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.equal(version(dir).files[RULES], sha(template(RULES)));
+  });
+
+  test('edited: merged with (review) markers, the result says so, VERSION records the shipped hash, and a second upgrade changes nothing', () => {
+    const edited = released('3.1.0').replace(/(## Build\n\n)/, '$1- TEAM RULE: run the linter first.\n').replace(/(## Self-review\n\n)/, '$1- TEAM RULE: check the changelog.\n');
+    const dir = repoWith(edited, '4.1.0');
+    const r = upgrade(dir, '--yes');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /~ replace {2}\.claude\/skills\/shipline-workflow\/rules\.md: merged with your edits; look for \(review\)/);
+    assert.match(r.stdout, /rules\.md: merged with your edits; look for \(review\) in \.claude\/skills\/shipline-workflow\/rules\.md/);
+    const text = read(dir, RULES);
+    assert.deepEqual(headings(text).slice(0, 6), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.ok(text.includes('- TEAM RULE: run the linter first.') && text.includes('### New in 4.2.0 (review)'));
+    assert.ok(text.includes('### From your old rules (review)\n\n- TEAM RULE: check the changelog.'));
+    assert.equal(version(dir).files[RULES], sha(template(RULES)), 'recorded by the shipped file\'s hash, so it counts as edited from now on');
+    const again = upgrade(dir, '--yes');
+    assert.equal(again.code, 0, again.stderr);
+    assert.match(again.stdout, /^Already up to date\.\n/);
+    assert.equal(read(dir, RULES), text, 'not merged twice');
+  });
+
+  test('a repo from 3.0.0 is merged against the 3.0.0 text (the recorded hash picks it)', () => {
+    const edited = released('3.0.0').replace(/(## Verify\n\n)/, '$1- V30 EDIT\n');
+    const dir = repoWith(edited, '3.0.0');
+    const r = upgrade(dir, '--yes');
+    assert.equal(r.code, 0, r.stderr);
+    const text = read(dir, RULES);
+    assert.ok(/## Verify\n\n- V30 EDIT\n/.test(text));
+    assert.ok(text.includes('### New in 4.2.0 (review)'));
+    assert.ok(!text.includes('## Test'));
+  });
+
+  test('--dry-run shows the merge and writes nothing', () => {
+    const dir = repoWith(released('3.1.0').replace(/(## Plan\n\n)/, '$1- PLAN EDIT\n'), '4.1.0');
+    const before = snapshot(dir);
+    const r = upgrade(dir, '--dry-run');
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /merged with your edits; look for \(review\)/);
+    assert.deepEqual(snapshot(dir), before);
   });
 });

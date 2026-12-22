@@ -53,7 +53,7 @@ after(async () => {
 });
 
 describe('GET /api/tasks', () => {
-  test('lists the open task with its type, the nine steps, the answers, its files, and the changes', async () => {
+  test('lists the open task with its type, the six steps, the answers, its files, and the changes', async () => {
     const r = await api(ui, 'GET', '/api/tasks');
     assert.equal(r.status, 200);
     assert.equal(r.json.configError, undefined);
@@ -67,9 +67,10 @@ describe('GET /api/tasks', () => {
     assert.equal(t.workflow, undefined);
     assert.equal(t.stages, undefined);
     assert.deepEqual(t.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
-    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup']);
-    assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Explore', 'Plan', 'Build', 'Test', 'Verify', 'Self-review', 'Commit & PR', 'PR follow-up']);
-    assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', null, 'plan.md', null, null, 'verification.md', null, null, null]);
+    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', 'plan.md', null, 'verification.md', null, null]);
+    assert.equal(t.testCases, null, 'no test-cases.json yet');
     assert.deepEqual(t.answers, {});
     assert.deepEqual(t.files, []); // manifest.json is Shipline's own state, not listed
     assert.equal(t.legacy, undefined);
@@ -80,7 +81,7 @@ describe('GET /api/tasks', () => {
 
   test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
     assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
-    assert.equal(stage(dir, ['step', 'explore', '--skip', 'one-line fix'], 's2').code, 0);
+    assert.equal(stage(dir, ['step', 'plan', '--skip', 'one-line fix'], 's2').code, 0);
     hook(dir, 'record-answer.mjs', {
       session_id: 's2',
       cwd: dir,
@@ -91,7 +92,7 @@ describe('GET /api/tasks', () => {
     });
     let r = await api(ui, 'GET', '/api/tasks');
     const quick = r.json.tasks.find((t) => t.slug === 'quick');
-    assert.deepEqual(quick.steps[1], { id: 'explore', name: 'Explore', status: 'skipped', reason: 'one-line fix', document: null });
+    assert.deepEqual(quick.steps[1], { id: 'plan', name: 'Plan', status: 'skipped', reason: 'one-line fix', document: 'plan.md' });
     assert.equal(quick.answers.plan.answer, 'Approve');
     assert.ok(Date.parse(quick.answers.plan.at) > 0);
     assert.equal(quick.answers.commit, undefined);
@@ -205,7 +206,7 @@ describe('SSE updates', () => {
     write(`${TASK}/brief.md`, '# Brief\n');
     await quiet();
     const since = ev.mark();
-    const r = stage(dir, ['step', 'explore'], 's1');
+    const r = stage(dir, ['step', 'plan'], 's1');
     assert.equal(r.code, 0, r.stderr);
     const done = Date.now();
     const hit = await ev.waitFor(

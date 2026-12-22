@@ -1,53 +1,58 @@
-# Install, upgrade and uninstall
+# Install
 
-Everything `init`, `upgrade` and `uninstall` do, and what they write.
+How to install the Shipline app, what it sets up, and how a team shares the workflow through the repo.
 
 [Back to the README](../README.md)
 
 ## Requirements
 
-- Node 22 or newer (22, 24 and 26 are tested).
-- [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) signed in, and git.
+- A Mac. The app is macOS only (a universal build, Apple silicon and Intel).
+- Nothing else up front. The app installs and signs in what it needs: [Claude Code](https://docs.claude.com/en/docs/claude-code/setup),
+  git (Xcode Command Line Tools), GitHub (the `gh` CLI) and Jira. Find it again in **Settings > Accounts & tools**.
+  The app ships its own Node, so you don't install one.
 
-The hook scripts that `init` copies into a repo have no dependencies and still run on Node 18, so a teammate on an
-older Node isn't locked out of the guardrails. Only the `npx @forgeyard/shipline` commands need Node 22.
+Teammates who only use a committed workflow in a terminal need Claude Code, git and Node 18 or newer (the hook scripts have
+no dependencies). That works on macOS, Linux and Windows.
 
-## Install
+## Install the app
 
-Run it from the root of the repo you want to set up, or point at a folder with `--dir <path>`:
+1. Download the latest `.dmg` from the [GitHub Releases](https://github.com/siddharth-Spark18/shipline/releases).
+2. Drag Shipline to Applications.
+3. The build is unsigned, so macOS blocks the first launch. Right-click Shipline in Applications and choose **Open**
+   (or run `xattr -dr com.apple.quarantine /Applications/Shipline.app` in a terminal).
+4. Follow the first-run steps, which install and sign in what Shipline needs.
 
-```bash
-npx @forgeyard/shipline init            # asks nothing, installs the defaults
-npx @forgeyard/shipline init --dry-run  # preview the files and the detected commands, write nothing
-npx @forgeyard/shipline init --dir ../other-repo
-npx @forgeyard/shipline ui              # in a repo without Shipline: one install screen with an Install button
-```
+The app checks GitHub for a newer release 10 seconds after launch and once a day. When there is one, a banner offers
+the download. There is no auto-update: drag the new version over the old one.
 
-The command line is strict: `--help` (or `-h`) works globally and per command, `--version` (or `-v`) prints the
-version, the folder is only given with `--dir`, and an unknown option, command or bare argument exits with code 2.
-`--terminal` and the setup wizard of 2.x are gone; `--yes` (`-y`) is still accepted and does nothing, so scripts that
-pass it keep working.
+## Open a repo
 
-**`init` asks nothing.** It detects the test, lint and build commands from the repo root (Node with npm, pnpm, yarn or bun,
-taken from the git root's lockfile when you install in a subfolder that has none; Python with pytest and ruff or flake8;
-Go; Rust; Make targets) and writes them into `config.yml`, installs the defaults, prints what it wrote and one next step.
-With no commands found, `config.yml` gets empty commands and `init` says "No test/lint/build commands found; add them in
-Setup or config.yml". It installs the `wireframe-proposer` agent only when a UI is detected, and keeps your own agent file
-when one of Shipline's names already exists in `.claude/agents/` (recorded as excluded, so `upgrade` never touches it). If
-any other file name collides it aborts with nothing written. Running it again says Shipline is already set up (exit 0) and
-how to update it. In a subfolder of a git repo (a monorepo package) it prints a note that the hooks only load when Claude
-Code starts in that folder, and installs.
+Choose **Open Folder...** and pick a local git repo. For a repo that has no Shipline in it
+you get one screen with **Use without installing**:
 
-**Installing from the browser.** `shipline ui` in a folder without Shipline opens one screen: what was detected (the
-commands), the agents it will write and the list of files, with an **Install** button. Nothing is written to the repo or to
-`~/.shipline` until you press it; closing the page writes nothing, and a file that changed since the summary was read makes
-Install refuse and read the summary again. After Install the page shows what to do next and an **Open Shipline** button,
-without restarting the command.
+- Shipline's setup (the commands it detected, the rules, the agents and skills, the hooks) lives once in the app's own data
+  folder, `~/Library/Application Support/Shipline/machine/`, and applies to every repo you open this way.
+- **Nothing is written to the repo.** `git status` stays clean.
+- Task data (each task's `manifest.json` and documents, session state and UI data) lives in the app's data folder, the way
+  Claude Code keeps its chats. It is personal, not shared through git. The plan and wireframes go to `docs/plans/` in the
+  repo unless `plans_dir: false` is set in `config.yml`.
 
-To tailor the install afterwards, run `/shipline-setup` in Claude Code (or **Setup → Tailor with Claude** in the UI): it
-fits `rules.md`, the commands, the repo skills and the guardrails to the repo.
+The app detects the test, lint and build commands from the repo root: Node with npm, pnpm, yarn or bun (taken from the git
+root's lockfile when you open a subfolder that has none), Python with pytest and ruff or flake8, Go, Rust and Make targets.
+Edit them in **Settings > Commands**. With none found the commands stay empty.
 
-**What gets added to the repo (commit all of it):**
+To tailor the setup, open **Settings > Workflow** (the commands, the per-step rules and the guardrails) and
+**Settings > Agents & skills**. In a chat, `/shipline:shipline-setup` has Claude interview you and fit the rules and
+commands to the repo.
+
+## Sharing the workflow with a team
+
+By default the workflow stays on your machine. To give teammates the same rules and hooks, use **Commit workflow to repo...**
+in the `...` menu of a repo chat. It shows a preview and writes the workflow into the repo on a `shipline/workflow` branch,
+in a temporary worktree: your checkout, branch and working tree are not touched. It then pushes and opens a pull request
+(when GitHub is signed in; otherwise it tells you what is missing). Nothing is merged for you.
+
+**What gets added to the repo:**
 
 - `.shipline/`: `config.yml`, `bin/*.mjs` (the hook and stage scripts, dependency-free) and `bin/VERSION`.
 - `.claude/agents/` (planner, builder, reviewer, qa-bug-hunter, and wireframe-proposer with a UI) and the skills
@@ -55,77 +60,38 @@ fits `rules.md`, the commands, the repo skills and the guardrails to the repo.
 - Hook entries and allow rules merged into `.claude/settings.json`.
 - A `<!-- shipline:start -->` block in `CLAUDE.md`.
 
-There are no workflows, no per-stage rules folder, no designer skill and no GitHub Actions file any more.
+A teammate who opens the repo in the app uses the repo's setup, and the committed hooks step aside in the app's chats so
+each hook runs once. A teammate in a terminal (`claude` in the repo) gets the hooks, the guardrails and the standard path
+from the committed files, on macOS, Linux or Windows. When a committed hook script crashes it says so and points to the
+app, or to whoever added Shipline to the repo.
 
-**What stays out of the repo.** Task data (each task's `manifest.json` and documents, session state and UI
-data) lives in `~/.shipline/projects/<repo path>/`, the way Claude Code keeps its chats. It is personal, not
-shared through git. A new session resumes your unfinished tasks from there.
+If the repo already has part of a Shipline setup (some of these files, but not all), the app refuses and lists the files it
+found. Remove them (see [Removing Shipline from a repo](troubleshooting.md#removing-shipline-from-a-repo)) and try again.
+If a file name collides with one of your own agents, your agent is kept and recorded as excluded.
 
-## Upgrade and uninstall
+## Update a committed workflow
 
-```bash
-npx @forgeyard/shipline upgrade [--dir <path> | --all] [--yes] [--dry-run] [--force]
-npx @forgeyard/shipline uninstall [--dir <path>] [--yes] [--dry-run] [--purge]
-```
+A repo with Shipline committed keeps the version it was set up with. When the app is newer, the repo's card on **All projects**
+and the chat notice offer **Update it**; or open the repo's `...` menu on All projects and choose **Update workflow...**. It
+shows a preview, then writes the changes on the same `shipline/workflow` branch and opens a pull request, so the team reviews
+them like any change. Your `config.yml` is yours: it is never replaced unless you choose that in the dialog.
 
-**The project list.** `init` (including the wizard's Install), `ui` and `upgrade` record the repo in
-`~/.shipline/projects.json` (or `$SHIPLINE_HOME`), and `uninstall` removes it after it succeeds. The list is what the
-browser UI's All projects view and `upgrade --all` use. It holds a path and an id, nothing else, and a repo that can't be
-recorded is a warning, not a failed command. The first time it is needed it is filled from the repos that already have
-task data and still have `.shipline/config.yml`.
+- **Edited files** (agents, skills, `rules.md`) that your team changed are kept as they are, and the preview names them.
+- **Edited hook scripts** in `.shipline/bin/` stop the update, because the scripts must all be the same version (a new one
+  can need new code from `lib.mjs`). Save your edits, then update again and replace the scripts, and re-apply your edits.
+- **The `CLAUDE.md` block and the `settings.json` hook entries**, when edited, are left as they are.
+- A repo set up by a **pre-1.0 Shipline** is updated the same way, from All projects; task data in `~/.shipline` is kept.
+- A repo set up by a **newer** Shipline than the app says so: update the Shipline app.
 
-**upgrade** shows a preview and asks before changing anything. `--dry-run` only previews, `--yes` skips the
-question, `--force` also replaces Shipline files your team edited. Run it as `npx @forgeyard/shipline@latest upgrade`: npx reuses a cached older copy of the package otherwise. Your `config.yml` is yours. It never commits: review and commit
-the result.
+Restart any running Claude Code sessions in the repo after the update.
 
-**Upgrading from 2.x to 3.0** migrates the repo to the standard path. The preview lists each step (`--dry-run` writes
-nothing, and a second run is a no-op):
+## Removing it
 
-- `.shipline/workflows/`, `.shipline/bin/shipped/`, `ci-check.mjs` and `workflow-check.mjs` are removed. A workflow you
-  edited is named in the preview: workflows no longer exist, so move anything you still need into `rules.md` by hand.
-- The designer skill and the researcher agent are removed when you did not edit them.
-- `.github/workflows/shipline.yml` is removed only when it is still what Shipline wrote; an edited copy is kept, with a
-  note that it no longer does anything and can be deleted.
-- The `.shipline/rules/*.md` files you edited are appended to the matching step section of
-  `.claude/skills/shipline-workflow/rules.md` under "From your old rules (review)" (see the table below); unedited ones are
-  dropped, and `.shipline/rules/` is removed. `/shipline-setup` helps fold the carried text in.
-- `config.yml` loses the dropped keys (`tracker`, `confirmations`, `fail_first`, `ci`, `setup`, `non_interactive`); the
-  rest stays byte for byte.
-- Open 2.x tasks are closed ("Closed by the 3.0 upgrade"): listed as abandoned, not resumable ("start a new task"). Restart
-  running Claude Code sessions afterwards.
+To remove the app, delete it from Applications; its data is in `~/Library/Application Support/Shipline`. To take a committed
+workflow out of a repo, see [Removing Shipline from a repo](troubleshooting.md#removing-shipline-from-a-repo).
 
-| Old rules files | New section of `rules.md` |
-| --- | --- |
-| `ticket`, `questions`, `question`, `reproduce` | Understand |
-| `feasibility`, `research` | Explore |
-| `plan`, `refactor_plan`, `root_cause`, `wireframes`, `outline`, `assess` | Plan |
-| `implement`, `fix`, `write`, `upgrade`, `prepare` | Build |
-| `verify` | Test and Verify |
-| `review` | Self-review |
-| `pr`, `publish` | Commit & PR |
+## The npm package
 
-A rules file with another name (a stage you added) goes under "Other old rules (review)".
-
-**Edited scripts in `.shipline/bin/`.** The scripts there (`guard.mjs`, `stage.mjs`, `lib.mjs`, `run-hook.mjs` and
-the others) must all be the same version, because new ones can need new code from `lib.mjs`. If your team edited any of
-them, `upgrade` (and `--dry-run`) refuses before writing anything and exits 1, naming the files and what they would
-get. Save your edits, run `upgrade --force`, then re-apply them. With `--all`, that repo is reported as failed and the others continue.
-
-**Edited files elsewhere** (agents, skills, `rules.md`) are resolved one by one in a terminal: keep yours, replace it with the new version, write the new version as `<file>.shipline-new` next to it, or show the full diff. With `--yes` (and in `upgrade --all`) every edited file gets a `.shipline-new` side file and `upgrade` lists them; merge by hand, then delete them (`uninstall` removes any left). A kept file stays "edited" for the next upgrade. The `CLAUDE.md` block and the `settings.json` hook entries are left as they are when edited (no side files); `--force` replaces them. Files this version no longer ships that you edited are kept (or deleted, if you choose).
-
-**`upgrade --all`** runs `upgrade` once for every repo in the project list (sorted by path, skipping any whose folder is
-gone), each with its own preview and confirmation (never per-file questions: edited files get `.shipline-new` side files), or with `--yes` / `--dry-run` / `--force` passed through. It can't be
-combined with `--dir`. A failure in one repo (for example a pre-1.0 one) is reported and the run goes on; the summary
-counts upgraded, already current, declined, skipped (folder not found) and failed repos, and the exit code is 1 if any
-failed. As with a single `upgrade`, restart running Claude Code sessions afterwards.
-
-**Coming from a pre-1.0 Shipline.** Versions before 1.0 were never published to npm, so `upgrade` doesn't migrate
-them: it exits with an error and changes nothing. Run `npx @forgeyard/shipline uninstall --yes`, then `init` again.
-Task data in `~/.shipline` is kept. (`init` on such a repo says "already initialized", so uninstall first.)
-
-**uninstall** previews what it will remove, then asks. It removes `.shipline/`, the agents and skills Shipline
-installed (agents you kept as your own are left alone), the `CLAUDE.md` block, and Shipline's hook entries and
-allow rules in `.claude/settings.json`. It asks separately whether to delete this repo's task data in
-`~/.shipline/projects/<repo>/`; with `--yes` that data is kept unless you also pass `--purge`. It deletes
-files only and never runs git: commit the removal yourself. It refuses while a Shipline UI chat holds the
-repo (stop the UI first).
+Shipline used to be installed from npm, as the `@forgeyard/shipline` package. That command line is retired: 4.0.0 was the last npm release, and
+the package is deprecated on npm. The workflow now ships with the app. Repos that the old command set up keep working; the
+app opens them and can update them.

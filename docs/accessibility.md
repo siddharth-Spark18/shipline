@@ -38,7 +38,7 @@ pnpm a11y --no-phone       # skip the 390x844 pass
 pnpm a11y --reflow         # also warn about pages that scroll sideways at 320 px
 ```
 
-It builds the UI, starts the UI server on a scratch `SHIPLINE_HOME` with a fixture repo (`scripts/a11y-fixture`, Shipline
+It builds the UI, starts the UI server (through `packages/cli/scripts/dev-cli.mjs`, the dev-only entry) on a scratch `SHIPLINE_HOME` with a fixture repo (`scripts/a11y-fixture`, Shipline
 committed on `main`) and the fake `claude` the tests use, and opens each page and state in headless Chromium. On each it
 runs axe-core with the `wcag2a`, `wcag2aa`, `wcag21a` and `wcag21aa` tags, in light and dark, with the mocha palette and
 graphite, with reduced motion on. Any violation fails the run, printed with its rule, the element and the page; a
@@ -63,7 +63,7 @@ What it covers (the phone layout, at 390 by 844, where one exists):
 
 Chromium is found through `PLAYWRIGHT_CHROMIUM_PATH` or the playwright cache. If there is none, the script says how to get
 one: `npx playwright install chromium`. CI runs `pnpm a11y` on the full Linux job. `playwright-core` and `axe-core` are
-root devDependencies and never part of the published package. The check runs on macOS and Linux.
+root devDependencies and never part of the app. The check runs on macOS and Linux.
 
 axe finds about a third of the problems a person would. The checklist below covers the rest.
 

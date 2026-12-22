@@ -3,7 +3,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, git, makeRepo, removeDir, tmpDir } from '../helpers.mjs';
 import { api, startUi } from './helpers.mjs';
@@ -95,6 +95,32 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
       const r = await api(ui, 'PUT', '/api/machine/settings', { body });
       assert.equal(r.status, 400, JSON.stringify(body));
     }
+  });
+
+  test('rules notice: reported while rules-notice.json exists; { dismissNotice: true } deletes it, alone or with other fields', async () => {
+    const notice = path.join(ui.home, 'machine', 'rules-notice.json');
+    assert.equal((await api(ui, 'GET', '/api/machine/settings')).json.rules.notice, null);
+    writeFileSync(notice, JSON.stringify({ version: '4.2.0', at: '2026-12-22T10:00:00.000Z' }));
+    assert.deepEqual((await api(ui, 'GET', '/api/machine/settings')).json.rules.notice, { version: '4.2.0' });
+    const d = await api(ui, 'PUT', '/api/machine/settings', { body: { dismissNotice: true } });
+    assert.equal(d.status, 200, d.text);
+    assert.deepEqual(d.json.written, []);
+    assert.equal(existsSync(notice), false);
+    assert.equal((await api(ui, 'GET', '/api/machine/settings')).json.rules.notice, null);
+    // Dismissing when there is none is fine; with a save in the same body, both happen.
+    assert.equal((await api(ui, 'PUT', '/api/machine/settings', { body: { dismissNotice: true } })).status, 200);
+    writeFileSync(notice, JSON.stringify({ version: '4.2.0', at: 'x' }));
+    const s = (await api(ui, 'GET', '/api/machine/settings')).json;
+    const text = `${s.rules.raw}\n- more\n`;
+    const both = await api(ui, 'PUT', '/api/machine/settings', { body: { dismissNotice: true, files: [{ kind: 'rules', text, baseHash: s.rules.hash }] } });
+    assert.equal(both.status, 200, both.text);
+    assert.equal(existsSync(notice), false);
+    assert.equal(readFileSync(path.join(ui.home, 'machine', 'rules.md'), 'utf8'), text);
+    // Anything but `true` is not a dismissal.
+    writeFileSync(notice, JSON.stringify({ version: '4.2.0', at: 'x' }));
+    assert.equal((await api(ui, 'PUT', '/api/machine/settings', { body: { dismissNotice: 'yes' } })).status, 400);
+    assert.equal(existsSync(notice), true);
+    rmSync(notice);
   });
 
   test('config: a saved model is written to the machine config.yml', async () => {

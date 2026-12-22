@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Records the hashes of the current templates in src/known-hashes.json under the package version.
 // Run it before each release: `upgrade` uses these hashes to tell unedited files from edited ones in repos
-// that have no VERSION.files record. The publish workflow fails when the version has no entry.
+// that have no VERSION.files record. known-hashes.test.mjs fails when a template hash has no entry.
 // Format: { "<repo-relative path>": { "<sha256>": "<package version that shipped it>" } }
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';

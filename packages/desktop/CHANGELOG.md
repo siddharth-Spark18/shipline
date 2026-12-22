@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.2.0] - Unreleased
+
+- Changed: The npm CLI is retired; the workflow ships with the app. Messages in committed repos point to the app.
+- Changed: the standard path has six steps (Understand, Plan, Build, Verify, Commit & PR, PR follow-up). Open tasks from the nine-step path are mapped onto them. Your edited rules are merged into the new step rules once, with a notice in Settings > Workflow > Rules.
+- Added: QA writes test cases after you approve a plan and runs them at Verify, with screenshots for UI cases and command output, in a Test cases view in the task panel (laptop and phone). UI cases run in a hidden window of the app's own browser (`playwright-core`, about 12 MB, is added to the app). The commands a case runs are listed in a question for you to approve once.
+- Added: a reviewer (the strongest model, a fresh context) reads the diff at Verify and shows its findings as a table in the chat.
+- Added: stricter plans (stakes, alternatives, assumptions, questions before approval) and security rules for every task, with a Security section for sensitive ones.
+
 ## [4.1.0] - 2026-12-22
 
 - Fixed: `npm start` (and the other `start` forms) counts as starting the dev server only when the repo's `start` script runs a dev server or is the saved dev command. A CLI or script repo's `npm start` is no longer denied or moved to Preview.

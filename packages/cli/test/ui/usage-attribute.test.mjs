@@ -1,7 +1,7 @@
 // Attribution of requests to tasks and steps (src/ui/usage/attribute.mjs, and through the report): the step log, one session
 // across two tasks, the request that started a task, the older-task fallback and the "No task" bucket. Node 20+.
 import { test, describe, before, after } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { branchAt, makeAttributor, readTasks } from '../../src/ui/usage/attribute.mjs';
@@ -159,3 +159,37 @@ describe('a finish done by the UI server', () => {
   });
 });
 
+
+describe('the six-step path (4.2.0)', () => {
+  test('a version 3 task is attributed; a version 2 (nine-step) task is read as version 3 and its explore, test and review log entries fold into plan, build and verify', () => {
+    const S3 = 'six-session';
+    env.task('six-steps', {
+      sessions: [S3],
+      step_log: [entry('understand', '2026-12-02T09:00:00.000Z', 'start', S3), entry('plan', '2026-12-02T09:10:00.000Z', 'step', S3), entry('verify', '2026-12-02T09:50:00.000Z', 'step', S3), entry('verify', '2026-12-02T10:30:00.000Z', 'finish', S3)],
+    });
+    const S2 = 'nine-session';
+    const dir = env.task('nine-steps', {
+      sessions: [S2],
+      step_log: [
+        entry('understand', '2026-12-03T09:00:00.000Z', 'start', S2),
+        entry('explore', '2026-12-03T09:10:00.000Z', 'step', S2),
+        entry('test', '2026-12-03T09:40:00.000Z', 'step', S2),
+        entry('review', '2026-12-03T09:50:00.000Z', 'step', S2),
+        entry('review', '2026-12-03T10:30:00.000Z', 'finish', S2),
+      ],
+    });
+    // Make the second one a manifest written by 4.1.0: version 2, nine steps.
+    const file = path.join(dir, 'manifest.json');
+    const m = JSON.parse(readFileSync(file, 'utf8'));
+    m.version = 2;
+    m.steps = ['understand', 'explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup'].map((id, i) => ({ id, status: i === 0 ? 'current' : 'pending', updated: m.task.created }));
+    writeFileSync(file, JSON.stringify(m));
+    const attribute = attributor();
+    const day = (d, t) => Date.parse(`2026-12-0${d}T${t}.000Z`);
+    assert.equal(attribute(S3, day(2, '09:20:00')).step, 'plan');
+    assert.equal(attribute(S2, day(3, '09:20:00')).step, 'plan', 'explore is part of plan');
+    assert.equal(attribute(S2, day(3, '09:45:00')).step, 'build', 'test is part of build');
+    assert.equal(attribute(S2, day(3, '09:55:00')).step, 'verify', 'review is part of verify');
+    assert.ok(readTasks(env.root).some((t) => t.slug === 'nine-steps'));
+  });
+});

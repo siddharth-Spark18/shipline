@@ -58,7 +58,7 @@ export function useUsageEnv() {
       const taskDir = path.join(tasksDir(root), slug);
       mkdirSync(taskDir, { recursive: true });
       const manifest = {
-        version: 2,
+        version: 3,
         task: { slug, title: o.title ?? slug, key: null, type: 'feat', branch: o.branch ?? `feat/${slug}`, created: o.created ?? '2026-12-01T09:00:00.000Z', updated: o.updated ?? '2026-12-01T09:00:00.000Z', base_commit: null, docs: null },
         complete: Boolean(o.complete),
         steps: newSteps('2026-12-01T09:00:00.000Z'),

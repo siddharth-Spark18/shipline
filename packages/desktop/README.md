@@ -1,7 +1,7 @@
 # Shipline for macOS
 
-The Shipline UI in a native window, with a machine-wide setup that writes nothing to your repos. It runs the same server as
-`shipline ui` (from `packages/cli`) in a separate process and shows the same UI (`packages/ui`).
+The Shipline UI in a native window, with a machine-wide setup that writes nothing to your repos. It runs the Shipline server
+(from `packages/cli`, the app's internal library) in a separate process and shows the UI (`packages/ui`).
 
 ## Develop
 
@@ -35,13 +35,14 @@ The build is unsigned. To open it the first time: drag Shipline to Applications,
 - Closing the window hides it; Quit (Cmd+Q) asks first when chats are running.
 - The tray icon in `build/trayTemplate*.png` is a plain placeholder; replace it with the real mark when there is one.
 
-## Data and the CLI
+## Data
 
-The app is separate from the npm CLI. Its data lives in `~/Library/Application Support/Shipline` (`SHIPLINE_HOME` for the
-server and chats it starts; override it with `SHIPLINE_DESKTOP_HOME` for tests and dev). It does not read or write
-`~/.shipline` and never attaches to a `shipline ui` server. Running both is fine: they do not share projects, chats or tickets.
+The app's data lives in `~/Library/Application Support/Shipline` (`SHIPLINE_HOME` for the server and chats it starts;
+override it with `SHIPLINE_DESKTOP_HOME` for tests and dev). It does not read or write `~/.shipline`, where the retired npm
+CLI kept its data.
 
-A repo with Shipline committed (by the CLI) opens read-only for setup in the app: its upgrades are the CLI's job.
+A repo with Shipline committed (by "Commit workflow to repo", or by the old CLI) opens like any other: its committed hooks
+step aside in the app's chats, and "Update workflow…" on All projects updates the committed files.
 
 ## Accounts
 

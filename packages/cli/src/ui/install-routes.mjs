@@ -106,7 +106,7 @@ async function install(app, body) {
     throw new HttpError(
       500,
       'install-failed',
-      `Installed, but the UI could not open the repo (${e.message}). Stop this command and run \`npx @forgeyard/shipline ui\` again.`,
+      `Installed, but the UI could not open the repo (${e.message}). Open the folder again.`,
     );
   }
   // The folder joins the machine-wide project list; the switcher shows it as a normal repo from now on.

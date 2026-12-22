@@ -9,21 +9,24 @@
 //   node .shipline/bin/stage.mjs status --all                   (every task in the store, with age and done/abandoned marker)
 //   node .shipline/bin/stage.mjs abandon [--reason "..."] [--task <folder>]   (resume undoes it)
 //   node .shipline/bin/stage.mjs check
+//   node .shipline/bin/stage.mjs cases [--commands]             (validate test-cases.json and write test-cases.md; --commands: print the command lines QA will run and record their hash)
 //   node .shipline/bin/stage.mjs pr-feedback [--all]            (at followup: what is new on the task's PR since the last run; --all: everything still open)
 //   node .shipline/bin/stage.mjs explain                        (the last denial or question for this session, and the way past it)
-// The steps are understand, explore, plan, build, test, verify, review, pr and followup. `start` and `step` print the
-// step's `## <Step>` section of .claude/skills/shipline-workflow/rules.md; the plan and pr steps also print the fixed
+// The steps are understand, plan, build, verify, pr and followup (explore, test and review of the older nine-step path are
+// part of plan, build and verify now: `step explore` moves to plan and says so). `start` and `step` print the
+// step's `## <Step>` section of .claude/skills/shipline-workflow/rules.md; the plan, verify and pr steps also print the fixed
 // question to ask the developer, whose answer is recorded in the task (the followup step has two more: the push mode
 // and the push). Nothing here blocks a step order for the hooks:
 // progress is an indicator for the developer. Only the guardrails (guard.mjs) deny or ask.
 // `check` runs the test, lint and build commands from config.yml, records the results in the manifest and prints the
 // scope of the change (test, lint and CI files it edits, files outside the plan's "Files to touch").
 // Session: $SHIPLINE_SESSION (set by the SessionStart hook) or --session <id>. Task override: --task <folder>.
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import {
-  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, STEPS, TASK_TYPES, MANIFEST_VERSION,
+  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, STEPS, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
+  TEST_CASES_FILE, TEST_CASES_MD, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
   PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
   normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
   findRoot, isMachineMode, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
@@ -61,7 +64,7 @@ if (process.env.SHIPLINE_APP_CHAT === '1' && !isMachineMode())
 const { pos, flags } = parseArgs(process.argv.slice(2));
 const cmd = pos[0];
 const root = findRoot(process.cwd());
-if (!root) die(isMachineMode() ? 'this folder is not inside a git repository.' : 'no .shipline/config.yml found. Run `npx @forgeyard/shipline init` first.');
+if (!root) die(isMachineMode() ? 'this folder is not inside a git repository.' : 'no .shipline/config.yml found. Set the repo up from the Shipline desktop app (Commit workflow to repo), or ask whoever added Shipline to this repo to do it.');
 
 let cfg;
 try {
@@ -170,12 +173,15 @@ function ticketKey(raw) {
 // ---------- what each step prints ----------
 
 function questionText(q) {
-  return [
+  const lines = [
     'Ask the developer this with the AskUserQuestion tool, exactly as written (do not change the wording):',
     `  header: ${q.header}`,
     `  question: ${q.question}`,
     `  options: ${q.options.map((o) => `"${o}"`).join(' and ')}`,
-  ].join('\n');
+  ];
+  if (q.question === FIXED_QUESTIONS.qa_commands.question)
+    lines.push(`  The description of "${q.options[0]}" is the command list that \`stage.mjs cases --commands\` printed, exactly, one command per line.`);
+  return lines.join('\n');
 }
 
 // The fixed questions a step asks: [[kind, question]], in order (none for most steps).
@@ -184,6 +190,7 @@ const questionsFor = (stepId) => Object.entries(FIXED_QUESTIONS).filter(([, q]) 
 // What each question is for, in the step's output.
 const QUESTION_LABEL = {
   plan: 'Plan approval (skip it for a small change)',
+  qa_commands: 'Test commands (only when a case has command steps: run `stage.mjs cases --commands` first; ask again if the commands change)',
   commit: 'Commit',
   push_mode: 'Push mode (ask once, before the first fix of a follow-up)',
   push: 'Push (ask after the fixes pass `check`; ask again each fix round)',
@@ -241,6 +248,7 @@ function answerLines(manifest) {
   const a = manifest.answers || {};
   const text = (rec, yes, label) => (rec ? `${rec.answer === yes ? label : 'Not yet'} (${rec.at})` : 'not asked yet');
   const lines = [`Plan approved by you: ${text(a.plan, FIXED_QUESTIONS.plan.options[0], 'yes')}`, `Commit approved: ${text(a.commit, FIXED_QUESTIONS.commit.options[0], 'yes')}`];
+  if (a.qa_commands) lines.push(`Test commands approved: ${text(a.qa_commands, FIXED_QUESTIONS.qa_commands.options[0], 'yes')}`);
   // The follow-up's two answers, once there is one.
   if (a.push_mode) lines.push(`Push mode: ${a.push_mode.answer === 'auto' ? 'push as I go' : 'ask before each push'} (${a.push_mode.at})`);
   if (a.push) lines.push(`Push approved: ${text(a.push, FIXED_QUESTIONS.push.options[0], 'yes')}`);
@@ -618,11 +626,27 @@ switch (cmd) {
   }
 
   case 'step': {
-    const id = pos[1];
+    let id = pos[1];
     if (!id) die(`usage: step <id> [--skip "<reason>"]. The steps are: ${STEPS.map((s) => s.id).join(', ')}.`);
     const taskDir = activeTaskDir();
     const manifest = load(taskDir);
     if (manifest.abandoned) die(`${path.basename(taskDir)} is abandoned. Resume it first: stage.mjs resume ${path.basename(taskDir)}`);
+    // An id of the older nine-step path: part of another step now.
+    let retiredNote = '';
+    if (Object.prototype.hasOwnProperty.call(RETIRED_STEPS, id)) {
+      const target = RETIRED_STEPS[id];
+      retiredNote = `\`${id}\` is part of \`${target}\` now.`;
+      if (flags.skip !== undefined) {
+        console.log(`${retiredNote} There is nothing to skip; to skip \`${target}\` itself: stage.mjs step ${target} --skip "<reason>".`);
+        break;
+      }
+      id = target;
+      const cur = currentStep(manifest);
+      if (cur && cur.id === id) {
+        console.log(`${retiredNote} It is the current step.\n\n${describeCurrent(taskDir, manifest)}`);
+        break;
+      }
+    }
     if (flags.skip !== undefined) {
       const r = skipStep(manifest, id, typeof flags.skip === 'string' ? flags.skip : '', now());
       if (!r.ok) die(r.message);
@@ -636,7 +660,7 @@ switch (cmd) {
     if (!r.ok) die(r.message);
     logEvent(manifest, 'step', id);
     save(taskDir, manifest);
-    console.log(`${r.reopened ? 'Reopened the task at' : 'Now at'} ${stepById(id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
+    console.log(`${retiredNote ? `${retiredNote} ` : ''}${r.reopened ? 'Reopened the task at' : 'Now at'} ${stepById(id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
     break;
   }
 
@@ -746,7 +770,46 @@ switch (cmd) {
     break;
   }
 
+  case 'cases': {
+    const taskDir = activeTaskDir();
+    const manifest = load(taskDir);
+    const file = path.join(taskDir, TEST_CASES_FILE);
+    let raw;
+    try {
+      raw = JSON.parse(readFileSync(file, 'utf8'));
+    } catch (e) {
+      die(e && e.code === 'ENOENT' ? `no ${TEST_CASES_FILE} in ${taskDir}. The QA agent writes it there from the plan and the acceptance criteria.` : `${TEST_CASES_FILE} is not valid JSON: ${e.message}`);
+    }
+    const r = validateTestCases(raw, { taskDir });
+    if (!r.ok) die(`${TEST_CASES_FILE} is invalid: ${r.error}. ${TEST_CASES_MD} was not rewritten.`);
+    if (flags.commands) {
+      const lines = commandLinesOf(r.data.cases);
+      if (!lines.length) {
+        console.log('No case has a command step: there is nothing to approve. Skip the "Run the test commands listed above?" question.');
+        break;
+      }
+      manifest.qa_commands_shown = { commandsHash: commandsHashOf(lines), at: now() };
+      save(taskDir, manifest);
+      console.log(
+        [
+          `${lines.length} test ${lines.length === 1 ? 'command' : 'commands'} QA will run (each is still checked against the guardrails):`,
+          '',
+          '--- command list: use it, exactly, as the description of the option "Yes, run them" ---',
+          ...lines,
+          '--- end of the command list ---',
+          '',
+          questionText(FIXED_QUESTIONS.qa_commands),
+        ].join('\n'),
+      );
+      break;
+    }
+    writeFileSync(path.join(taskDir, TEST_CASES_MD), renderTestCasesMd(r.data));
+    const c = r.counts;
+    console.log(`${TEST_CASES_FILE} is valid: ${r.data.cases.length} ${r.data.cases.length === 1 ? 'case' : 'cases'} (${c.passed} passed, ${c.failed} failed, ${c.notRun} not run). Wrote ${path.join(taskDir, TEST_CASES_MD)}.`);
+    break;
+  }
+
   default:
-    console.log('usage: stage.mjs start --title "..." [--ticket KEY] [--type feat|fix|chore|docs|refactor] | step <id> [--skip "<reason>"] | finish | resume <task> | status [--all] | abandon [--reason ...] | check | pr-feedback [--all] | explain');
+    console.log('usage: stage.mjs start --title "..." [--ticket KEY] [--type feat|fix|chore|docs|refactor] | step <id> [--skip "<reason>"] | finish | resume <task> | status [--all] | abandon [--reason ...] | check | cases [--commands] | pr-feedback [--all] | explain');
     process.exit(cmd ? 1 : 0);
 }

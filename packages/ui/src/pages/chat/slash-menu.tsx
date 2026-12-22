@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import type { ChatCommand } from '@/lib/types';
 
 const SOURCE_LABEL: Record<ChatCommand['source'], string> = {
@@ -10,6 +10,9 @@ const SOURCE_LABEL: Record<ChatCommand['source'], string> = {
   builtin: 'built-in',
 };
 
+/** Why the list is empty: false (it loaded), 'failed', or 'no-project' (New chat with No folder). */
+export type SlashError = false | 'failed' | 'no-project';
+
 /** The command list, fetched each time the menu opens so new files show up. */
 export function useSlashCommands(
   open: boolean,
@@ -17,11 +20,13 @@ export function useSlashCommands(
 ): {
   commands: ChatCommand[];
   loading: boolean;
-  error: boolean;
+  error: SlashError;
 } {
-  const [state, setState] = useState<{ commands: ChatCommand[]; loading: boolean; error: boolean }>(
-    { commands: [], loading: false, error: false },
-  );
+  const [state, setState] = useState<{
+    commands: ChatCommand[];
+    loading: boolean;
+    error: SlashError;
+  }>({ commands: [], loading: false, error: false });
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -31,8 +36,10 @@ export function useSlashCommands(
       .then((r) => {
         if (!cancelled) setState({ commands: r.commands, loading: false, error: false });
       })
-      .catch(() => {
-        if (!cancelled) setState({ commands: [], loading: false, error: true });
+      .catch((e: unknown) => {
+        // New chat with No folder has no project to list commands from until the chat starts.
+        const error = e instanceof ApiError && e.code === 'no-repo' ? 'no-project' : 'failed';
+        if (!cancelled) setState({ commands: [], loading: false, error });
       });
     return () => {
       cancelled = true;
@@ -70,7 +77,7 @@ export function SlashMenu({
   items: ChatCommand[];
   index: number;
   loading: boolean;
-  error: boolean;
+  error: SlashError;
   onPick: (c: ChatCommand) => void;
   onHover: (i: number) => void;
 }) {
@@ -86,9 +93,11 @@ export function SlashMenu({
         <p className="px-3 py-2 text-sm text-muted-foreground">
           {loading
             ? 'Loading commands...'
-            : error
-              ? 'Could not load commands. You can still send it as typed.'
-              : 'No matching commands. It will be sent as typed.'}
+            : error === 'no-project'
+              ? 'Commands are listed once the chat has started. You can still send it as typed.'
+              : error
+                ? 'Could not load commands. You can still send it as typed.'
+                : 'No matching commands. It will be sent as typed.'}
         </p>
       ) : (
         <ul role="listbox" aria-label="Commands" className="py-1">

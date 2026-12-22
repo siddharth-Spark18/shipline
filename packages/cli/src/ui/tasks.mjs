@@ -10,7 +10,11 @@ import {
   currentStep,
   fingerprint,
   isStepManifest,
+  migrateManifest,
   taskDocPaths,
+  validateTestCases,
+  TEST_CASES_FILE,
+  stepText,
   writeJson as packagedWriteJson,
 } from '../../templates/shipline/bin/lib.mjs';
 import { stateDir, tasksDir } from '../store.mjs';
@@ -119,6 +123,52 @@ function checksView(root, manifest) {
   };
 }
 
+// The task's test-cases.json for the panel: { rounds, counts, cases } (screenshot paths absolute, inside the task folder), null
+// when there is no file, or { error } when it can't be read or is invalid.
+function testCasesView(dir) {
+  const file = path.join(dir, TEST_CASES_FILE);
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? null : { error: 'it could not be read' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: 'it is not valid JSON' };
+  }
+  const r = validateTestCases(parsed, { taskDir: dir });
+  if (!r.ok) return { error: r.error };
+  return {
+    rounds: r.data.rounds,
+    note: r.data.note,
+    counts: r.counts,
+    adjusted: r.data.adjusted,
+    cases: r.data.cases.map((c) => ({
+      id: c.id,
+      title: c.title,
+      criterion: c.criterion,
+      type: c.type,
+      expected: c.expected,
+      status: c.status === 'running' ? 'not-run' : c.status,
+      reason: c.reason || '',
+      steps: c.run.map((s) => stepText(s)),
+      evidence: c.evidence.map((ev) =>
+        ev.kind === 'screenshot'
+          ? {
+              kind: 'screenshot',
+              path: path.join(dir, ...ev.path.split('/')),
+              caption: ev.caption || '',
+              missing: ev.missing === true,
+            }
+          : ev,
+      ),
+    })),
+  };
+}
+
 // The task's owner.json ({ session, last_seen }) as { session, last_seen, active } (active: seen in the last 10
 // minutes), or null when missing or unreadable.
 function readOwnerOf(dir) {
@@ -136,9 +186,10 @@ function readOwnerOf(dir) {
   }
 }
 
+// A version 2 manifest (the nine-step path) is returned as version 3, in memory; stage.mjs writes it back on its next write.
 function readManifest(dir) {
   try {
-    return JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    return migrateManifest(JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')));
   } catch {
     return null;
   }
@@ -398,7 +449,7 @@ export async function collectTasks(app) {
   return { tasks, changes, branch, diffStat };
 }
 
-// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the nine steps with their status
+// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the six steps with their status
 // and skip reasons, the two recorded answers and the type. A version 1 task (Shipline 2.x) is shown as abandoned, with
 // its old stage list as plain read-only data under `legacy`.
 export function makeTaskView(app) {
@@ -435,6 +486,7 @@ export function makeTaskView(app) {
       followup: followupView(m.followup),
       files: taskFiles(t.dir, root, m),
       checks: t.legacy ? null : checksView(root, m),
+      testCases: t.legacy ? null : testCasesView(t.dir),
       abandoned,
       owner: readOwnerOf(t.dir),
       diffStat: diffStatSince(root, m.task.base_commit),

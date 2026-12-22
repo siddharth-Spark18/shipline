@@ -1,12 +1,12 @@
 {
   "name": "@shipline/desktop",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "private": true,
   "description": "Shipline for macOS: the Shipline UI in a native window, with a machine-wide setup that writes nothing to your repos.",
   "author": "Shipline",
   "license": "MIT",
   "type": "module",
-  "main": "src/main.mjs",
+  "main": "src/entry.mjs",
   "scripts": {
     "dev": "electron .",
     "dist": "node scripts/dist.mjs",
@@ -14,7 +14,8 @@
     "screens": "node scripts/screens.mjs"
   },
   "dependencies": {
-    "@forgeyard/shipline": "workspace:*"
+    "@forgeyard/shipline": "workspace:*",
+    "playwright-core": "^1.65.2"
   },
   "devDependencies": {
     "electron": "45.7.0",

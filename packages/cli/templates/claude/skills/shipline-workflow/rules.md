@@ -1,6 +1,6 @@
 # Shipline rules
 
-One section per step of the Shipline standard path. `node .shipline/bin/stage.mjs` prints a step's section when a task starts or moves to that step, so an edit here takes effect straight away and costs nothing per request. Edit freely, or run `/shipline-setup` to tailor these to this repo. Keep the `## <Step>` headings as they are: they are how a step finds its section.
+One section per step of the Shipline standard path (six steps). `node .shipline/bin/stage.mjs` prints a step's section when a task starts or moves to that step, so an edit here takes effect straight away and costs nothing per request. Edit freely, or run `/shipline-setup` to tailor these to this repo. Keep the `## <Step>` headings as they are: they are how a step finds its section.
 
 ## Understand
 
@@ -10,46 +10,42 @@ One section per step of the Shipline standard path. `node .shipline/bin/stage.mj
 - For a bug, reproduce it before anything else: the exact steps, the expected and the actual result, the environment (version, branch, OS, data), and the error messages and logs as they appeared. Use a failing test when that is practical, otherwise a command or sequence a person can repeat. If you can't reproduce it, say what you tried and ask for more detail.
 - Don't change code in this step.
 
-## Explore
-
-- Read the code that is relevant to the task: the files and functions it touches, their callers, similar features that already exist, and the conventions around them. Don't guess how something works when you can open the file.
-- Note what the work can build on and what is missing, and name the risks and dependencies: other teams, services, data or migrations, permissions. If the work looks not feasible, stop and tell the developer, with the blockers and alternatives.
-- Nothing needs writing here. Carry what you learned into the plan.
-
 ## Plan
 
-- Write the plan at the path `stage.mjs` prints as the Document (by default `docs/plans/<task>.md` in the repo; with `plans_dir: false` it is `plan.md` in the task folder) with: the scope (the goal, what is in and out of scope); `## Files to touch` (each file marked create, modify or delete: `stage.mjs check` compares the changed files with this list); the behavior and edge cases (error handling, empty states, what happens to existing data and callers); and the verification (how each acceptance criterion will be checked).
+- Read the code the task touches first: the files and functions, their callers, similar features that already exist, and the conventions around them. Note what the work can build on, what is missing, and the risks and dependencies (other teams, services, data or migrations, permissions). If the work looks not feasible, stop and tell the developer, with the blockers and alternatives.
+- Interview the developer in the main conversation (a subagent can't ask). Ask a few related questions at a time with AskUserQuestion, concrete options with your recommended choice first, read the answers and follow up. Check the brief and the code before asking, and never fill a gap with a guess.
+- The plan is drafted by the planner agent when it is installed: pass it the brief path and the developer's answers. It never decides an open question itself and returns open questions instead.
+- Write the plan at the path `stage.mjs` prints as the Document (by default `docs/plans/<task>.md` in the repo; with `plans_dir: false` it is `plan.md` in the task folder), in this order: the scope (the goal, what is in and out of scope); `Stakes: high | normal` with a one-line reason (high: data migrations, deletion, auth, permissions, payments, public APIs, anything hard to roll back); `## Files to touch` (each file marked create, modify or delete: `stage.mjs check` compares the changed files with this list); the behavior and edge cases (error handling, empty states, what happens to existing data and callers); `## Alternatives considered` (and why they lost); `## Assumptions` (which you checked); `## Security` for a sensitive task; and the verification (how each acceptance criterion will be checked).
+- A task that touches auth, user data, uploads, payments, webhooks, admin, external API calls or LLM features is sensitive: run the interview in `.claude/skills/shipline-workflow/security/requirements.md` and put its output in a `## Security` section. Otherwise write one line: "Security: no sensitive surface - <reason>".
 - No code in the plan. Describe what changes and why, not how each line looks. Build on what the repo already does: name the existing code, patterns and helpers to reuse, so a second way of doing the same thing isn't introduced. Keep the scope to what was asked; put extra ideas under out of scope.
 - For a bug, name the root cause: the cause itself and file-and-line evidence someone else can check. Trace it from the symptom back to the first thing that goes wrong, say what else it affects, and check it against the reproduction (if fixing it would not make the failing case pass, it is not the cause). Separate what you verified from what you suspect.
 - For UI work, also produce wireframes: ask the wireframe-proposer agent when it is installed. Follow the existing UI (its components, spacing, colors and wording), show every state (empty, loading, error, filled) and label each variant. Save them at the Wireframes path `stage.mjs` prints (by default `docs/plans/<task>.wireframes.html`, next to the plan).
-- Ask the developer to approve the plan with the question `stage.mjs` prints, word for word, with AskUserQuestion. On "Not yet", revise the plan and ask again. For a small change, state a one-line plan instead and don't ask.
+- Self-check before asking for approval: re-read the plan as the builder with no memory of this chat. Every design choice it leaves open (which file or layer, a data shape, an API path or response, a new dependency, behavior on an edge case or an error) becomes a question to the developer first. Be strict when the task touches data, an API, auth or more than one layer; light for small single-layer UI work.
+- Ask the developer to approve the plan with the question `stage.mjs` prints, word for word, with AskUserQuestion. On "Not yet", revise the plan and ask again. For a small change, state a one-line plan instead and don't ask (no test cases are written either).
+- Right after "Approve", start the `qa-bug-hunter` agent in the background (the Agent tool's `run_in_background`) in "write cases" mode, with the task folder, the plan path and the brief path, then start the build. It writes `test-cases.json` in the task folder from the plan and the acceptance criteria, in parallel with the build.
 
 ## Build
 
-- Implement the plan, with the builder agent when it is installed. Follow the repo's patterns: naming, file layout, error handling, state management and style. Read the surrounding code before editing it, and match its conventions even when you would do it differently.
+- Implement the plan, with the builder agent when it is installed. Follow the repo's patterns: naming, file layout, error handling, state management and style. Read the surrounding code before editing it, and match its conventions even when you would do it differently. Before writing code, the builder reads `.claude/skills/shipline-workflow/security/core.md` and the stack files named at session start; with a `## Security` section in the plan, also `appsec-checklist.md`, and it lists residual security risks in its report.
 - Keep the diff to the files the plan lists. If another file genuinely has to change, change it and say why. Don't add dependencies, refactors or features the plan didn't ask for, and handle the plan's edge cases, not just the main path.
 - For a bug in a repo with tests, write a failing test first: one that reproduces the bug and fails on the current code. Then make the smallest change that fixes the cause, and don't fix unrelated problems on the way.
 - Add or update tests for the new behavior.
 - Work on the branch `stage.mjs` suggested at the start (create it before editing source) unless the developer says otherwise. Don't commit or open a pull request in this step.
-
-## Test
-
-- Run `node .shipline/bin/stage.mjs check`: it runs the test, lint and build commands set in `.shipline/config.yml` and records the results. Use the Bash tool's maximum timeout (`timeout: 600000`), or run it in the background for a slow suite. Skip commands that are not set, and say so.
-- Fix what fails and rerun it. Rerun it after any change to the code. If a failure can't be fixed here (it needs a service or a secret that isn't available), tell the developer plainly.
-- `check` prints a `Scope:` line: the test, lint and CI files this change edits and the files outside the plan's "Files to touch". Tell the developer plainly what was edited and why (a test you changed to match new behavior is different from one you weakened to get green). Don't touch tests, lint or CI config just to make a check pass.
-- Never run the test, lint or build commands in place of `check`, and never edit its results.
+- If the developer changes the plan during the build, rerun the QA agent in "write cases" mode for the changed parts (it keeps the ids of unchanged cases).
+- End the step with `node .shipline/bin/stage.mjs check`: it runs the test, lint and build commands set in `.shipline/config.yml` and records the results. Use the Bash tool's maximum timeout (`timeout: 600000`), or run it in the background for a slow suite. Skip commands that are not set, and say so. Fix what fails and rerun it, and rerun it after any change to the code. If a failure can't be fixed here (it needs a service or a secret that isn't available), tell the developer plainly.
+- `check` prints a `Scope:` line: the test, lint and CI files this change edits and the files outside the plan's "Files to touch". Tell the developer plainly what was edited and why (a test you changed to match new behavior is different from one you weakened to get green). Don't touch tests, lint or CI config just to make a check pass. Never run the test, lint or build commands in place of `check`, and never edit its results.
 
 ## Verify
 
-- Check the result against each acceptance criterion, with evidence: a test, a command's output, or something you saw. Write `verification.md` in the task folder: a checklist (each criterion with its evidence and whether it holds), then a step-by-step test plan for the developer (what to do, what to expect), including the edge cases from the plan.
-- For UI work, run the app and check it in a browser, including the empty, loading and error states, when the tooling allows it; otherwise say plainly what could not be checked. When `stage.mjs` prints a `Dev app running at <url>` line, the developer started the app from Shipline: use that URL instead of starting another dev server.
-- If something fails or can't be verified, say so. Don't mark a criterion as met without evidence.
-- Then always ask the developer, with AskUserQuestion, whether to run the QA agent (qa-bug-hunter) on the change. Run it only if they say yes.
+QA runs the test cases and a reviewer reads the diff, at the same time. For a small change Verify is skipped with a reason, which also skips QA and the review.
 
-## Self-review
-
-- Review the diff (`git diff` against the merge-base of the base branch): the reviewer agent when it is installed, otherwise yourself. Look at correctness, scope creep, edge cases, security, the repo's conventions, and leftovers (debug output, unrelated edits, files outside the plan).
-- Fix what you find, and rerun `stage.mjs check` if the code changed.
+- Wait for the QA agent that is writing the cases (if it is still running) and run `node .shipline/bin/stage.mjs cases` to check `test-cases.json` and write `test-cases.md`.
+- Start in parallel: the `qa-bug-hunter` agent in "run cases" mode and the `reviewer` agent. Give the reviewer only the task folder path, the plan path and the base branch (no summary of your own work); it reads the diff and the untracked files, the case definitions (not their results) and the security rules, and reports its findings as a table.
+- Before QA starts, you (not a subagent) prepare the run: if a case has UI steps and no `Dev app running at <url>` line is printed, run `commands.dev` once through Bash in the app (the Preview starts it); start QA's "reconcile" pass in the foreground (QA reads the diff and may change only each case's targets, `goto` and `expectUrl` paths and the test name in a unit command, logged in `adjusted`; a criterion the code doesn't meet stays as written); and if a case has command steps, run `stage.mjs cases --commands` and ask the fixed question "Run the test commands listed above?" with the list as the description of "Yes, run them". On "Not yet" the command cases stay not-run and the UI cases still run.
+- QA runs `stage.mjs check` first (a failing check goes back to Build before any case runs), then `node .shipline/bin/qa-run.mjs --all` in the background and waits for it. Only the runner writes statuses and evidence; QA never edits them. QA then writes `verification.md`: the counts, a table of the cases (id, title, status), notes on each failure, and a step-by-step manual test plan for the developer.
+- Show the reviewer's table in the chat as it came. Fix blockers and majors; say which minors you fixed or left, and why.
+- Any fix made here, from a failed case or a reviewer finding, goes back to Build (`stage.mjs step build`), passes `check`, then returns to Verify and reruns `qa-run.mjs --round` on the failed cases, the cases whose `area` overlaps the changed files and the cases with no `area`. That is one round. The reviewer runs once, at the first Verify. After round 3 with failures left, ask the developer (AskUserQuestion: "Fix more", "Accept and continue", "Stop here").
+- Cases that are `not-run` don't trigger a round; list them for the developer with the reason. Don't mark a criterion as met without evidence.
 
 ## Commit & PR
 

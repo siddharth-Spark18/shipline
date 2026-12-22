@@ -29,7 +29,7 @@ describe('run-hook.mjs', () => {
     assert.equal(r.code, 0, r.stderr);
     const json = JSON.parse(r.stdout);
     assert.deepEqual(Object.keys(json), ['systemMessage']);
-    assert.match(json.systemMessage, /^Shipline guard hook crashed: boom: first line\. Its checks are off for this call; run `npx @forgeyard\/shipline upgrade` or fix \.shipline\/bin\.$/);
+    assert.match(json.systemMessage, /^Shipline guard hook crashed: boom: first line\. Its checks are off for this call\. Update the workflow from the Shipline desktop app \(All projects, the repo's ⋯ menu, Update workflow…\), or ask whoever added Shipline to this repo to update it, or fix \.shipline\/bin\.$/);
     assert.ok(!json.systemMessage.includes('second line'));
   });
 

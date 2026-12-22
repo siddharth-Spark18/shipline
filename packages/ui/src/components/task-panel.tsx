@@ -29,6 +29,7 @@ import {
 } from '@/components/side-panel/overview-list';
 import { Gone, TabStrip } from '@/components/side-panel/tab-strip';
 import { StepDot } from '@/components/stage-dots';
+import { TestCasesSection } from '@/components/test-cases';
 import {
   MAX_WIDTH,
   MIN_WIDTH,
@@ -348,13 +349,13 @@ function CurrentBlock({
       {step.id === 'followup' && (
         <PrFollowupBlock task={task} follow={follow} onAddress={onAddress} ended={ended} />
       )}
-      {step.id === 'test' && <ChecksRows checks={task.checks} />}
+      {step.id === 'build' && <ChecksRows checks={task.checks} />}
     </div>
   );
 }
 
 /**
- * Vertical timeline of the nine steps, read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
+ * Vertical timeline of the six steps, read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
  * with its reason); the current one carries a tinted block with its details. The dot of the current step beats while
  * Claude works and pulses in amber while it waits for an answer.
  */
@@ -460,7 +461,9 @@ export function StepTimeline({
                       <PrFollowupBlock task={task} follow={follow} />
                     </div>
                   )}
-                  {s.id === 'test' && s.status !== 'pending' && <ChecksRows checks={task.checks} />}
+                  {s.id === 'build' && s.status !== 'pending' && (
+                    <ChecksRows checks={task.checks} />
+                  )}
                 </>
               )}
             </li>
@@ -653,6 +656,7 @@ function TaskBlock({
             onAddress={onAddress}
             ended={ended}
           />
+          {task.testCases && <TestCasesSection testCases={task.testCases} />}
         </>
       )}
       <div className="flex flex-col gap-1 border-t pt-2">

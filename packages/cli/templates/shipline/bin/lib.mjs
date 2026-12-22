@@ -766,24 +766,24 @@ export function readSession(root, sessionId) {
 
 // ---------- the standard path: steps, task types and the recorded questions ----------
 
-// The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
+// The six steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
 // the Plan step's lives in the repo for a task with task.docs: see stepDocument).
 export const STEPS = [
   { id: 'understand', name: 'Understand', document: 'brief.md' },
-  { id: 'explore', name: 'Explore', document: null },
   { id: 'plan', name: 'Plan', document: 'plan.md' },
   { id: 'build', name: 'Build', document: null },
-  { id: 'test', name: 'Test', document: null },
   { id: 'verify', name: 'Verify', document: 'verification.md' },
-  { id: 'review', name: 'Self-review', document: null },
   { id: 'pr', name: 'Commit & PR', document: null },
   { id: 'followup', name: 'PR follow-up', document: null },
 ];
+// The ids of the nine-step path (4.1.0 and older) that are part of another step now. `stage.mjs step <retired id>` moves to the
+// mapped step and says so.
+export const RETIRED_STEPS = { explore: 'plan', test: 'build', review: 'verify' };
 export const STEP_IDS = STEPS.map((s) => s.id);
 export const STEP_STATUSES = ['pending', 'current', 'done', 'skipped'];
 // The conventional types a task has: the `{type}` of branch_pattern and the commit prefix. Not a gate.
 export const TASK_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor'];
-export const MANIFEST_VERSION = 2;
+export const MANIFEST_VERSION = 3;
 
 // The fixed AskUserQuestion texts. stage.mjs prints them word for word and record-answer.mjs matches them exactly.
 // `answers` is the manifest key the answer is recorded under: the kind itself. `values` (optional) maps an option to the
@@ -799,6 +799,9 @@ export const FIXED_QUESTIONS = {
     step: 'followup',
   },
   push: { header: 'Shipline', question: 'Push these fixes and reply to the comments?', options: ['Yes, push and reply', 'Not yet'], step: 'followup' },
+  // Asked at Verify when a test case has command steps. The "Yes, run them" option's description is the command list (the
+  // text `stage.mjs cases --commands` printed); record-answer.mjs records the answer with the hash of that list.
+  qa_commands: { header: 'Shipline', question: 'Run the test commands listed above?', options: ['Yes, run them', 'Not yet'], step: 'verify' },
 };
 
 // The fixed question whose text is `text`: { kind, ...question }, or null.
@@ -820,6 +823,57 @@ export function isStepManifest(m) {
 }
 
 export const currentStep = (manifest) => manifest.steps.find((s) => s.status === 'current') || null;
+
+// Turns a version 2 manifest (the nine-step path of 3.0 to 4.1) into version 3 (six steps), in memory; anything else is
+// returned as it is. Explore, Test and Self-review are part of Plan, Build and Verify now: a merged step is current when the
+// task was in one of its parts (or had not got past it), and carries the old status otherwise. answers, followup, checks,
+// task, abandoned, complete and the step log are carried over unchanged.
+export function migrateManifest(m) {
+  if (!isObj(m) || m.version !== 2 || !Array.isArray(m.steps)) return m;
+  const old = {};
+  for (const s of m.steps) if (isObj(s) && typeof s.id === 'string') old[s.id] = s;
+  const get = (id) => old[id] || { id, status: 'pending' };
+  const done = (st) => st === 'done' || st === 'skipped';
+  const latest = (...list) => list.map((s) => s.updated).filter((u) => typeof u === 'string').sort().pop();
+  const make = (id, status, from, ...also) => {
+    const out = { id, status };
+    if (status === 'skipped' && from.status === 'skipped' && typeof from.reason === 'string' && from.reason) out.reason = from.reason;
+    const updated = latest(from, ...also);
+    if (updated) out.updated = updated;
+    return out;
+  };
+  const merged = (target, part) => {
+    const t = get(target);
+    const p = get(part);
+    if (done(p.status)) return t.status;
+    return t.status === 'pending' ? 'pending' : 'current';
+  };
+  const plan = get('plan');
+  const explore = get('explore');
+  let planStatus = plan.status;
+  if (explore.status === 'current') planStatus = 'current';
+  else if (plan.status === 'pending' && explore.status === 'done') planStatus = 'current';
+  const steps = [
+    make('understand', get('understand').status, get('understand')),
+    make('plan', planStatus, plan, explore),
+    make('build', merged('build', 'test'), get('build'), get('test')),
+    make('verify', merged('verify', 'review'), get('verify'), get('review')),
+    make('pr', get('pr').status, get('pr')),
+    make('followup', get('followup').status, get('followup')),
+  ];
+  let seen = false;
+  for (const s of steps) {
+    if (s.status !== 'current') continue;
+    if (seen) s.status = 'pending';
+    seen = true;
+  }
+  if (!seen && !m.complete && !m.abandoned) {
+    const next = steps.find((s) => !done(s.status));
+    if (next) next.status = 'current';
+  }
+  for (const s of steps) if (s.status !== 'skipped') delete s.reason;
+  return { ...m, version: MANIFEST_VERSION, steps };
+}
 
 // The 2.x manifest of a task the 3.0 upgrade (or this version, finding it) closes.
 export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
@@ -1140,12 +1194,9 @@ export function stepRules(root, stepId) {
 // What a step prints when rules.md has no section for it.
 export const DEFAULT_STEP_GUIDANCE = {
   understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
-  explore: 'Read the code that is relevant to the task. Nothing to write.',
-  plan: 'Write the plan file (for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough.',
-  build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests.',
-  test: 'Run `node .shipline/bin/stage.mjs check` (the configured test, lint and build commands) and fix what fails.',
-  verify: 'Check the result against the acceptance criteria, write verification.md with a step-by-step test plan, then ask the developer whether to run the QA agent.',
-  review: 'Review the diff (the reviewer agent when installed) and fix what it finds.',
+  plan: 'Read the code the task touches, interview the developer about every open design choice, then write the plan (stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task; for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough. After approval, start the QA agent in the background to write the test cases, then build.',
+  build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests. End with `node .shipline/bin/stage.mjs check` and fix what fails.',
+  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan.',
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
   followup: 'On request: run `node .shipline/bin/stage.mjs pr-feedback` (what is new on the PR: review comments, failing checks, conflicts), address it, and push and reply as the developer decides. The task stays open until the PR is merged; then run `stage.mjs finish`.',
 };
@@ -1174,8 +1225,9 @@ export function manifestPath(root, taskDir) {
   return path.resolve(root, taskDir, 'manifest.json');
 }
 
+// The task's manifest, a version 2 one (nine steps) migrated to version 3 in memory (stage.mjs writes it back as version 3).
 export function readManifest(root, taskDir) {
-  return readJson(manifestPath(root, taskDir));
+  return migrateManifest(readJson(manifestPath(root, taskDir)));
 }
 
 export function isDone(status) {
@@ -2648,6 +2700,405 @@ export function bashWriteTargets(parts, ctx) {
     }
   }
   return out;
+}
+
+// ---------- test cases (test-cases.json, written by the QA agent, run by qa-run.mjs) ----------
+// The task folder's test-cases.json holds the cases: their definitions (written by the QA agent) and their results (written
+// only by qa-run.mjs). `validateTestCases` checks the shape, `renderTestCasesMd` writes the readable test-cases.md from it,
+// and the server's task view reads it with the same validator. A case's steps are a closed set: nothing here is code.
+
+export const CASE_TYPES = ['ui', 'api', 'cli', 'unit'];
+export const CASE_STATUSES = ['not-run', 'running', 'passed', 'failed'];
+export const TEST_CASES_FILE = 'test-cases.json';
+export const TEST_CASES_MD = 'test-cases.md';
+export const MAX_CASES = 200;
+export const MAX_STEPS = 50;
+export const OUTPUT_KEEP = 4000;
+export const COMMAND_MAX_TIMEOUT = 600;
+export const COMMAND_DEFAULT_TIMEOUT = 120;
+export const WAIT_MAX_MS = 10_000;
+const CASE_KEYS = ['id', 'title', 'criterion', 'type', 'area', 'expected', 'run', 'status', 'reason', 'round', 'evidence'];
+const TOP_KEYS = ['version', 'rounds', 'cases', 'adjusted', 'note'];
+const TARGET_KEYS = ['role', 'name', 'label', 'text', 'testId'];
+
+const isStr = (v, max = 2000) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+// A path under the dev app's URL: "/", "/items?x=1". Not "//host" or a full URL.
+const isAppPath = (v) => isStr(v, 500) && v.startsWith('/') && !v.startsWith('//') && !/[\s\\]/.test(v);
+const isTarget = (t) => {
+  if (!isObj(t)) return false;
+  const keys = Object.keys(t);
+  if (!keys.length || keys.some((k) => !TARGET_KEYS.includes(k))) return false;
+  if ('role' in t) return keys.every((k) => k === 'role' || k === 'name') && isStr(t.role, 50) && (!('name' in t) || isStr(t.name, 500));
+  return keys.length === 1 && isStr(t[keys[0]], 500);
+};
+const isOneLine = (v) => isStr(v, 2000) && !/[\r\n]/.test(v);
+const isRegexText = (v) => isStr(v, 500);
+
+// The closed set of steps. For each: its fields, [required, optional], and the check of each field.
+const FIELD_CHECK = {
+  path: isAppPath,
+  target: isTarget,
+  value: (v) => typeof v === 'string' && v.length <= 2000,
+  key: (v) => isStr(v, 50),
+  text: (v) => isStr(v, 2000),
+  ms: (v) => isInt(v, 0, WAIT_MAX_MS),
+  caption: (v) => isStr(v, 300),
+  command: isOneLine,
+  expectExit: (v) => isInt(v, 0, 255),
+  expectOutput: isRegexText,
+  timeout: (v) => typeof v === 'number' && v > 0 && v <= COMMAND_MAX_TIMEOUT,
+};
+export const STEP_SPECS = {
+  goto: [['path'], []],
+  click: [['target'], []],
+  fill: [['target', 'value'], []],
+  press: [['key'], []],
+  select: [['target', 'value'], []],
+  expectText: [['text'], ['target']],
+  expectVisible: [['target'], []],
+  expectHidden: [['target'], []],
+  expectUrl: [['path'], []],
+  wait: [['ms'], []],
+  shot: [['caption'], []],
+  command: [['command'], ['expectExit', 'expectOutput', 'timeout']],
+};
+
+// An error text for one step, or null when it is valid.
+function stepError(step, type) {
+  if (!isObj(step)) return 'is not an object';
+  const spec = STEP_SPECS[step.step];
+  if (!spec) return `has an unknown step ${JSON.stringify(step.step)} (the steps are ${Object.keys(STEP_SPECS).join(', ')})`;
+  if (type === 'ui' ? step.step === 'command' : step.step !== 'command') return `is a ${step.step} step, which a ${type} case can't have`;
+  const [required, optional] = spec;
+  for (const k of Object.keys(step)) if (k !== 'step' && !required.includes(k) && !optional.includes(k)) return `has an unknown field "${k}" for ${step.step}`;
+  for (const k of required) if (!(k in step)) return `is missing "${k}" for ${step.step}`;
+  for (const k of [...required, ...optional]) if (k in step && !FIELD_CHECK[k](step[k])) return `has an invalid "${k}" for ${step.step}`;
+  return null;
+}
+
+// A path in the task folder: relative, forward slashes, not leaving the folder.
+function insideTaskPath(p) {
+  if (!isStr(p, 500) || p.includes('\0') || p.includes('\\') || path.posix.isAbsolute(p)) return false;
+  const n = path.posix.normalize(p);
+  return n !== '.' && n !== '..' && !n.startsWith('../');
+}
+
+function evidenceError(ev) {
+  if (!isObj(ev)) return 'is not an object';
+  const allowed = { screenshot: ['kind', 'path', 'caption'], output: ['kind', 'command', 'exit', 'output'], step: ['kind', 'text', 'ok', 'error'] }[ev.kind];
+  if (!allowed) return `has an unknown kind ${JSON.stringify(ev.kind)}`;
+  for (const k of Object.keys(ev)) if (!allowed.includes(k)) return `has an unknown field "${k}"`;
+  if (ev.kind === 'screenshot') {
+    if (!insideTaskPath(ev.path)) return 'has a path that is not inside the task folder';
+    if (ev.caption !== undefined && typeof ev.caption !== 'string') return 'has an invalid caption';
+  } else if (ev.kind === 'output') {
+    if (typeof ev.command !== 'string' || typeof ev.output !== 'string') return 'needs a command and an output';
+    if (ev.exit !== null && !Number.isInteger(ev.exit)) return 'has an invalid exit';
+  } else {
+    if (typeof ev.text !== 'string' || typeof ev.ok !== 'boolean') return 'needs text and ok';
+    if (ev.error !== undefined && typeof ev.error !== 'string') return 'has an invalid error';
+  }
+  return null;
+}
+
+// Checks a parsed test-cases.json. -> { ok: true, data, counts: { passed, failed, notRun } } with defaults filled in (status
+// "not-run", round 0, evidence []; a screenshot whose file is missing in `taskDir` gets `missing: true`), or
+// { ok: false, error } with the first problem found.
+export function validateTestCases(raw, { taskDir = null } = {}) {
+  const bad = (error) => ({ ok: false, error });
+  if (!isObj(raw)) return bad('the file must hold one JSON object');
+  for (const k of Object.keys(raw)) if (!TOP_KEYS.includes(k)) return bad(`unknown key "${k}"`);
+  if (raw.version !== 1) return bad('"version" must be 1');
+  if (raw.rounds !== undefined && !isInt(raw.rounds, 0, 1000)) return bad('"rounds" must be a whole number');
+  if (raw.note !== undefined && typeof raw.note !== 'string') return bad('"note" must be text');
+  if (!Array.isArray(raw.cases)) return bad('"cases" must be a list');
+  if (raw.cases.length > MAX_CASES) return bad(`at most ${MAX_CASES} cases`);
+  const adjusted = raw.adjusted === undefined ? [] : raw.adjusted;
+  if (!Array.isArray(adjusted)) return bad('"adjusted" must be a list');
+  for (const [i, a] of adjusted.entries()) {
+    if (!isObj(a) || Object.keys(a).some((k) => !['id', 'field', 'from', 'to'].includes(k)) || !['id', 'field', 'from', 'to'].every((k) => typeof a[k] === 'string')) return bad(`adjusted[${i}] must be { id, field, from, to } as text`);
+  }
+  const ids = new Set();
+  const cases = [];
+  for (const [i, c] of raw.cases.entries()) {
+    const at = `cases[${i}]`;
+    if (!isObj(c)) return bad(`${at} is not an object`);
+    for (const k of Object.keys(c)) if (!CASE_KEYS.includes(k)) return bad(`${at} has an unknown key "${k}"`);
+    if (typeof c.id !== 'string' || !/^TC-[0-9]{1,6}$/.test(c.id)) return bad(`${at}: "id" must look like TC-1`);
+    if (ids.has(c.id)) return bad(`${c.id} appears twice`);
+    ids.add(c.id);
+    const here = c.id;
+    if (!isStr(c.title, 300)) return bad(`${here}: "title" is required`);
+    if (!isStr(c.criterion, 2000)) return bad(`${here}: "criterion" is required`);
+    if (!CASE_TYPES.includes(c.type)) return bad(`${here}: "type" must be one of ${CASE_TYPES.join(', ')}`);
+    if (c.area !== undefined && !(Array.isArray(c.area) && c.area.length <= 50 && c.area.every((g) => isStr(g, 300)))) return bad(`${here}: "area" must be a list of repo globs`);
+    if (!isStr(c.expected, 2000)) return bad(`${here}: "expected" is required`);
+    if (!Array.isArray(c.run)) return bad(`${here}: "run" must be a list of steps`);
+    if (c.run.length > MAX_STEPS) return bad(`${here}: at most ${MAX_STEPS} steps`);
+    for (const [j, st] of c.run.entries()) {
+      const e = stepError(st, c.type === 'ui' ? 'ui' : c.type);
+      if (e) return bad(`${here}.run[${j}] ${e}`);
+    }
+    if (c.type === 'ui' && c.run.length && c.run[0].step !== 'goto') return bad(`${here}: a ui case starts with a goto step`);
+    if (c.status !== undefined && !CASE_STATUSES.includes(c.status)) return bad(`${here}: "status" must be one of ${CASE_STATUSES.join(', ')}`);
+    if (c.reason !== undefined && typeof c.reason !== 'string') return bad(`${here}: "reason" must be text`);
+    if (c.round !== undefined && !isInt(c.round, 0, 1000)) return bad(`${here}: "round" must be a whole number`);
+    if (c.evidence !== undefined && !Array.isArray(c.evidence)) return bad(`${here}: "evidence" must be a list`);
+    const evidence = [];
+    for (const [j, ev] of (c.evidence || []).entries()) {
+      const e = evidenceError(ev);
+      if (e) return bad(`${here}.evidence[${j}] ${e}`);
+      if (ev.kind === 'screenshot' && taskDir && !existsSync(path.join(taskDir, ...ev.path.split('/')))) evidence.push({ ...ev, missing: true });
+      else evidence.push(ev);
+    }
+    cases.push({ ...c, area: c.area || [], status: c.status || 'not-run', round: c.round || 0, evidence });
+  }
+  const counts = {
+    passed: cases.filter((c) => c.status === 'passed').length,
+    failed: cases.filter((c) => c.status === 'failed').length,
+    notRun: cases.filter((c) => c.status === 'not-run' || c.status === 'running').length,
+  };
+  return { ok: true, data: { version: 1, rounds: raw.rounds || 0, note: raw.note || '', cases, adjusted }, counts };
+}
+
+const targetText = (t) => (t.role ? `${t.role}${t.name ? ` "${t.name}"` : ''}` : t.label ? `field "${t.label}"` : t.text ? `text "${t.text}"` : `test id "${t.testId}"`);
+
+// A step in words, for test-cases.md and the app.
+export function stepText(s) {
+  switch (s.step) {
+    case 'goto': return `go to ${s.path}`;
+    case 'click': return `click ${targetText(s.target)}`;
+    case 'fill': return `type "${s.value}" into ${targetText(s.target)}`;
+    case 'press': return `press ${s.key}`;
+    case 'select': return `choose "${s.value}" in ${targetText(s.target)}`;
+    case 'expectText': return `expect the text "${s.text}"${s.target ? ` in ${targetText(s.target)}` : ''}`;
+    case 'expectVisible': return `expect ${targetText(s.target)} to be visible`;
+    case 'expectHidden': return `expect ${targetText(s.target)} to be hidden`;
+    case 'expectUrl': return `expect the page to be at ${s.path}`;
+    case 'wait': return `wait ${s.ms} ms`;
+    case 'shot': return `take a screenshot: ${s.caption}`;
+    case 'command': return `run \`${s.command}\`${s.expectExit ? ` (expect exit ${s.expectExit})` : ''}${s.expectOutput ? ` (expect output ${s.expectOutput})` : ''}`;
+    default: return String(s.step);
+  }
+}
+
+// test-cases.md from a validated file's `data`: a summary line, then one section per case.
+export function renderTestCasesMd(data) {
+  const n = (st) => data.cases.filter((c) => c.status === st).length;
+  const notRun = n('not-run') + n('running');
+  const lines = [
+    '# Test cases',
+    '',
+    `${data.cases.length} ${data.cases.length === 1 ? 'case' : 'cases'}: ${n('passed')} passed, ${n('failed')} failed, ${notRun} not run${data.rounds ? ` (fix round ${data.rounds})` : ''}.`,
+  ];
+  if (data.note) lines.push('', data.note);
+  for (const c of data.cases) {
+    lines.push('', `### ${c.id}: ${c.title}`, '', `- Status: ${c.status === 'running' ? 'not run' : c.status}${c.reason ? ` (${c.reason})` : ''}`, `- Type: ${c.type}`, `- Covers: ${c.criterion}`, `- Expected: ${c.expected}`);
+    if (c.area.length) lines.push(`- Area: ${c.area.join(', ')}`);
+    if (c.run.length) lines.push('- Steps:', ...c.run.map((s, i) => `  ${i + 1}. ${stepText(s)}`));
+    for (const ev of c.evidence) {
+      if (ev.kind === 'screenshot') lines.push('', ev.missing ? `Evidence missing: ${ev.path}` : `![${(ev.caption || ev.path).replace(/[\[\]]/g, '')}](${ev.path})`);
+      else if (ev.kind === 'output') lines.push('', `Output of \`${ev.command}\` (exit ${ev.exit === null ? 'none' : ev.exit}):`, '', '```', ev.output.replace(/```/g, "'''"), '```');
+    }
+  }
+  if (data.adjusted.length) {
+    lines.push('', '## Adjusted after the code was written', '');
+    for (const a of data.adjusted) lines.push(`- ${a.id}: ${a.field} changed from \`${a.from}\` to \`${a.to}\``);
+  }
+  return lines.join('\n') + '\n';
+}
+
+// The distinct command lines of every command step, sorted: what the developer approves once before the first run.
+export function commandLinesOf(cases) {
+  const set = new Set();
+  for (const c of cases) for (const s of c.run || []) if (s && s.step === 'command' && typeof s.command === 'string') set.add(s.command.trim());
+  return [...set].filter(Boolean).sort();
+}
+
+// The hash of a list of command lines (sorted, distinct, trimmed).
+export function commandsHashOf(lines) {
+  const list = [...new Set(lines.map((l) => String(l).trim()).filter(Boolean))].sort();
+  return createHash('sha256').update(list.join('\n')).digest('hex');
+}
+
+// Did the developer approve exactly the commands the cases have now? -> { ok: true } or { ok: false, reason }.
+export function commandsApproval(manifest, cases) {
+  const a = manifest && manifest.answers && manifest.answers.qa_commands;
+  const now = commandsHashOf(commandLinesOf(cases));
+  if (a && a.answer === FIXED_QUESTIONS.qa_commands.options[0] && typeof a.commandsHash === 'string' && a.commandsHash === now) return { ok: true };
+  return { ok: false, reason: "The test commands changed or weren't approved: ask again" };
+}
+
+// ---------- security rule files and stack detection ----------
+
+export const SECURITY_STACKS = {
+  nextjs: 'Next.js',
+  express: 'Express',
+  supabase: 'Supabase',
+  firebase: 'Firebase',
+  'aws-s3': 'AWS S3',
+  fastapi: 'FastAPI',
+  llm: 'LLM features',
+  spa: 'a browser SPA',
+};
+
+function depsOf(dir) {
+  const names = new Set();
+  try {
+    const j = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    if (isObj(j)) for (const k of ['dependencies', 'devDependencies']) if (isObj(j[k])) for (const n of Object.keys(j[k])) names.add(n);
+  } catch {
+    // No package.json, or an unreadable one: no dependencies.
+  }
+  return names;
+}
+
+function pythonText(dir) {
+  let text = '';
+  for (const f of ['pyproject.toml', 'requirements.txt']) {
+    try {
+      text += `\n${readFileSync(path.join(dir, f), 'utf8')}`;
+    } catch {
+      // Not there.
+    }
+  }
+  return text.toLowerCase();
+}
+
+// The stacks a repo uses, from the package.json files of the root and of the folders one level under packages/, apps/ and
+// services/, the Python dependency files, and a few config files: [{ id, name }] in a fixed order (the ids of SECURITY_STACKS).
+export function detectStacks(root) {
+  const dirs = [root];
+  for (const group of ['packages', 'apps', 'services']) {
+    try {
+      for (const e of readdirSync(path.join(root, group), { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith('.')) dirs.push(path.join(root, group, e.name));
+    } catch {
+      // No such folder.
+    }
+  }
+  const deps = new Set();
+  let py = '';
+  for (const d of dirs) {
+    for (const n of depsOf(d)) deps.add(n);
+    py += pythonText(d);
+  }
+  const has = (...names) => names.some((n) => deps.has(n));
+  const hasPrefix = (prefix) => [...deps].some((n) => n.startsWith(prefix));
+  const pyHas = (name) => new RegExp(`(^|[^a-z0-9_-])${name}([^a-z0-9_-]|$)`).test(py);
+  const found = new Set();
+  if (has('next')) found.add('nextjs');
+  if (has('express')) found.add('express');
+  if (hasPrefix('@supabase/') || existsSync(path.join(root, 'supabase'))) found.add('supabase');
+  if (has('firebase', 'firebase-admin') || existsSync(path.join(root, 'firebase.json'))) found.add('firebase');
+  if (has('aws-sdk') || deps.has('@aws-sdk/client-s3')) found.add('aws-s3');
+  if (pyHas('fastapi')) found.add('fastapi');
+  if (has('openai', '@anthropic-ai/sdk', 'anthropic', 'ai', 'langchain') || hasPrefix('@langchain/') || pyHas('openai') || pyHas('anthropic') || pyHas('langchain')) found.add('llm');
+  if (!deps.has('next') && has('react', 'vue', 'svelte', 'vite')) found.add('spa');
+  return Object.keys(SECURITY_STACKS).filter((id) => found.has(id)).map((id) => ({ id, name: SECURITY_STACKS[id] }));
+}
+
+// ---------- the guardrails' tool checks (the guard hook, and the QA runner's command steps) ----------
+
+export const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+export const STORE_DENY = 'Shipline: progress and approvals can only change through `stage.mjs` and your answers to its questions.';
+
+// Does this Bash command text reach the store's progress files or run the recorder?
+export function bashReachesProgress(command, store) {
+  if (/record-answer\.mjs/.test(command)) return true;
+  const flat = command.replace(/\\/g, '/');
+  const storeFwd = store.replace(/\\/g, '/');
+  const mentionsStore = [command, flat].some(
+    (c) =>
+      c.includes(store) ||
+      c.includes(storeFwd) ||
+      c.includes(shiplineHome().replace(/\\/g, '/')) ||
+      c.includes('~/.shipline') ||
+      c.includes('$HOME/.shipline') ||
+      c.includes('${HOME}/.shipline') ||
+      c.includes('$SHIPLINE_HOME') ||
+      c.includes('${SHIPLINE_HOME}') ||
+      c.includes('%SHIPLINE_HOME%'),
+  );
+  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /\/state\//.test(flat));
+}
+
+// Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).
+// Claude Code's own worktrees (.claude/worktrees/**) hold ordinary repo files, not configuration.
+const isAgentConfigPath = (rel) =>
+  (/^(\.claude|\.shipline)(\/|$)/i.test(rel) && !/^\.claude\/worktrees(\/|$)/i.test(rel)) || /^(CLAUDE\.md|\.mcp\.json)$/i.test(rel);
+
+// The guardrails for one tool call: { deny, ask } (the first reason of each, or null), each { text, kind, id }. A rail set to
+// `off` is skipped.
+export function railDecisions(input, root, cfg) {
+  const tool = String(input.tool_name || '');
+  const ti = input.tool_input || {};
+  const ctx = makeMatchCtx(root, input.cwd || root, cfg);
+  ctx.commandText = tool === 'Bash' ? ti.command : '';
+  const denies = [];
+  const asks = [];
+  // soft: a finding that always asks, even for a rail set to deny (env consumers, `.env.<name>` reads).
+  const raise = (id, what, soft = false) => (cfg.rails[id] === 'deny' && !soft ? denies : asks).push({ text: railReason(id, what, soft ? 'ask' : cfg.rails[id]), kind: 'rail', id });
+  const on = (id) => cfg.rails[id] !== 'off';
+  const protectedPath = (rel) => {
+    if (isAgentConfigPath(rel)) {
+      if (on('agent_config')) raise('agent_config', `${rel} is Claude Code or Shipline configuration`);
+    } else if (cfg.protected_paths.some((g) => globMatches(g, rel) || globMatches(g, `${rel}/`))) {
+      const g = cfg.protected_paths.find((x) => globMatches(x, rel) || globMatches(x, `${rel}/`));
+      asks.push({ text: `Shipline: ${rel} is protected in this repo (protected_paths in .shipline/config.yml)`, kind: 'protected', id: g });
+    }
+  };
+
+  if (FILE_TOOLS.has(tool)) {
+    const p = ti.file_path || ti.notebook_path;
+    if (typeof p === 'string' && p) {
+      const rel = repoRelative(root, resolveTarget(ctx, null, p));
+      if (rel !== null) protectedPath(rel);
+    }
+  } else if (tool === 'Read') {
+    const p = ti.file_path;
+    const tier = typeof p === 'string' && p ? credentialTier(p, ctx, null) : null;
+    if (on('read_credentials') && tier) raise('read_credentials', `${p} holds credentials`, tier === 'ask');
+  } else if (tool === 'Grep') {
+    // Searching a credential file prints its lines: Grep goes through the same rail as Read.
+    if (on('read_credentials')) {
+      const tier = typeof ti.path === 'string' && ti.path ? credentialTier(ti.path, ctx, null) : null;
+      if (tier) raise('read_credentials', `${ti.path} holds credentials`, tier === 'ask');
+      else if (typeof ti.glob === 'string' && globNamesCredential(ti.glob)) raise('read_credentials', `the glob ${ti.glob} names credential files`, true);
+    }
+  } else if (tool === 'Bash' && typeof ti.command === 'string') {
+    const parts = parseCommand(ti.command);
+    for (const id of RAIL_IDS) {
+      if (!on(id)) continue;
+      if (id === 'install_packages') {
+        // One reason for the whole command, listing every package a chain fetches.
+        const what = matchInstallPackages(parts, ctx);
+        if (what) raise(id, what);
+        continue;
+      }
+      for (const part of parts) {
+        const hit = matchRailTier(part, id, ctx);
+        if (hit) {
+          raise(id, hit.what, hit.ask);
+          break;
+        }
+      }
+    }
+    for (const t of bashWriteTargets(parts, ctx)) if (!path.isAbsolute(t)) protectedPath(t);
+  }
+  return { deny: denies[0] || null, ask: asks[0] || null };
+}
+
+// What the guardrails say about one Bash command: { decision: 'allow' | 'deny' | 'ask', reason, kind, id }. `ctx` is the
+// context makeMatchCtx(root, cwd, cfg) builds. The store's progress files and the recorder are denied; then the rails
+// and protected paths (a rail set to deny is `deny`, an ask is `ask`).
+export function bashDecision(command, ctx) {
+  if (bashReachesProgress(command, storeDir(ctx.root))) return { decision: 'deny', reason: STORE_DENY, kind: 'store', id: 'store' };
+  const d = railDecisions({ tool_name: 'Bash', tool_input: { command }, cwd: ctx.cwd }, ctx.root, ctx.cfg);
+  if (d.deny) return { decision: 'deny', reason: d.deny.text, kind: d.deny.kind, id: d.deny.id };
+  if (d.ask) return { decision: 'ask', reason: d.ask.text, kind: d.ask.kind, id: d.ask.id };
+  return { decision: 'allow', reason: '', kind: null, id: null };
 }
 
 // ---------- scope check (`stage.mjs check`) ----------

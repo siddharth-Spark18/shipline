@@ -37,6 +37,8 @@ import { chromium } from 'playwright-core';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'packages', 'cli');
 const FIXTURE = path.join(ROOT, 'scripts', 'a11y-fixture');
+// A 1x1 PNG, the screenshot of a failed test case.
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const FAKE_CLAUDE = path.join(CLI, 'test', 'fixtures', 'fake-claude.mjs');
 const AXE = createRequire(import.meta.url).resolve('axe-core/axe.min.js');
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
@@ -152,7 +154,7 @@ function makeFixtureRepo(scratch) {
   git(dir, 'commit', '-q', '-m', 'initial');
   const r = spawnSync(
     process.execPath,
-    [path.join(CLI, 'bin', 'shipline.mjs'), 'init', '--dir', dir],
+    [path.join(CLI, 'scripts', 'dev-cli.mjs'), 'init', '--dir', dir],
     {
       env: process.env,
       encoding: 'utf8',
@@ -209,7 +211,7 @@ async function startServer(env, dir, home, claudeConfig, { desktop = false } = {
         '-e',
         `import { startServer } from ${JSON.stringify(pathToFileURL(path.join(CLI, 'src', 'ui', 'server.mjs')).href)}; await startServer({ dir: ${JSON.stringify(dir)}, open: false, desktop: true });`,
       ]
-    : [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', dir, '--no-open'];
+    : [path.join(CLI, 'scripts', 'dev-cli.mjs'), 'ui', '--dir', dir, '--no-open'];
   const child = spawn(
     process.execPath,
     cmd,
@@ -1200,7 +1202,7 @@ function scenarios(ctx) {
         async run(page, s) {
           const r = spawnSync(
             process.execPath,
-            [path.join(CLI, 'bin', 'shipline.mjs'), 'ui', '--dir', plain, '--no-open'],
+            [path.join(CLI, 'scripts', 'dev-cli.mjs'), 'ui', '--dir', plain, '--no-open'],
             {
               env: { ...process.env, SHIPLINE_HOME: s.home },
               encoding: 'utf8',
@@ -1513,6 +1515,61 @@ function scenarios(ctx) {
         mkdirSync(path.dirname(target(f)), { recursive: true });
         cpSync(path.join(FIXTURE, 'task', f), target(f));
       }
+      // QA's test cases with the runner's results: one passed, one failed with a screenshot and command output, one not run.
+      mkdirSync(path.join(taskDir, 'evidence'), { recursive: true });
+      writeFileSync(path.join(taskDir, 'evidence', 'TC-2-1.png'), Buffer.from(TINY_PNG, 'base64'));
+      writeFileSync(
+        path.join(taskDir, 'test-cases.json'),
+        JSON.stringify({
+          version: 1,
+          rounds: 1,
+          adjusted: [],
+          cases: [
+            {
+              id: 'TC-1',
+              title: 'Export the list as CSV',
+              criterion: 'The user can export the list as CSV',
+              type: 'api',
+              expected: 'The export command exits 0 and prints a header row',
+              run: [{ step: 'command', command: 'node export.js --csv', expectOutput: 'id,name' }],
+              status: 'passed',
+              round: 1,
+              evidence: [{ kind: 'output', command: 'node export.js --csv', exit: 0, output: 'id,name\n1,Ada\n' }],
+            },
+            {
+              id: 'TC-2',
+              title: 'The Export button downloads the file',
+              criterion: 'Export is one click from the list',
+              type: 'ui',
+              expected: 'A download starts after one click on Export',
+              run: [
+                { step: 'goto', path: '/' },
+                { step: 'click', target: { role: 'button', name: 'Export' } },
+                { step: 'shot', caption: 'After clicking Export' },
+              ],
+              status: 'failed',
+              reason: 'click button "Export": Timed out waiting for the button',
+              round: 1,
+              evidence: [
+                { kind: 'step', text: 'go to /', ok: true },
+                { kind: 'step', text: 'click button "Export"', ok: false, error: 'Timed out waiting for the button' },
+                { kind: 'screenshot', path: 'evidence/TC-2-1.png', caption: 'Failed: click button "Export"' },
+              ],
+            },
+            {
+              id: 'TC-3',
+              title: 'An empty list exports a header only',
+              criterion: 'Edge case: the list is empty',
+              type: 'unit',
+              expected: 'Only the header row is written',
+              run: [{ step: 'command', command: 'pnpm test -- -t "empty export"' }],
+              status: 'not-run',
+              reason: "You didn't approve its commands",
+              evidence: [],
+            },
+          ],
+        }),
+      );
       writeFileSync(s.release, 'go');
       await api.waitFor(
         async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).entries.length > 2,
@@ -1621,6 +1678,21 @@ function scenarios(ctx) {
           await showOverview(page);
           await page.getByRole('region', { name: /^Documents \(/ }).waitFor();
           await page.waitForSelector('text=/updated/');
+        },
+      },
+      {
+        name: "panel: the Overview's Test cases section (passed, failed with a screenshot, not run), one case expanded",
+        phone: true,
+        async run(page, s) {
+          await planChat(page, s);
+          await showOverview(page);
+          const section = page.getByRole('region', { name: 'Test cases' });
+          await section.waitFor();
+          await section.getByRole('button', { name: /TC-2/ }).click();
+          await section.getByRole('img', { name: /Failed: click button/ }).waitFor();
+          await section.getByRole('button', { name: /TC-1/ }).click();
+          await section.getByText('id,name').first().waitFor();
+          await settle(page, 200);
         },
       },
       {
@@ -1920,6 +1992,26 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'settings, the Rules tab of Workflow with the merged-rules notice (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          const notice = path.join(s.home, 'machine', 'rules-notice.json');
+          mkdirSync(path.dirname(notice), { recursive: true });
+          writeFileSync(notice, JSON.stringify({ version: '4.2.0', at: new Date().toISOString() }));
+          await go(page, s, '#/settings/workflow');
+          await page
+            .getByRole('group', { name: 'Workflow file' })
+            .getByRole('button', { name: 'Rules' })
+            .click({ timeout: 15_000 });
+          await page.getByText(/merged its new step rules into your edited rules/).waitFor({ timeout: 15_000 });
+          await page.getByRole('button', { name: 'Dismiss' }).waitFor();
+          await settle(page, 300);
+          rmSync(notice, { force: true });
+        },
+      },
+      {
         name: 'chat at 1920px with a code block and a table',
         async run(page, s) {
           await widen(page, 1920);
@@ -2022,6 +2114,19 @@ function scenarios(ctx) {
           await go(page, s, '#/all');
           await page.getByRole('button', { name: /^No folder/ }).waitFor();
           await page.getByRole('button', { name: /Plan a todo app → / }).waitFor();
+        },
+      },
+      {
+        // Typing / on New chat with No folder blanked the app (4.1.0): no project to list commands from. The menu opens and
+        // says commands are listed once the chat has started.
+        name: 'new chat with No folder: the / menu',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await go(page, s, '#/new');
+          const box = page.getByRole('textbox').first();
+          await box.click();
+          await box.fill('/');
+          await page.getByText('Commands are listed once the chat has started.').waitFor();
         },
       },
       {

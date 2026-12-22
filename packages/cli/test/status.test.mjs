@@ -102,12 +102,9 @@ describe('status with a session: short by default, --verbose for the rules and p
       [
         'Task add-export (feat) branch: feat/add-export',
         '[>] understand',
-        '[ ] explore',
         '[ ] plan',
         '[ ] build',
-        '[ ] test',
         '[ ] verify',
-        '[ ] review',
         '[ ] pr',
         '[ ] followup',
         '',
@@ -128,7 +125,7 @@ describe('status with a session: short by default, --verbose for the rules and p
     const r = stage(dir, ['status', '--verbose'], 'v1');
     assert.equal(r.code, 0, r.stderr);
     assert.ok(r.stdout.startsWith(`Task ${taskDir} (feat)\n`), r.stdout);
-    assert.match(r.stdout, /Current step: Understand \[understand\] \(1 of 9\)/);
+    assert.match(r.stdout, /Current step: Understand \[understand\] \(1 of 6\)/);
     assert.ok(r.stdout.includes(`Document: ${path.join(taskDir, 'brief.md')}`));
     assert.match(r.stdout, /Read the request\. If it names a ticket/);
   });
@@ -136,7 +133,6 @@ describe('status with a session: short by default, --verbose for the rules and p
   test('the document line drops "(not written yet)" once it exists; the plan step names its fixed question', () => {
     writeFileSync(path.join(taskDir, 'brief.md'), '# Brief\n');
     assert.match(stage(dir, ['status'], 'v1').stdout, /^Document: brief\.md$/m);
-    assert.equal(stage(dir, ['step', 'explore'], 'v1').code, 0);
     assert.equal(stage(dir, ['step', 'plan'], 'v1').code, 0);
     const r = stage(dir, ['status'], 'v1');
     assert.match(r.stdout, /^Current step: Plan \[plan\]$/m);
@@ -144,15 +140,13 @@ describe('status with a session: short by default, --verbose for the rules and p
     assert.match(r.stdout, /^\[x\] understand$/m);
   });
 
-  test('the test step shows the recorded check results; the pr step names the commit question', () => {
+  test('the build step shows the recorded check results; the pr step names the commit question', () => {
     assert.equal(stage(dir, ['step', 'build'], 'v1').code, 0);
-    assert.equal(stage(dir, ['step', 'test'], 'v1').code, 0);
     const cfg = path.join(dir, '.shipline', 'config.yml');
     writeFileSync(cfg, readFileSync(cfg, 'utf8').replace('  test: ""', `  test: '"${process.execPath}" -e "0"'`));
     assert.equal(stage(dir, ['check'], 'v1').code, 0);
     assert.match(stage(dir, ['status'], 'v1').stdout, /^Checks: test ✓ /m);
     assert.equal(stage(dir, ['step', 'verify', '--skip', 'covered by the test run'], 'v1').code, 0);
-    assert.equal(stage(dir, ['step', 'review', '--skip', 'tiny change'], 'v1').code, 0);
     assert.equal(stage(dir, ['step', 'pr'], 'v1').code, 0);
     const r = stage(dir, ['status'], 'v1');
     assert.match(r.stdout, /^\[-\] verify \(covered by the test run\)$/m);

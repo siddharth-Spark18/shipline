@@ -454,6 +454,40 @@ export interface TaskChecks {
   } | null;
 }
 
+export type TestCaseStatus = 'passed' | 'failed' | 'not-run';
+
+/** One piece of evidence of a test case, recorded by the QA runner. A screenshot's `path` is absolute, inside the task folder. */
+export type TestCaseEvidence =
+  | { kind: 'screenshot'; path: string; caption: string; missing: boolean }
+  | { kind: 'output'; command: string; exit: number | null; output: string }
+  | { kind: 'step'; text: string; ok: boolean; error?: string };
+
+export interface TestCase {
+  id: string;
+  title: string;
+  /** The acceptance criterion or edge case it covers, as written. */
+  criterion: string;
+  type: 'ui' | 'api' | 'cli' | 'unit';
+  expected: string;
+  status: TestCaseStatus;
+  /** Why it failed or didn't run. */
+  reason: string;
+  /** The steps in words. */
+  steps: string[];
+  evidence: TestCaseEvidence[];
+}
+
+/** The task's test-cases.json (QA's cases and the runner's results), `{ error }` when it can't be read, null when there is none. */
+export type TaskTestCases =
+  | {
+      rounds: number;
+      note: string;
+      counts: { passed: number; failed: number; notRun: number };
+      adjusted: { id: string; field: string; from: string; to: string }[];
+      cases: TestCase[];
+    }
+  | { error: string };
+
 export interface Task {
   /** Task folder: the absolute path of its store folder. Treat it as an opaque id. */
   dir: string;
@@ -464,11 +498,12 @@ export interface Task {
   /** feat, fix, chore, docs or refactor; null for a task from Shipline 2.x. */
   type: string | null;
   branch: string;
-  /** The nine steps in order; empty for a task from Shipline 2.x. */
+  /** The six steps in order; empty for a task from Shipline 2.x. */
   steps: TaskStep[];
   answers: TaskAnswers;
   files: TaskFile[];
   checks: TaskChecks | null;
+  testCases?: TaskTestCases | null;
   /** Set when the task was abandoned (`stage.mjs abandon`) or closed by the 3.0 upgrade; `resume` clears the former. */
   abandoned?: { at: string | null; reason: string } | null;
   /** A task from Shipline 2.x (a workflow task): its old stage list, read-only. */
@@ -1545,7 +1580,13 @@ export interface MachineSettings {
   dir: string;
   config: SetupFile<ConfigModel>;
   /** `raw` and `hash` are null when the file is missing. */
-  rules: { kind: 'rules'; raw: string | null; hash: string | null };
+  rules: {
+    kind: 'rules';
+    raw: string | null;
+    hash: string | null;
+    /** Set while the 4.2.0 merge of the new step rules into edited rules is unacknowledged. */
+    notice?: { version: string } | null;
+  };
 }
 
 /** One file of a machine-settings save or preview: the config model, or the whole rules text. */

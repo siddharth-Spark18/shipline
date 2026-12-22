@@ -544,7 +544,7 @@ describe('version contract', () => {
   // 409 repo-newer; nothing is written and other repos keep working.
   test('a "repo newer" VERSION is listed with the restart card; every per-repo route answers 409 repo-newer', async () => {
     const x = await scratchRepo((d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), '{"package":"9.9.9","interface":99}\n'));
-    const message = 'This repo uses Shipline 9.9.9. Stop this server (Ctrl+C) and run `npx @forgeyard/shipline@9.9.9 ui`.';
+    const message = 'This repo was set up with Shipline 9.9.9, newer than this app. Update the Shipline app.';
     const listed = (await api(x.ui, 'GET', '/api/projects')).json.find((p) => p.id === x.ui.repoId);
     assert.equal(listed.state, 'repo-newer');
     assert.equal(listed.message, message);
@@ -572,9 +572,9 @@ describe('version contract', () => {
     ['no VERSION', (d) => rmSync(path.join(d, '.shipline/bin/VERSION')), 'unknown version'],
     ['an unreadable VERSION', (d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), 'not json\n'), 'unknown version'],
   ]) {
-    test(`a pre-1.0 repo (${label}): listed with the uninstall-then-init card, every per-repo route answers 409 repo-too-old`, async () => {
+    test(`a pre-1.0 repo (${label}): listed with the update-the-workflow card, every per-repo route answers 409 repo-too-old`, async () => {
       const x = await scratchRepo(prepare);
-      const message = `This repo was set up with a pre-1.0 Shipline (${shown}). Run \`npx @forgeyard/shipline uninstall --yes\` then \`init\`; task data in ~/.shipline is kept.`;
+      const message = `This repo was set up with a pre-1.0 Shipline (${shown}). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept.`;
       const listed = (await api(x.ui, 'GET', '/api/projects')).json.find((p) => p.id === x.ui.repoId);
       assert.equal(listed.state, 'pre-1.0');
       assert.equal(listed.message, message);

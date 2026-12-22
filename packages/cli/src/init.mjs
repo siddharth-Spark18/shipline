@@ -81,9 +81,9 @@ export async function runInit({ target, dryRun = false } = {}) {
   if (info.state !== 'clean') {
     const v = readRepoVersion(root);
     console.log(`Shipline is already set up in ${root}${v.package ? ` (version ${v.package})` : ''}. Nothing was written.
-To update it, run: npx @forgeyard/shipline@latest upgrade
-  - Change which agents and skills are installed: \`npx @forgeyard/shipline ui\`, then Setup, Agents & skills.
-  - Start over: \`npx @forgeyard/shipline uninstall\`, then \`init\` again.`);
+To update it, use the Shipline desktop app (All projects, the repo's ⋯ menu, Update workflow…).
+  - Change which agents and skills are installed: the Shipline app, Setup, Agents & skills.
+  - Start over: remove the files Shipline wrote (docs/troubleshooting.md lists them), then set up again.`);
     return 0;
   }
 
@@ -128,7 +128,7 @@ To update it, run: npx @forgeyard/shipline@latest upgrade
   created ${plan.writes.length + 1} files under .shipline/ and .claude/
   ${plan.settings.before === null ? 'created' : 'merged hooks and allow rules into'} .claude/settings.json
   ${plan.claudeMd.before === null ? 'created' : 'appended a marked block to'} CLAUDE.md
-${kept.length ? `\nKept your own agents (Shipline's were not installed): ${kept.join(', ')}.\n` : ''}${info.uiDetected ? '' : `\nNo UI detected, so the ${UI_AGENT} agent was not installed (add it in \`npx @forgeyard/shipline ui\` -> Setup -> Agents & skills).\n`}
+${kept.length ? `\nKept your own agents (Shipline's were not installed): ${kept.join(', ')}.\n` : ''}${info.uiDetected ? '' : `\nNo UI detected, so the ${UI_AGENT} agent was not installed (add it in the Shipline app: Setup, Agents & skills).\n`}
 ${commandsSummary(info.detected)}
 
 ${nextSteps().join('\n')}`);

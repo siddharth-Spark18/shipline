@@ -392,6 +392,11 @@ function RulesAndConfig({
       await queryClient.invalidateQueries({ queryKey: ['machine-settings'] });
     },
   });
+  const dismissNotice = useMutation({
+    mutationFn: () => api.dismissRulesNotice(),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['machine-settings'] }),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't dismiss the notice"),
+  });
   const reload = async () => {
     save.reset();
     setReview(null);
@@ -473,6 +478,22 @@ function RulesAndConfig({
       )}
       {file === 'rules' && (
         <div className="flex flex-col gap-2">
+          {settings.data.rules.notice && (
+            <Alert>
+              <AlertDescription className="flex flex-col items-start gap-2">
+                Shipline {settings.data.rules.notice.version} merged its new step rules into your
+                edited rules. Sections marked (review) need a look.
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={dismissNotice.isPending}
+                  onClick={() => dismissNotice.mutate()}
+                >
+                  Dismiss
+                </Button>
+              </AlertDescription>
+            </Alert>
+          )}
           <Label htmlFor="machine-rules" className="sr-only">
             Rules
           </Label>

@@ -1,33 +1,41 @@
 # Daily use
 
-How a session runs, the standard path, `stage.mjs`, and the browser UI.
+How a session runs, the standard path, `stage.mjs`, and the app.
 
 [Back to the README](../README.md)
 
 ## How a session runs
 
 Open Claude Code in the repo and describe the work. Claude follows the `shipline-workflow` skill. There is one path for
-every task, nothing to pick up front, and quick questions don't start a task. The nine steps:
+every task, nothing to pick up front, and quick questions don't start a task. The six steps:
 
 | Step | What happens | Document |
 | --- | --- | --- |
 | **Understand** | Reads the request. If it names a ticket (a key or a URL) it fetches it with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can, it asks you to paste it. Checks the acceptance criteria and asks open questions in chat. For a bug, reproduces it. | `brief.md` |
-| **Explore** | Reads the relevant code. | none |
-| **Plan** | Writes the plan; for a bug it names the root cause; for UI work it adds wireframes. Asks you to approve it, except for a small change. | `docs/plans/<task>.md` (and `<task>.wireframes.html`) in the repo |
-| **Build** | Implements, with the builder agent. For a bug in a repo with tests it writes a failing test first. Adds or updates tests. | none |
-| **Test** | Runs `stage.mjs check` (your configured test, lint and build commands) and fixes failures. | results kept with the task |
-| **Verify** | Checks the result against the acceptance criteria and gives you a step-by-step test plan, then always asks whether to run the QA agent. | `verification.md` |
-| **Self-review** | Reviews the diff (the reviewer agent when installed). | none |
+| **Plan** | Reads the relevant code, asks you about every open design choice, then writes the plan: stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task. For a bug it names the root cause; for UI work it adds wireframes. Asks you to approve it, except for a small change. After you approve, QA starts writing the test cases. | `docs/plans/<task>.md` (and `<task>.wireframes.html`) in the repo |
+| **Build** | Implements, with the builder agent. For a bug in a repo with tests it writes a failing test first. Adds or updates tests, and ends with `stage.mjs check` (your configured test, lint and build commands), fixing failures. | results kept with the task |
+| **Verify** | QA runs the test cases it wrote and a reviewer reads the diff, at the same time. A failed case or a review finding goes back to Build and the affected cases rerun (three rounds at most, then it asks you). | `verification.md`, `test-cases.md` |
 | **Commit & PR** | Always asks "Ready to commit and raise the PR?", then commits with a clear message and opens the PR. | none |
 | **PR follow-up** | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, merge conflicts); Claude fixes it, asks before pushing as you chose, and replies on the threads. A merged PR finishes the task. | none |
 
 Each step scales to the size of the task. **A small change** (a typo, a rename, a config or copy tweak, a one-file fix with
 an obvious cause) still goes through the path: Claude states a one-line plan instead of asking for approval and may skip
-steps that don't apply (explore, verify), each with a reason. Claude picks the **task type** (`feat`, `fix`, `chore`,
+steps that don't apply (Verify, which also skips QA and the review), each with a reason. Claude picks the **task type** (`feat`, `fix`, `chore`,
 `docs` or `refactor`): it fills `{type}` in `branch_pattern` and prefixes the commit message. It is not a gate.
 
-**What Claude asks you.** Two questions have fixed wording and their answers are recorded in the task and shown in its
-panel ("Plan approved by you", "Commit approved"): *Approve this plan and start building?* (Approve / Not yet) and *Ready
+**QA and the test cases.** Right after you approve the plan, the QA agent writes `test-cases.json` (and a readable
+`test-cases.md`) in the task folder from the plan and the acceptance criteria, while the build goes on. A case is a list of
+steps from a closed set (go to a page, click, fill, expect text, take a screenshot; or run one command): never code. At
+Verify the runner (`qa-run.mjs`) runs every case and records the status and the evidence itself: a screenshot for each UI
+case, the output and exit code of each command, the steps with a check or a cross. UI cases run in a hidden window of the
+app's own browser against the dev app the Preview started (they are "not run" in a terminal without the app, or with no dev
+app). Before the first run Claude shows the list of commands the cases run and asks "Run the test commands listed above?";
+each command still goes through the guardrails. The **Test cases** section of the task panel's Overview shows the counts and
+each case with its evidence, on a laptop and a phone.
+
+**What Claude asks you.** Three questions have fixed wording and their answers are recorded in the task and shown in its
+panel ("Plan approved by you", "Commit approved"): *Approve this plan and start building?* (Approve / Not yet), *Run the test
+commands listed above?* (Yes, run them / Not yet; only when a case runs commands) and *Ready
 to commit and raise the PR?* (Yes, commit and raise the PR / Not yet). The PR follow-up has two more (below). Nothing is blocked by an answer; they are how you
 stay in charge. Open questions about the task are asked in chat, in Understand. To change any of this behaviour (no
 wireframes, no plan approval beyond small changes, another PR template), edit `.claude/skills/shipline-workflow/rules.md`,
@@ -114,45 +122,33 @@ that and stops before committing (a skill instruction, not a hook).
 
 **Worktrees.** The repo root is the git toplevel of the call's folder, so a Claude Code worktree is its own root.
 
-## The browser UI
+## The app
 
-```bash
-npx @forgeyard/shipline ui [--dir <path>] [--port <n>] [--no-open] [--remote]
-```
+The Shipline app is a native window on one local server that runs inside it, on `127.0.0.1` (a random port). Requests
+with a foreign `Host` or `Origin` are refused, and the page is reached with a token that is swapped for a cookie on first
+load. The hooks run with or without the app. It runs your own installed `claude` and never sees your Claude credentials.
 
-It starts a server on `127.0.0.1` (a random port unless `--port`) and opens
-`http://127.0.0.1:<port>/?t=<token>#/new/<repo id>` (the new-chat screen, preset to the repo you run it in; the install screen for a folder without Shipline). Ctrl+C stops it. The token is
-swapped for a cookie on first load, and requests with a foreign `Host` or `Origin` are refused. The UI is optional: the
-hooks run with or without it. It runs your own installed `claude` and never sees your Claude
-credentials.
+**One window for every repo.** There is one app (and one server) per machine. **Open Folder...** (or the menu bar icon)
+opens any local git folder in it, and a repo you open a second time (or a worktree) opens in the same window. Quitting the
+app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
 
-**One server for every repo.** There is one UI server per machine. Run `shipline ui` in a second repo (or a
-worktree) and it opens that repo in the server that is already running, prints the link, and exits: no second
-terminal, port or browser tab per repo.
-
-- The running server is found through `~/.shipline/server.json` (or `$SHIPLINE_HOME`). It lives as long as the terminal
-  that started it; stopping it stops every chat it runs.
-- `--port <n>` and a different Shipline version don't start a second server: you get a note ("already running on port
-  X; stop it to change the port", "<v> is already running; stop it to use <v>") and the folder is handed over anyway.
-- `--remote` on a later run turns on phone access in the running server.
-- A folder without Shipline opens the install screen in the running server (what was detected and the files it will
-  write, with one Install button), listed as "Not set up" until you press Install.
-- Repos are listed in `~/.shipline/projects.json`. `init`, `ui` and `upgrade` add a repo, `uninstall` removes it, and
-  the first run fills the list from the repos that already have task data. A repo whose folder is gone is greyed out
-  as "Folder not found" and can be removed from the list.
+- A folder without Shipline opens the install screen (what was detected and the files it would write, with
+  **Use without installing**), listed as "Not set up" until you choose.
+- Repos are listed in `projects.json` in the app's data folder (`~/Library/Application Support/Shipline`). Opening a repo
+  adds it. A repo whose folder is gone is greyed out as "Folder not found" and can be removed from the list.
 - **Chat-first navigation.** The sidebar (the tab bar on a phone) has the same items in every view: **New chat**,
-  **All projects** (with the number of chats waiting for you across projects), **Setup** and **Usage**, then one flat list of every chat in every project, newest first. Each row shows the title, the
+  **All projects** (with the number of chats waiting for you across projects), **Settings** and **Usage**, then one flat list of every chat in every project, newest first. Each row shows the title, the
   project (plus the worktree folder when it isn't the main worktree), the task type, step dots and a dot when the chat
   waits for you. There is no project switcher: projects are reached through All projects, the project dropdown on New
-  chat and the one on Setup, and the chat header names the chat's project (click it to open that project's Setup).
+  chat and the one on Settings, and the chat header names the chat's project (click it to open that project's Settings).
   **Remove from list** (on a project card) only forgets the project; the folder and its task data stay.
 - **All projects** (`#/all`): *Needs you* (chats waiting on a permission prompt or a question, or that
   stopped with an error you haven't opened), one card per project (worktrees grouped under their repo, with branch,
-  state, waiting count, unfinished tasks and a health dot, and **New chat here**, **Setup** and **Remove from list**),
+  state, waiting count, unfinished tasks and a health dot, and **New chat here**, **Settings**, **Update workflow...** for a repo with Shipline committed, and **Remove from list**),
   the unfinished tasks per project, and a one-line health summary. It never opens a repo, so it stays fast with many.
-- **Setup > Maintenance** (machine-wide) holds what the old Health page had. *Worktrees*: each chat worktree with its
+- **Settings > About & diagnostics** (machine-wide) holds what the old Health page had. *Worktrees*: each chat worktree with its
   branch, path, disk use, the chat's state and whether it is safe to remove, with **Remove** (refused while its chat
-  runs). *Projects*: every registered repo with **Remove from list**. *This machine*: the server and CLI versions,
+  runs). *Projects*: every registered repo with **Remove from list**. *This machine*: the app and server versions,
   Claude (path, signed in, version), Node, the GitHub CLI (`gh`) version, port, phone access and the last 50 lines of the server log. The old
   `#/health` address opens Usage.
 - **Usage** (`#/usage`, also the phone's Usage tab) shows where your Claude tokens go. It covers every Claude session in a
@@ -187,7 +183,7 @@ terminal, port or browser tab per repo.
     on start, step, skip, resume, finish and abandon): the request belongs to the task whose sessions hold its session,
     and its step is the last step-log entry before it. A subagent run belongs to the task and step of the Agent call that
     started it. Tasks started before 3.1.0 have no log, so they are matched through their session binding and git branch,
-    best effort and without a step; the rest lands in "No task". Run `npx @forgeyard/shipline upgrade` to get the new
+    best effort and without a step; the rest lands in "No task". For a repo with Shipline committed, **Update workflow...** brings the new
     `stage.mjs`.
   - **What is kept.** `~/.shipline/usage/` holds one small index file per session (token counts, tool names, file paths
     and Bash commands, never message text or tool output) and a state file; transcripts are read from Claude Code's own
@@ -195,9 +191,6 @@ terminal, port or browser tab per repo.
     index files.
 - **Task panel usage line.** Every task shows "1.2M tokens · $3.40 API-eq", expandable to the per-step split, with **Open
   usage** to the task's page.
-- **`npx @forgeyard/shipline usage`** prints the same numbers in the terminal: totals and the rows of the chosen grouping.
-  `--range today|7d|30d|all` (default `7d`), `--group task|project|step|agent|tool` (default `task`), `--repo <path>` for
-  one project, `--json` for machine output. It refreshes the index on every run.
 - **Live review list.** **Live review** in the sidebar (the **Review** tab on a phone, after Usage) lists every task (open,
   finished and abandoned) and every chat that has no task, across all your projects, newest activity first. Each row shows
   its title, project, status, last activity, token use and cost, and whether it has a review ("No review yet", or "Reviewed
@@ -228,18 +221,17 @@ terminal, port or browser tab per repo.
   $100) stops Auto runs for the rest of the day once reached; they start again after local midnight, and your own questions
   are never blocked. The list marks each row **Problem found** (its summary as a tooltip, the title in bold until you open it)
   or **Auto: OK**, and the sidebar's Live review item (the Review tab on a phone) shows a dot while a problem is unseen;
-  opening the review clears it. Not covered: continuous watching of running tasks, checkpoints that happened while `sl ui`
-  wasn't running or Auto was off (switching Auto on does not review the past), projects `sl ui` hasn't loaded, and queued
+  opening the review clears it. Not covered: continuous watching of running tasks, checkpoints that happened while the app
+  wasn't running or Auto was off (switching Auto on does not review the past), projects the app hasn't loaded, and queued
   checkpoints across a server restart.
 - A repo set up with a newer Shipline (or before 1.0) shows a card instead of its pages, and only that repo is
-  affected: the others keep working. For a newer one, stop the server and run
-  `npx @forgeyard/shipline@<version> ui`.
+  affected: the others keep working. For a newer one, update the Shipline app; for an older one, choose **Update workflow...**.
 - Chats can run in two repos at once. Inside one repo the first chat uses the checkout and every chat started while
   another is active gets its own git worktree (see **Parallel chats in worktrees** below).
 
-**Worktrees share tasks.** Every `git worktree` of a repo uses the main checkout's task store, so a task started in one is listed in the others (`stage.mjs status --all` shows each task's branch). Config and rules still come from the worktree you are in, and ownership stays per task, so two worktrees can work on different tasks at once. A worktree whose branch still has older Shipline hooks keeps its own store until it is upgraded (the UI notes this). To clean up after deleted repos, run `npx @forgeyard/shipline prune`; after moving a repo, `npx @forgeyard/shipline relink --from <old path>`.
+**Worktrees share tasks.** Every `git worktree` of a repo uses the main checkout's task store, so a task started in one is listed in the others (`stage.mjs status --all` shows each task's branch). Config and rules still come from the worktree you are in, and ownership stays per task, so two worktrees can work on different tasks at once. A worktree whose branch still has older Shipline hooks keeps its own store until it is updated (the UI notes this). A moved repo starts with a fresh task history (see [Troubleshooting](troubleshooting.md)).
 
-To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgrade and uninstall](install.md#upgrade-and-uninstall)).
+To update a committed workflow, use **Update workflow...** on All projects (see [Update a committed workflow](install.md#update-a-committed-workflow)).
 
 - **Chat:** talk to Claude in the repo. The chat reads like a document: Claude's text flows in a centered column, your
   messages are right-aligned bubbles, and tool activity collapses into quiet lines. Consecutive tool calls with no text
@@ -309,7 +301,7 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
     Otherwise it is unticked with the reason ("3 uncommitted files", "2 commits not pushed"), and ticking it warns again.
     Removal runs `git worktree remove`, deletes `chat/<id>` with `git branch -d` only (an unmerged one is kept and said
     so; the task branch is never deleted), forgets the project and removes the empty `.worktrees` folder.
-  - **Setup > Maintenance** has a **Worktrees** section: each chat worktree with its branch, path, disk use, the
+  - **Settings > About & diagnostics** has a **Worktrees** section: each chat worktree with its branch, path, disk use, the
     chat's state and whether it is safe to remove, with **Remove** (refused while its chat runs). A worktree folder you
     deleted by hand is pruned the next time Maintenance or the project list loads.
 - **Review panel.** The task card grows into a wide, full-height panel on the right when you open something in it:
@@ -340,9 +332,9 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
   (the last tab used is remembered in this browser, and so is whether the card is open). The header never repeats the
   task's title, ticket or branch: the chat header has them. The expand button opens the expanded panel; there it toggles
   full width. On a phone the sheet has the same tabs and no expand button.
-  - **Task** opens on "Plan approved by you" and "Commit approved" (or "Not yet"), then the nine steps on one
+  - **Task** opens on "Plan approved by you" and "Commit approved" (or "Not yet"), then the six steps on one
     continuous rail (done, pending, or skipped with the reason). The current step carries a tinted block with its
-    document ("written 2 min ago"), the check results at Test, and "Needs you" while Claude waits for an answer. Its dot
+    document ("written 2 min ago"), the check results at Build, and "Needs you" while Claude waits for an answer. Its dot
     beats while Claude works and pulses amber while it waits (both off with reduced motion). Once the pull request exists,
     Commit & PR and PR follow-up show **PR #12 · Open** with its state; PR follow-up also shows the push mode, when the
     PR was last checked, the unresolved threads, failing checks and merge state, and **Address them** when there is
@@ -358,10 +350,10 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
   - **Preview** runs your app from the chat: see **Preview tab** below. With no task in the chat only Changes and Preview
     show. Below 1200 px the card overlays the conversation and closes on Esc or a click outside it; on a phone it is a
     full-screen sheet.
-- **Preview tab:** set `commands.dev` in Setup, Commands (Shipline fills it from `package.json` at install: the `dev`
+- **Preview tab:** set `commands.dev` in Settings > Commands (Shipline fills it from `package.json` when it sets a repo up: the `dev`
   script, else `start`). **Start** runs it in the chat's own checkout or worktree with a free port in `PORT`, and the
   first `http://localhost:<port>` (or 127.0.0.1, 0.0.0.0, [::1]) URL in its output becomes the dev URL. Nothing starts by
-  itself, there is one server per chat, and Stop, ending the chat, removing its worktree or stopping `shipline ui` ends
+  itself, there is one server per chat, and Stop, ending the chat, removing its worktree or quitting the app ends
   it. **Open** opens the URL; **Show preview** frames it in the panel (off by default), unless the app sends
   `X-Frame-Options` or a `Content-Security-Policy` whose `frame-ancestors` is not `*`, in which case Shipline says so and
   you use Open. Shipline never proxies the app or changes its headers. The last 500 lines of output are kept in memory.
@@ -382,15 +374,15 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
   the list is ("updated 4 min ago"). Picking a tile fills the message box with `Work on PROJ-12: <title>`; it does not
   send, so you can add to it. The list is cached in `~/.shipline/jira-tickets.json` for 15 minutes (shared by repos
   with the same project filter); opening New chat shows it at once and refreshes a stale one in the background. Set
-  `jira_project: PROJ` in `.shipline/config.yml` (or Setup, Commands) to list only that project. Each fetch is one
+  `jira_project: PROJ` in `config.yml` (or Settings > Commands) to list only that project. Each fetch is one
   short Haiku run of your own `claude` that may only call Jira's read and search tools; Shipline stores no Jira
   credential. If Jira is not connected the list says so, and if it needs you to sign in again it says to run `/mcp` in
   Claude Code. The first load in a repo you have not opened in Claude Code since the server started starts `claude`
   for a moment to read its connections (no model turn); if that repo is not trusted yet, open it in Claude Code once.
   Fetch sessions are not saved when your Claude Code supports `--no-session-persistence`; on an older one they show up
   in `claude --resume`.
-- **Setup:** the commands `stage.mjs check` runs, guardrails, agents and skills, phone access and appearance. Saving shows
-  a diff first and keeps the fields it doesn't know. Commit the files after saving. **Tailor with Claude** starts
+- **Settings:** the commands `stage.mjs check` runs, the workflow and guardrails, agents and skills, phone access and appearance. Saving shows
+  a diff first and keeps the fields it doesn't know. In a repo with Shipline committed, commit the files after saving. **Tailor with Claude** starts
   `/shipline-setup`, which fits `rules.md` to your repo.
 
   ![Setup](images/setup.png)
@@ -399,4 +391,4 @@ To update every repo at once: `npx @forgeyard/shipline upgrade --all` (see [Upgr
 
   ![Setup: Agents & skills](images/agents-skills.png)
 
-A repo set up by a newer Shipline shows a card with the `npx @forgeyard/shipline@<version> ui` command to run (stop this server first).
+A repo set up by a newer Shipline shows a card that says to update the Shipline app.

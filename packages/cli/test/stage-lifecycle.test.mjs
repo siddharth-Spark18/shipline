@@ -254,8 +254,8 @@ describe('finish: unbind on completion, and last_task', () => {
   test('a task finished through a skip unbinds too; --task of another task leaves the binding', () => {
     const s = nextSession();
     startTask('Skip to the end', s);
-    assert.equal(stage(dir, ['step', 'explore'], s).code, 0);
-    for (const id of ['explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup']) {
+    assert.equal(stage(dir, ['step', 'plan'], s).code, 0);
+    for (const id of ['plan', 'build', 'verify', 'pr', 'followup']) {
       const r = stage(dir, ['step', id, '--skip', 'not needed here'], s);
       assert.equal(r.code, 0, `${id}: ${r.stderr}`);
     }

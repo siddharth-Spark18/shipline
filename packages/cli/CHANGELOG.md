@@ -4,6 +4,43 @@ All notable changes to `@forgeyard/shipline` are recorded here. The format follo
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [4.2.0] - Unreleased
+
+The CLI is retired; 4.0.0 was its last npm release. The workflow ships with the desktop app. Template changes: messages
+point to the app, and the standard path, QA and the planning and security rules change (below).
+
+- Changed: the standard path has six steps: Understand, Plan, Build, Verify, Commit & PR, PR follow-up. Explore is part of
+  Plan, Test (`stage.mjs check`) is the end of Build, and Self-review is part of Verify, run by a reviewer next to QA.
+  `stage.mjs step explore|test|review` moves to the step that took it over and says so. The task manifest is version 3; an
+  open task started on the nine-step path is mapped onto the new steps when it is read (in the app and in `stage.mjs
+  status`) and written as version 3 on its next change. A teammate on an older committed workflow in a terminal can't resume
+  tasks started or continued in 4.2.0 (the older `stage.mjs` skips version 3 manifests and says "This task was started on a
+  workflow from Shipline 2.x"): update the workflow so terminal and app agree.
+- Added: QA writes test cases. Right after the plan is approved the QA agent writes `test-cases.json` (and a readable
+  `test-cases.md`, from `stage.mjs cases`) in the task folder, in parallel with the build. A case is a list of steps from a
+  closed set (UI steps, or a command), never code. At Verify, `qa-run.mjs` runs them and records the status and the evidence
+  itself: screenshots for UI cases, output and exit code for command cases, the steps with a check or a cross. A failed case
+  returns the task to Build and the affected cases rerun, at most three rounds before you are asked.
+- Added: command steps run only after you answer "Run the test commands listed above?" for the exact list (recorded with its
+  hash; a changed command asks again), and each still passes the guardrails' own Bash check (`bashDecision`, moved from
+  `guard.mjs` into `lib.mjs` with no change in behaviour). UI cases run in a hidden window of the app's own Chromium,
+  driven through the app's bundled `playwright-core`; in a terminal without the app they are `not-run`.
+- Added: a reviewer at Verify (model `opus`, a fresh context): it gets the plan, the brief, the case definitions and the
+  diff, and reports findings as a table in the chat.
+- Added: the plan has Stakes, Alternatives considered and Assumptions, and a Security section for a sensitive task. The
+  planning interview happens in the main conversation, and the plan is re-read as the builder before approval: every design
+  choice left open becomes a question first.
+- Added: security rule files in `.claude/skills/shipline-workflow/security/` (the core rules, eight stack files, an appsec
+  checklist and the interview for sensitive plans), adapted from the maintainer's own setup. Session start names the ones
+  for the stacks it detects (`detectStacks`); the builder and the reviewer read them.
+- Added: the CLAUDE.md block says Shipline's steps and agents take precedence over personal agent routing inside a task.
+- Changed: `rules.md` has six sections. An unedited one is replaced by the new one; an edited one is merged (your text, then
+  the new text under "New in 4.2.0 (review)"; your edited Explore, Test and Self-review rules under "From your old rules
+  (review)"), by `upgrade` for a committed repo and on launch for the app's machine setup, which also shows a notice in
+  Settings > Workflow > Rules until you dismiss it.
+- Changed: the Test cases view in the task panel's Overview shows the counts and each case with its evidence; the checks
+  rows are under Build.
+
 ## [4.1.0] - Unreleased
 
 Not released to npm yet: the desktop app 4.1.0 is released on its own `v4.1.0` tag, and the CLI now uses `cli-v<version>`

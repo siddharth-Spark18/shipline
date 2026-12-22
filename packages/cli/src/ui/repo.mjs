@@ -118,7 +118,7 @@ export async function loadRepoLib(root, mode = 'repo') {
   return { ...mod, loadConfig: (r) => mod.loadMachineConfig(r) };
 }
 
-// 'pre-1.0' (set up before 1.0: uninstall, then init), or how the repo's interface compares with this UI's.
+// 'pre-1.0' (set up before 1.0: update the workflow in the app), or how the repo's interface compares with this UI's.
 function versionStateOf(version) {
   return isPreOne(version) ? 'pre-1.0' : compareInterface(version, INTERFACE);
 }
@@ -152,7 +152,7 @@ export function probeRepo(root, mode = 'repo') {
     return {
       state: 'repo-newer',
       version,
-      message: `This repo uses Shipline ${v}. Stop this server (Ctrl+C) and run \`npx @forgeyard/shipline@${v} ui\`.`,
+      message: `This repo was set up with Shipline ${v}, newer than this app. Update the Shipline app.`,
     };
   }
   return { state: 'ok', version, message: null };
@@ -202,7 +202,7 @@ export async function resolveRepo(dir, mode = 'repo') {
         throw new HttpError(
           423,
           'repo-newer',
-          `This repo was set up with Shipline ${v}. Run \`npx @forgeyard/shipline@${version.package || 'latest'} ui\`.`,
+          `This repo was set up with Shipline ${v}, newer than this app. Update the Shipline app.`,
         );
       }
     },

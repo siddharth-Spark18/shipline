@@ -1,11 +1,12 @@
 // SessionStart hook: injects a resume summary of unfinished tasks and exposes the session id to
-// Bash (so stage.mjs knows which session it belongs to). A session with no task that starts on the branch of exactly one
+// Bash (so stage.mjs knows which session it belongs to), and names the security rule files for the repo's detected stacks
+// (the builder and the reviewer read them). A session with no task that starts on the branch of exactly one
 // open task is bound to it (so /clear, a new session or a second terminal keep the progress). Tasks idle longer than
 // stale_task_days are listed as a count. Fails open with a visible warning.
 import { appendFileSync } from 'node:fs';
 import {
   findRoot, loadConfig, listOpenTasks, currentBranch, readSession, readStdinJson, safeId, out, failOpen,
-  bindSession, activeOtherOwner, ownerWarning, writeOwner,
+  bindSession, activeOtherOwner, ownerWarning, writeOwner, detectStacks,
 } from './lib.mjs';
 
 try {
@@ -28,6 +29,16 @@ try {
 
   const lines = [];
   lines.push(`Shipline is installed. Session id: ${safeId(sid)} (stage commands read $SHIPLINE_SESSION, or pass --session ${safeId(sid)}).`);
+  // The security rule files: core always, plus the stack files for what the repo uses. The machine setup words this folder for itself.
+  try {
+    const dir = '.claude/skills/shipline-workflow/security/';
+    const stacks = detectStacks(root);
+    lines.push(
+      `Security rules: \`${dir}core.md\`${stacks.length ? `, plus ${stacks.map((x) => `\`${dir}stack-${x.id}.md\``).join(', ')} (detected: ${stacks.map((x) => x.name).join(', ')})` : ''}. The builder and the reviewer read them.`,
+    );
+  } catch {
+    // Detection never blocks the session start.
+  }
   const active = readSession(root, sid);
   if (active && active.task_dir) {
     lines.push(`This session is already working on task ${active.task_dir}. Run: node .shipline/bin/stage.mjs status`);

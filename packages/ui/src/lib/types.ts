@@ -280,6 +280,23 @@ export interface ConfigModel {
 /** run: always done; ask: Claude asks the developer when the task reaches it; off: not in new tasks. */
 export type StepMode = 'run' | 'ask' | 'off';
 
+/** A model choice of Settings > Workflow > Steps: a family, or `chat` (the family the chat runs on). */
+export type ModelChoice = 'opus' | 'sonnet' | 'haiku' | 'chat';
+
+/** The uses of an agent that have a model of their own (`steps.models` in config.yml). QA has two: writing and running cases. */
+export type ModelKey =
+  | 'plan'
+  | 'research'
+  | 'debug'
+  | 'wireframes'
+  | 'plan_review'
+  | 'qa_write'
+  | 'build'
+  | 'docs'
+  | 'qa_run'
+  | 'reviewer'
+  | 'security_review';
+
 /** A custom step of `steps.custom` in config.yml: it goes after one of the four built-in steps before Commit & PR. */
 export interface CustomStep {
   /** Made once, when the step is first saved; never changed. A temporary id while unsaved. */
@@ -288,6 +305,8 @@ export interface CustomStep {
   after: 'understand' | 'plan' | 'build' | 'verify';
   mode: StepMode;
   agent?: string | null;
+  /** Only with an agent; a missing one leaves it to the agent's own file. */
+  model?: ModelChoice | null;
 }
 
 /** config.yml's `steps:`. */
@@ -295,8 +314,10 @@ export interface StepsModel {
   plan_review?: StepMode | null;
   security_review?: StepMode | null;
   followup?: StepMode | null;
-  /** Role (plan, build, qa, reviewer, plan_review, security_review) to agent: `shipline:<name>` is Shipline's, a bare name is the developer's own. */
+  /** Role (plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes) to agent: `shipline:<name>` is Shipline's, a bare name is the developer's own. */
   agents?: { [role: string]: string | null | undefined } | null;
+  /** Model key to model; a key left out uses Shipline's default (or, for your own agent, the model in its file). */
+  models?: { [key: string]: ModelChoice | null | undefined } | null;
   /** Step id to the names of the skills it uses. */
   skills?: { [step: string]: string[] | null | undefined } | null;
   custom?: CustomStep[] | null;
@@ -353,6 +374,8 @@ export interface AllowedRules {
 /** GET /api/machine/agents: Shipline's agents and skills (the app's plugin) with a one-line description each. */
 export interface MachineAgents {
   agents: { name: string; description: string }[];
+  /** The model Shipline's own agent of each use runs on when Steps picks none (`opus`, `sonnet` or `haiku`). */
+  modelDefaults: Record<ModelKey, Exclude<ModelChoice, 'chat'>>;
   skills: { name: string; description: string }[];
   /** The developer's own, from `~/.claude/agents` and `~/.claude/skills`. */
   personal: { agents: AgentOrSkill[]; skills: AgentOrSkill[] };
@@ -443,6 +466,8 @@ export interface TaskStep {
   mode?: 'ask';
   /** The agent a custom step uses (a bare name is the developer's own, `shipline:<name>` is Shipline's). */
   agent?: string;
+  /** The model picked for a custom step's agent, when one was. */
+  model?: ModelChoice;
   /** The skills picked for the step. */
   skills?: string[];
   /** The skip reason, for a skipped step. */
@@ -551,6 +576,8 @@ export interface Task {
     plan_review?: { mode: StepMode; agent?: string };
     security_review?: { mode: StepMode; agent?: string };
   } | null;
+  /** The model each use of an agent runs on in this task (null: the agent's own file decides); null for a task from Shipline 2.x. */
+  models?: Record<ModelKey, ModelChoice | null> | null;
   answers: TaskAnswers;
   files: TaskFile[];
   checks: TaskChecks | null;

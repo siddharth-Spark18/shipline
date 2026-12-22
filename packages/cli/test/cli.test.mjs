@@ -44,7 +44,8 @@ describe('init asks no questions', () => {
     assert.match(r.stdout, /\+ \.claude\/skills\/shipline-workflow\/rules\.md/);
     assert.match(r.stdout, /= \.claude\/agents\/wireframe-proposer\.md \(not installed; recorded as excluded\)/, 'no UI detected');
     assert.match(r.stdout, /test: npm test \(from package\.json\)/);
-    assert.doesNotMatch(r.stdout, /workflows\/|\.shipline\/rules|researcher|shipline-workflow-designer|\.github/);
+    assert.doesNotMatch(r.stdout, /workflows\/|\.shipline\/rules|shipline-workflow-designer|\.github/);
+    assert.match(r.stdout, /\+ \.claude\/agents\/researcher\.md/, 'the researcher is a shipped agent again (4.2.0)');
     assert.deepEqual(files(dir), ['package.json']);
     assert.ok(!existsSync(storeOf(dir)), 'the store was not created');
     // --yes changes nothing.
@@ -63,7 +64,7 @@ describe('init asks no questions', () => {
     assert.ok(!written.includes('.shipline/bin/ci-check.mjs') && !written.includes('.shipline/bin/workflow-check.mjs'));
     assert.ok(!written.some((f) => f.startsWith('.github/')), 'no CI file');
     assert.ok(!written.some((f) => f.includes('shipline-workflow-designer')), 'no designer skill');
-    assert.ok(!written.includes('.claude/agents/researcher.md'));
+    for (const a of ['researcher', 'debugger', 'plan-reviewer', 'security-reviewer', 'docs-writer']) assert.ok(written.includes(`.claude/agents/${a}.md`), a);
     assert.match(r.stdout, /Next step/);
   });
 });

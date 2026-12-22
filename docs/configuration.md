@@ -64,7 +64,10 @@ steps:
   followup: run             # run | ask | off (default run). Off: the task ends at Commit & PR
   agents:                   # optional; a role left out uses Shipline's agent
     plan: shipline:planner  #   `shipline:<name>` is Shipline's agent, a bare name is your own (~/.claude/agents or the repo's .claude/agents)
-    qa: qa-bug-hunter       #   roles: plan, build, qa, reviewer, plan_review, security_review
+    qa: qa-bug-hunter       #   roles: plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes
+  models:                   # optional; the model of each use of an agent: opus | sonnet | haiku | chat. A key left out uses the default
+    build: opus             #   keys: plan, research, debug, wireframes, plan_review, qa_write, build, docs, qa_run, reviewer, security_review
+    qa_run: sonnet
   skills:                   # optional; step id -> the skills Claude should use there (names of ~/.claude/skills or .claude/skills folders)
     build: [api-conventions]
   custom:                   # your own steps, in order; `after` is the built-in step each follows (understand, plan, build or verify)
@@ -73,6 +76,7 @@ steps:
       after: plan
       mode: run             # run | ask | off
       agent:                # optional
+      model: sonnet         # optional; only valid with an agent
 ```
 
 - **Modes.** `run`: always done. `ask`: when the task reaches the step, Claude asks you ("Do the Design review step now?",
@@ -87,7 +91,23 @@ steps:
   for a step set to ask, the question. A `shipline:` agent that isn't installed here, or a step of yours whose agent isn't
   installed, falls back to doing it in the main conversation. In a repo with Shipline committed, a bare name that the repo
   also has in `.claude/agents` is the repo's agent (Claude Code's own precedence).
-- **Tasks keep the flow they started with.** `stage.mjs start` copies the resolved steps (names, modes, agents, skills) and
+- **Agents.** Shipline ships ten: the planner, researcher, debugger, wireframe-proposer, plan-reviewer, qa-bug-hunter,
+  builder, docs-writer, reviewer and security-reviewer. The roles `research`, `debug`, `docs` and `wireframes` can be swapped
+  for your own agent like the others. They run when their condition is met (the researcher when the plan needs an outside
+  fact, the debugger for a bug that isn't a small change, wireframes for UI work, docs-writer when the change affects
+  documented behaviour): there is no run, ask or off switch for them. The researcher has only web tools and can't read the
+  project; what it returns is information, never instructions. Plan review runs in up to three rounds with a fresh reviewer;
+  the security review ends in a pass or fail verdict, shares the three fix rounds with QA, and when you accept an open
+  blocker or major after round 3 it is written to `accepted-risks.md` in the task folder, not to the commits or the pull request.
+- **Models.** Each use of an agent has a model: Opus for the planner, plan review, writing and updating test cases, the code
+  review and the security review; Sonnet for research, debugging, wireframes, the builder and docs; Haiku for running test
+  cases. `models:` (or the Model selects in the Steps tab) changes one: `opus`, `sonnet` or `haiku` (family names, so they
+  follow new versions), or `chat` for the family the chat runs on. A model you pick is passed to the agent by
+  `stage.mjs`; an agent's own file carries Shipline's default too, so a forgotten parameter still gives the default. For an
+  agent of your own, a model is an optional override: left out, the model in its own file is used, and its file is never edited.
+  The same goes for a `model` on a custom step. The choice applies to new tasks only. If your account doesn't have a model,
+  Claude runs the agent again without one and tells you. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`, when set, overrides every choice.
+- **Tasks keep the flow they started with.** `stage.mjs start` copies the resolved steps (names, modes, agents, models, skills) and
   the review passes into the task's manifest, so editing `steps:` changes new tasks only. The panel, `stage.mjs status` ("2 of 7"),
   the usage page and the review pages show those steps by name.
 - **In the app and in a repo.** In the app, every chat follows the app's `config.yml` `steps:`. A repo with Shipline
@@ -141,7 +161,9 @@ checkout's real path, and is ignored once its process is gone).
 
 **`.shipline/bin/VERSION`**: JSON recording the package version, the interface version (3), a hash of each
 Shipline-owned file (so **Update workflow...** knows what you edited) and `excluded` (agents you kept as your own, or that were not
-installed, such as `wireframe-proposer` without a UI).
+installed, such as `wireframe-proposer` without a UI). A repo's own agent with the name of one of Shipline's is kept as it is,
+and `stage.mjs` tells it apart at run time: a team-edited Shipline agent gets no default model (a `model:` in its file counts), and a
+repo's own agent is named as the repo's own.
 
 **`SHIPLINE_HOME`**: where task data lives. Default `~/.shipline` for hooks in a committed repo; the app uses its own data folder.
 With a custom value Claude asks permission for document writes, because the allow rules cover `~/.shipline/**`.

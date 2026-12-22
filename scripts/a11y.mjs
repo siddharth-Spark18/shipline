@@ -2265,7 +2265,9 @@ function scenarios(ctx) {
       },
       ...[
         ['the Steps tab of Workflow (1440px; phone)', null, true],
-        ['the Steps tab of Workflow with the Plan row expanded (1440px)', 'Plan', false],
+        ['the Steps tab of Workflow with the Planner row expanded (1440px)', 'Planner', false],
+        ['the Steps tab of Workflow with the QA row expanded: two model selects (1440px; phone)', 'QA', true],
+        ['the Steps tab of Workflow with Research set to your own agent: the tools note (1440px)', 'research-own', false],
         ['the Steps tab of Workflow with a new custom step, unnamed, and its error (1440px)', 'add', false],
       ].map(([title, open, phone]) => ({
         name: `settings, ${title}`,
@@ -2273,20 +2275,37 @@ function scenarios(ctx) {
         async run(page, s) {
           await asDesktopApp(page);
           await widen(page, 1440);
-          await go(page, s, '#/settings/workflow');
-          await page
-            .getByRole('group', { name: 'Workflow file' })
-            .getByRole('button', { name: 'Steps' })
-            .click({ timeout: 15_000 });
-          await page.getByRole('list', { name: 'Steps of a task' }).waitFor({ timeout: 15_000 });
-          if (open === 'add') {
-            await page.getByRole('button', { name: 'Add step' }).first().click();
-            await page.getByText('Name the step first.').waitFor({ timeout: 15_000 });
-          } else if (open) {
-            await page.getByRole('button', { name: new RegExp(`^${open} Always runs`) }).click();
-            await page.getByLabel('Agent that drafts the plan').waitFor({ timeout: 15_000 });
+          // Research with an agent of the developer's own: the machine config names one (the note appears whether or not it exists).
+          const cfg = path.join(s.home, 'machine', 'config.yml');
+          const before = existsSync(cfg) ? readFileSync(cfg, 'utf8') : null;
+          if (open === 'research-own' && before !== null)
+            writeFileSync(cfg, before.replace(/^( {2}agents:)[ \t]*$/m, '$1\n    research: my-research-agent'));
+          try {
+            await go(page, s, '#/settings/workflow');
+            await page
+              .getByRole('group', { name: 'Workflow file' })
+              .getByRole('button', { name: 'Steps' })
+              .click({ timeout: 15_000 });
+            await page.getByRole('list', { name: 'Steps of a task' }).waitFor({ timeout: 15_000 });
+            if (open === 'add') {
+              await page.getByRole('button', { name: 'Add step' }).first().click();
+              await page.getByText('Name the step first.').waitFor({ timeout: 15_000 });
+            } else if (open === 'Planner') {
+              await page.getByRole('button', { name: /^Planner/ }).click();
+              await page.getByLabel('Agent that drafts the plan').waitFor({ timeout: 15_000 });
+              await page.getByLabel('Model', { exact: true }).waitFor({ timeout: 15_000 });
+            } else if (open === 'QA') {
+              await page.getByRole('button', { name: /^QA Always runs/ }).click();
+              await page.getByLabel('Model for writing test cases').waitFor({ timeout: 15_000 });
+              await page.getByLabel('Model for running test cases').waitFor({ timeout: 15_000 });
+            } else if (open === 'research-own') {
+              await page.getByRole('button', { name: /^Research/ }).click();
+              await page.getByText(/Your agent.s own tools apply/).waitFor({ timeout: 15_000 });
+            }
+            await settle(page, 300);
+          } finally {
+            if (open === 'research-own' && before !== null) writeFileSync(cfg, before);
           }
-          await settle(page, 300);
         },
       })),
       {

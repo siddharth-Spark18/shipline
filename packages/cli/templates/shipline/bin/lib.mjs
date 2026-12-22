@@ -789,9 +789,9 @@ export const STEP_IDS = STEPS.map((s) => s.id);
 export const STEP_MODES = ['run', 'ask', 'off'];
 export const FLOW_GAPS = ['understand', 'plan', 'build', 'verify'];
 // Ids a custom step can't take: the built-in steps, the ids of the nine-step path, and the agent roles and passes.
-export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer'];
+export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer', 'research', 'debug', 'docs', 'wireframes'];
 // The agent roles of the flow and the agent each uses unless config.yml says otherwise (`shipline:<name>` is Shipline's agent).
-export const AGENT_ROLES = ['plan', 'build', 'qa', 'reviewer', 'plan_review', 'security_review'];
+export const AGENT_ROLES = ['plan', 'build', 'qa', 'reviewer', 'plan_review', 'security_review', 'research', 'debug', 'docs', 'wireframes'];
 export const AGENT_DEFAULTS = {
   plan: 'shipline:planner',
   build: 'shipline:builder',
@@ -799,11 +799,57 @@ export const AGENT_DEFAULTS = {
   reviewer: 'shipline:reviewer',
   plan_review: 'shipline:plan-reviewer',
   security_review: 'shipline:security-reviewer',
+  research: 'shipline:researcher',
+  debug: 'shipline:debugger',
+  docs: 'shipline:docs-writer',
+  wireframes: 'shipline:wireframe-proposer',
 };
-// The names a `shipline:` agent value may take: the agents Shipline ships, and those plan 4 of 4.2.0 adds.
-export const SHIPLINE_AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer', 'plan-reviewer', 'security-reviewer', 'researcher'];
-// The contract (what the step needs from its agent) of each role, in skills/shipline-workflow/contracts/<file>.
-export const CONTRACT_FILES = { plan: 'plan.md', qa: 'qa.md', reviewer: 'review.md', plan_review: 'plan-review.md', security_review: 'security-review.md' };
+// The names a `shipline:` agent value may take: the agents Shipline ships. (The docs agent is called docs-writer, not docs: `docs` is also a
+// task type and a commit prefix, and the app's text rewriting turns every backticked agent name into a prefixed one.)
+export const SHIPLINE_AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer', 'plan-reviewer', 'security-reviewer', 'researcher', 'debugger', 'docs-writer'];
+// The contract (what the step needs from its agent) of each role, in skills/shipline-workflow/contracts/<file>. Wireframes have none.
+export const CONTRACT_FILES = {
+  plan: 'plan.md',
+  qa: 'qa.md',
+  reviewer: 'review.md',
+  plan_review: 'plan-review.md',
+  security_review: 'security-review.md',
+  research: 'research.md',
+  debug: 'debug.md',
+  docs: 'docs.md',
+};
+// The model of each use of an agent (steps.models in config.yml): the key, the agent role it belongs to (QA has two: writing and
+// reconciling cases is `qa_write`, running them `qa_run`) and the default Shipline passes for Shipline's own agent. Family names
+// only, so they follow new versions. `chat`: the family the chat runs on.
+export const MODEL_ROLES = {
+  plan: 'plan',
+  research: 'research',
+  debug: 'debug',
+  wireframes: 'wireframes',
+  plan_review: 'plan_review',
+  qa_write: 'qa',
+  build: 'build',
+  docs: 'docs',
+  qa_run: 'qa',
+  reviewer: 'reviewer',
+  security_review: 'security_review',
+};
+export const MODEL_KEYS = Object.keys(MODEL_ROLES);
+export const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
+export const MODEL_VALUES = [...MODEL_CHOICES, 'chat'];
+export const MODEL_DEFAULTS = {
+  plan: 'opus',
+  research: 'sonnet',
+  debug: 'sonnet',
+  wireframes: 'sonnet',
+  plan_review: 'opus',
+  qa_write: 'opus',
+  build: 'sonnet',
+  docs: 'sonnet',
+  qa_run: 'haiku',
+  reviewer: 'opus',
+  security_review: 'opus',
+};
 // Claude's own config folder: CLAUDE_CONFIG_DIR when set, else ~/.claude (the personal skills and agents live under it).
 export const claudeConfigDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 // What a custom step prints when rules.md has no `## <name>` section for it.
@@ -870,7 +916,20 @@ export function newSteps(at) {
 
 // The flow with nothing customized: both reviews off, PR follow-up on, Shipline's agents.
 export function defaultFlow() {
-  return { plan_review: 'off', security_review: 'off', followup: 'run', agents: {}, skills: {}, custom: [] };
+  return { plan_review: 'off', security_review: 'off', followup: 'run', agents: {}, models: {}, skills: {}, custom: [] };
+}
+
+// The model a use of an agent runs on, as stage.mjs passes it to the Agent tool: 'opus' | 'sonnet' | 'haiku' | 'chat', or null
+// (pass none: the agent's own file decides). `key` is a MODEL_KEYS entry, `value` the configured agent of its role (undefined:
+// Shipline's), `models` the task's explicit choices (manifest.models). An explicit choice wins; else a built-in role that uses
+// any `shipline:` agent gets the ROLE's default (a `build` role set to `shipline:planner` gets the build default); else none: a
+// user's own agent, and every custom step. `noDefault`: the agent is a team's edited or own file, so no default is passed.
+export function effectiveModel(key, value, models, { noDefault = false } = {}) {
+  const explicit = isObj(models) ? models[key] : undefined;
+  if (MODEL_VALUES.includes(explicit)) return explicit;
+  if (noDefault) return null;
+  const v = value || AGENT_DEFAULTS[MODEL_ROLES[key]];
+  return typeof v === 'string' && v.startsWith('shipline:') ? MODEL_DEFAULTS[key] : null;
 }
 
 const flowErr = (p, message) => ({ path: p, message });
@@ -880,7 +939,7 @@ export const isSkillName = (v) => typeof v === 'string' && SKILL_NAME_RE.test(v)
 export const isAgentValue = (v) => typeof v === 'string' && AGENT_VALUE_RE.test(v) && (!v.startsWith('shipline:') || SHIPLINE_AGENTS.includes(v.slice(9)));
 
 // Checks config.yml's `steps:` value. -> { flow, errors }: `flow` is the normalized flow ({ plan_review, security_review, followup,
-// agents, skills, custom }, defaults filled in), or the default flow when there are errors; `errors` is [{ path, message }].
+// agents, models, skills, custom }, defaults filled in), or the default flow when there are errors; `errors` is [{ path, message }].
 // opts.rulesText: the text of rules.md; a custom step's name may not be the title or a `###`-or-deeper heading in it (a `##`
 // heading with the name is the step's own section).
 export function validateFlow(raw, { rulesText = null } = {}) {
@@ -907,6 +966,19 @@ export function validateFlow(raw, { rulesText = null } = {}) {
         else if (v === null || v === undefined || v === '') continue;
         else if (!isAgentValue(v)) errors.push(flowErr(`steps.agents.${role}`, "must be an agent name (shipline:<name> for one of Shipline's)"));
         else flow.agents[role] = v;
+      }
+    }
+  }
+
+  const models = raw.models;
+  if (models !== undefined && models !== null) {
+    if (!isObj(models)) errors.push(flowErr('steps.models', 'must be a map of model key to opus, sonnet, haiku or chat'));
+    else {
+      for (const [key, v] of Object.entries(models)) {
+        if (!MODEL_KEYS.includes(key)) errors.push(flowErr(`steps.models.${key}`, `not a model key (${MODEL_KEYS.join(', ')})`));
+        else if (v === null || v === undefined || v === '') continue;
+        else if (!MODEL_VALUES.includes(v)) errors.push(flowErr(`steps.models.${key}`, `must be ${MODEL_VALUES.join(', ')}`));
+        else flow.models[key] = v;
       }
     }
   }
@@ -948,6 +1020,11 @@ export function validateFlow(raw, { rulesText = null } = {}) {
           if (!isAgentValue(c.agent)) bad('agent', "must be an agent name (shipline:<name> for one of Shipline's)");
           else entry.agent = c.agent;
         }
+        if (c.model !== undefined && c.model !== null && c.model !== '') {
+          if (!MODEL_VALUES.includes(c.model)) bad('model', `must be ${MODEL_VALUES.join(', ')}`);
+          else if (!entry.agent) bad('model', 'a model can only be set together with an agent');
+          else entry.model = c.model;
+        }
         if (ok) flow.custom.push(entry);
       });
     }
@@ -978,10 +1055,12 @@ export function validateFlow(raw, { rulesText = null } = {}) {
 }
 
 // The steps a new task gets, from cfg.steps (the normalized flow): the built-in steps in order with the custom steps after
-// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents }:
-//   steps:  [{ id, name, status, updated, mode, custom?, agent?, skills?, document? }] (the first is current)
+// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents, models }:
+//   steps:  [{ id, name, status, updated, mode, custom?, agent?, model?, skills?, document? }] (the first is current)
 //   passes: { plan_review: { mode, agent? }, security_review: { mode, agent? } }
-//   agents: { plan?, build?, qa?, reviewer? } the agents config.yml names for those roles (a missing one is Shipline's)
+//   agents: the agents config.yml names for the other roles (plan, build, qa, reviewer, research, debug, docs, wireframes); a
+//           missing one is Shipline's
+//   models: the explicit model choices of config.yml (a missing key uses the default; empty when none is set)
 export function resolveFlow(cfg, at) {
   const flow = cfg && isObj(cfg.steps) && Array.isArray(cfg.steps.custom) ? cfg.steps : defaultFlow();
   const steps = [];
@@ -997,6 +1076,7 @@ export function resolveFlow(cfg, at) {
       if (c.after !== def.id || c.mode === 'off') continue;
       const entry = withSkills({ id: c.id, name: c.name, status: 'pending', updated: at, custom: true, mode: c.mode, document: null });
       if (c.agent) entry.agent = c.agent;
+      if (c.agent && c.model) entry.model = c.model;
       steps.push(entry);
     }
   }
@@ -1007,8 +1087,10 @@ export function resolveFlow(cfg, at) {
     if (flow.agents && flow.agents[id]) passes[id].agent = flow.agents[id];
   }
   const agents = {};
-  for (const role of ['plan', 'build', 'qa', 'reviewer']) if (flow.agents && flow.agents[role]) agents[role] = flow.agents[role];
-  return { steps, passes, agents };
+  for (const role of AGENT_ROLES) if (!(role in passes) && flow.agents && flow.agents[role]) agents[role] = flow.agents[role];
+  const models = {};
+  for (const key of MODEL_KEYS) if (flow.models && MODEL_VALUES.includes(flow.models[key])) models[key] = flow.models[key];
+  return { steps, passes, agents, models };
 }
 
 // Is this a manifest of the current shape? (A version 1 manifest, from Shipline 2.x, has `stages` instead of `steps`.)

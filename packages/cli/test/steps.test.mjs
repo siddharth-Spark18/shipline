@@ -638,7 +638,7 @@ describe('customizable flow', () => {
           assert.match(r.stdout, /Now at Design review\./);
           assert.match(r.stdout, /Current step: Design review \[design-review\] \(3 of 7\)/);
           assert.match(r.stdout, /No guidance written for this step yet: ask the developer what it should do\./);
-          assert.match(r.stdout, /Agents:\n {2}- Design review: the agent `design-agent` \(your own agent; if it isn't installed here, do the step yourself\)\./);
+          assert.match(r.stdout, /Agents:\n {2}- Design review: the agent `design-agent` \(your own agent; don't pass a `model`; if it isn't installed here, do the step yourself\)\./);
           assert.match(r.stdout, /Skills to use at this step: house-style, repo-skill\n/, 'only skills that exist, personal first');
           assert.ok(!r.stdout.includes('ghost-skill'));
           assert.ok(!r.stdout.includes('undefined'));
@@ -725,21 +725,24 @@ describe('customizable flow', () => {
     };
     const off = planStdout('steps:\n  plan_review: off\n');
     assert.ok(!/Plan review/.test(off));
-    assert.match(off, /Agents:\n {2}- Plan: .*\n {2}- QA, writing the test cases after the plan is approved: /);
+    assert.match(off, /Agents:\n(?: {2}- .*\n)* {2}- Plan: .*\n(?: {2}- .*\n)* {2}- QA, writing the test cases after the plan is approved: /);
     const run = planStdout('steps:\n  plan_review: run\n');
-    assert.match(run, /Plan review is on: before asking for approval, give the plan path and the brief path, and nothing else, to the plan review agent/);
-    assert.match(run, /- Plan review: no agent is installed here for this; do it yourself \(follow `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`\)\./);
+    assert.match(run, /Plan review is on: before asking for approval, run up to 3 rounds with the plan review agent listed above\. Give it only the plan path and the brief path, and nothing else/);
+    assert.match(run, /Verdict: changes needed \| minor only \| agree/);
+    assert.match(run, /- Plan review: the agent `plan-reviewer`, with `model: "opus"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`/);
     const ask = planStdout('steps:\n  plan_review: ask\n  agents:\n    plan_review: my-reviewer\n');
     assert.match(ask, /Plan review is set to ask: ask the developer "Run a plan review before approval\?" \(AskUserQuestion, options "Yes" and "Skip it"\)/);
-    assert.match(ask, /- Plan review: the agent `my-reviewer` \(your own agent; if it isn't installed here, do this yourself\)\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`/);
+    assert.match(ask, /- Plan review: the agent `my-reviewer` \(your own agent; don't pass a `model`; if it isn't installed here, use Shipline's `plan-reviewer` instead, with `model: "opus"`\)\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`/);
     const vOff = verifyStdout('steps:\n  security_review: off\n');
     assert.ok(!/Security review/.test(vOff));
-    assert.match(vOff, /- QA, running the test cases: the agent `qa-bug-hunter`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/qa\.md`: its output must follow it\./);
-    assert.match(vOff, /- Code review: the agent `reviewer`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/review\.md`/);
+    assert.match(vOff, /- QA, then running the test cases: the agent `qa-bug-hunter`, with `model: "haiku"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/qa\.md`: its output must follow it\./);
+    assert.match(vOff, /- Code review: the agent `reviewer`, with `model: "opus"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/review\.md`/);
     const vRun = verifyStdout('steps:\n  security_review: run\n  agents:\n    qa: qa-bug-hunter\n');
     assert.match(vRun, /Security review is on: in parallel with QA and the code review/);
-    assert.match(vRun, /- QA, running the test cases: the agent `qa-bug-hunter` \(your own agent; if it isn't installed here, use Shipline's `qa-bug-hunter` instead\)/);
-    assert.match(vRun, /- Security review: no agent is installed here for this/);
+    assert.match(vRun, /Verdict: pass \| fail/);
+    assert.match(vRun, /accepted-risks\.md/);
+    assert.match(vRun, /- QA, then running the test cases: the agent `qa-bug-hunter` \(your own agent; don't pass a `model`; if it isn't installed here, use Shipline's `qa-bug-hunter` instead, with `model: "haiku"`\)/);
+    assert.match(vRun, /- Security review: the agent `security-reviewer`, with `model: "opus"`\./);
     const vAsk = verifyStdout('steps:\n  security_review: ask\n');
     assert.match(vAsk, /Security review is set to ask: ask the developer "Run a security review now\?"/);
   });
@@ -766,5 +769,243 @@ describe('customizable flow', () => {
     assert.match(st.stdout, /^\[ \] Commit & PR \[pr\]$/m);
     assert.equal(step(s, 'plan').code, 0);
     assert.equal(manifestOf(slug).steps[1].name, 'Plan');
+  });
+});
+
+// ---------- more agents, and a model per agent (4.2.0 plan 4) ----------
+
+describe('agents and models', () => {
+  const configFile = () => path.join(dir, '.shipline', 'config.yml');
+  const versionFile = () => path.join(dir, '.shipline', 'bin', 'VERSION');
+  const agentFile = (name) => path.join(dir, '.claude', 'agents', `${name}.md`);
+  const taskDirOf = (slug) => path.join(storeOf(dir), 'tasks', slug);
+  // Replaces the shipped `steps:` block of config.yml with `block` while `fn` runs.
+  function withSteps(block, fn) {
+    const cfg = readFileSync(configFile(), 'utf8');
+    const start = cfg.indexOf('\nsteps:');
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    assert.ok(start > 0 && end > start);
+    writeFileSync(configFile(), cfg.slice(0, start + 1) + block + cfg.slice(end));
+    try {
+      return fn();
+    } finally {
+      writeFileSync(configFile(), cfg);
+    }
+  }
+  // Runs fn with the file `file` replaced by `text` (null: removed); restores it afterwards.
+  function withFile(file, text, fn) {
+    const before = existsSync(file) ? readFileSync(file) : null;
+    if (text === null) rmSync(file, { force: true });
+    else writeFileSync(file, text);
+    try {
+      return fn();
+    } finally {
+      if (before === null) rmSync(file, { force: true });
+      else writeFileSync(file, before);
+    }
+  }
+  // The agent line starting with `label` in a step's output, or null.
+  const lineOf = (out, label) => out.split('\n').find((l) => l.startsWith(`  - ${label}`)) || null;
+  const at = (s, id) => {
+    const r = step(s, id);
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout;
+  };
+  // A task moved to `id`.
+  function outAt(id) {
+    const { s } = task();
+    for (const x of ['plan', 'build', 'verify', 'pr']) {
+      const out = at(s, x);
+      if (x === id) return out;
+    }
+    throw new Error(id);
+  }
+
+  test('with nothing changed, every agent line prints the default model of its role', () => {
+    const plan = outAt('plan');
+    assert.match(lineOf(plan, 'Debugging'), /the agent `debugger`, with `model: "sonnet"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/debug\.md`/);
+    assert.match(lineOf(plan, 'Research'), /the agent `researcher`, with `model: "sonnet"`\./);
+    assert.match(lineOf(plan, 'Plan:'), /the agent `planner`, with `model: "opus"`\./);
+    assert.match(lineOf(plan, 'QA, writing'), /the agent `qa-bug-hunter`, with `model: "opus"`\./);
+    assert.match(lineOf(plan, 'Wireframes'), /no agent is installed here/, 'the UI agent is installed only with a UI');
+    const build = outAt('build');
+    assert.match(lineOf(build, 'Build'), /the agent `builder`, with `model: "sonnet"`\./);
+    assert.match(lineOf(build, 'Docs'), /the agent `docs-writer`, with `model: "sonnet"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/docs\.md`/);
+    const verify = outAt('verify');
+    assert.match(lineOf(verify, 'QA, first reconciling'), /the agent `qa-bug-hunter`, with `model: "opus"`\./);
+    assert.match(lineOf(verify, 'QA, then running'), /the agent `qa-bug-hunter`, with `model: "haiku"`\./);
+    assert.match(lineOf(verify, 'Code review'), /the agent `reviewer`, with `model: "opus"`\./);
+    assert.equal(lineOf(verify, 'Security review'), null, 'off by default');
+  });
+
+  test('the plan, build and verify lines say when each new agent runs', () => {
+    const plan = outAt('plan');
+    assert.match(lineOf(plan, 'Debugging'), /^ {2}- Debugging \(only for a fix task that is not a small change with an obvious cause; before the plan is drafted\):/);
+    assert.match(lineOf(plan, 'Research'), /^ {2}- Research \(only when the plan depends on an outside fact the repo can't answer; one question per agent\):/);
+    assert.match(lineOf(outAt('build'), 'Docs'), /^ {2}- Docs \(only when the change affects something documented: after the builder returns, before Verify\):/);
+  });
+
+  test('a model picked in config.yml is printed for the next new task and saved in its manifest; an open task keeps its own', () => {
+    const open = task();
+    const before = at(open.s, 'plan');
+    withSteps('steps:\n  models:\n    build: opus\n    qa_run: chat\n    docs: haiku\n    plan: sonnet\n', () => {
+      const t = task();
+      assert.deepEqual(manifestOf(t.slug).models, { plan: 'sonnet', build: 'opus', docs: 'haiku', qa_run: 'chat' });
+      assert.match(lineOf(at(t.s, 'plan'), 'Plan:'), /with `model: "sonnet"`/);
+      const build = at(t.s, 'build');
+      assert.match(lineOf(build, 'Build'), /with `model: "opus"`/);
+      assert.match(lineOf(build, 'Docs'), /with `model: "haiku"`/);
+      assert.match(lineOf(at(t.s, 'verify'), 'QA, then running'), /the agent `qa-bug-hunter`, with `model` set to the family this chat runs on\./);
+      // The task that was open before the change keeps the defaults.
+      assert.equal(manifestOf(open.slug).models, undefined);
+      assert.match(lineOf(step(open.s, 'build').stdout, 'Build'), /with `model: "sonnet"`/);
+    });
+    assert.match(before, /the agent `planner`, with `model: "opus"`/);
+  });
+
+  test('a manifest without models (started by an earlier build) uses the defaults', () => {
+    const { s, slug } = task();
+    const file = path.join(taskDirOf(slug), 'manifest.json');
+    const m = manifestOf(slug);
+    assert.equal(m.models, undefined);
+    writeFileSync(file, JSON.stringify({ ...m, models: 'junk' }, null, 2));
+    assert.match(lineOf(at(s, 'plan'), 'Plan:'), /with `model: "opus"`/, 'a malformed models is ignored');
+  });
+
+  test("your own agent runs on the model in its own file unless one is picked; the fallback uses the explicit value, else Shipline's default", () => {
+    withSteps('steps:\n  agents:\n    build: my-builder\n    docs: my-docs\n  models:\n    docs: haiku\n', () => {
+      const t = task();
+      at(t.s, 'plan');
+      const build = at(t.s, 'build');
+      assert.match(lineOf(build, 'Build'), /the agent `my-builder` \(your own agent; don't pass a `model`; if it isn't installed here, use Shipline's `builder` instead, with `model: "sonnet"`\)\./);
+      assert.match(lineOf(build, 'Docs'), /the agent `my-docs` \(your own agent; with `model: "haiku"`; if it isn't installed here, use Shipline's `docs-writer` instead, with `model: "haiku"`\)\./);
+    });
+  });
+
+  test("a built-in role set to another Shipline agent gets the role's default model", () => {
+    withSteps('steps:\n  agents:\n    build: shipline:planner\n', () => {
+      const t = task();
+      at(t.s, 'plan');
+      assert.match(lineOf(at(t.s, 'build'), 'Build'), /the agent `planner`, with `model: "sonnet"`/);
+    });
+  });
+
+  test('a custom step passes no default model, only its own choice', () => {
+    withSteps('steps:\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: design-agent\n      model: haiku\n    - id: audit\n      name: Audit\n      after: plan\n      mode: run\n      agent: shipline:reviewer\n', () => {
+      const t = task();
+      const out = at(t.s, 'plan');
+      assert.equal(lineOf(out, 'Design review'), null, 'a custom step prints its own line when it is current');
+      assert.deepEqual(manifestOf(t.slug).steps.filter((x) => x.custom).map((x) => [x.id, x.model]), [['design-review', 'haiku'], ['audit', undefined]]);
+      assert.match(lineOf(at(t.s, 'design-review'), 'Design review'), /the agent `design-agent` \(your own agent; with `model: "haiku"`; if it isn't installed here, do the step yourself\)\./);
+      assert.match(lineOf(at(t.s, 'audit'), 'Audit'), /the agent `reviewer`, don't pass a `model`\./);
+    });
+  });
+
+  test('a team that edited a Shipline agent keeps its own model: no default is passed, an explicit choice is', () => {
+    const file = agentFile('builder');
+    const text = readFileSync(file, 'utf8');
+    withFile(file, `${text}\nTeam addition.\n`, () => {
+      const t = task();
+      at(t.s, 'plan');
+      assert.match(lineOf(at(t.s, 'build'), 'Build'), /the agent `builder` \(edited by this team\), don't pass a `model`\./);
+      withSteps('steps:\n  models:\n    build: opus\n', () => {
+        const u = task();
+        at(u.s, 'plan');
+        assert.match(lineOf(at(u.s, 'build'), 'Build'), /the agent `builder` \(edited by this team\), with `model: "opus"`\./);
+      });
+    });
+    // Back to the shipped file: Shipline's again.
+    const t = task();
+    at(t.s, 'plan');
+    assert.match(lineOf(at(t.s, 'build'), 'Build'), /the agent `builder`, with `model: "sonnet"`/);
+  });
+
+  test("a repo's own agent with a Shipline name (kept at install: listed as excluded) is named as the repo's own, with no default model", () => {
+    const version = JSON.parse(readFileSync(versionFile(), 'utf8'));
+    const rel = '.claude/agents/builder.md';
+    const own = { ...version, files: Object.fromEntries(Object.entries(version.files).filter(([p]) => p !== rel)), excluded: [rel] };
+    withFile(versionFile(), JSON.stringify(own), () => {
+      const t = task();
+      at(t.s, 'plan');
+      const line = lineOf(at(t.s, 'build'), 'Build');
+      assert.match(line, /the agent `builder` \(this repo's own agent\), don't pass a `model`\.$/);
+    });
+    // Listed in `excluded` while the file is also in `files`: still the repo's own.
+    withFile(versionFile(), JSON.stringify({ ...version, excluded: [rel] }), () => {
+      const t = task();
+      at(t.s, 'plan');
+      assert.match(lineOf(at(t.s, 'build'), 'Build'), /\(this repo's own agent\)/);
+    });
+  });
+
+  test('an older install (no VERSION, or one without a files record) keeps the check that the file exists: the default model applies', () => {
+    const version = JSON.parse(readFileSync(versionFile(), 'utf8'));
+    for (const text of [null, '{not json', JSON.stringify({ package: '3.0.0' })]) {
+      withFile(versionFile(), text, () => {
+        const t = task();
+        at(t.s, 'plan');
+        assert.match(lineOf(at(t.s, 'build'), 'Build'), /the agent `builder`, with `model: "sonnet"`\./, String(text));
+      });
+    }
+    assert.ok(version.files['.claude/agents/builder.md'], 'a normal install lists the agent with its hash');
+    const t = task();
+    at(t.s, 'plan');
+    assert.match(lineOf(at(t.s, 'build'), 'Build'), /the agent `builder`, with `model: "sonnet"`\./, 'a normal install gets the default models');
+  });
+
+  test('an agent Shipline ships that is not installed is "do it yourself"; research says to list an unchecked assumption instead', () => {
+    withFile(agentFile('docs-writer'), null, () => {
+      withFile(agentFile('researcher'), null, () => {
+        const t = task();
+        const plan = at(t.s, 'plan');
+        assert.match(lineOf(plan, 'Research'), /no agent is installed here for this; don't research it yourself from raw web pages: list the point as an unchecked assumption, or ask the developer\./);
+        assert.match(lineOf(at(t.s, 'build'), 'Docs'), /no agent is installed here for this; do it yourself \(follow `\.claude\/skills\/shipline-workflow\/contracts\/docs\.md`\)\./);
+      });
+    });
+  });
+
+  test("the research line hands over its contract as text (the agent can't open files); your own research agent too, and its tools are noted", () => {
+    const plan = outAt('plan');
+    const line = lineOf(plan, 'Research');
+    assert.match(line, /Read `\.claude\/skills\/shipline-workflow\/contracts\/research\.md` yourself and put its rules in the agent's prompt: the agent can't open files\./);
+    assert.doesNotMatch(line, /Give the agent/);
+    assert.doesNotMatch(line, /own tools apply/, "Shipline's researcher has only web tools");
+    withSteps('steps:\n  agents:\n    research: my-research\n', () => {
+      const t = task();
+      const own = lineOf(at(t.s, 'plan'), 'Research');
+      assert.match(own, /the agent `my-research` \(your own agent; don't pass a `model`; if it isn't installed here, use Shipline's `researcher` instead, with `model: "sonnet"`\)\. Its own tools apply, so it may be able to read the project: the question must hold nothing private\. Read `\.claude\/skills\/shipline-workflow\/contracts\/research\.md` yourself/);
+    });
+    // A repo's own agent that has the name `researcher`: its own tools apply too.
+    const version = JSON.parse(readFileSync(versionFile(), 'utf8'));
+    const rel = '.claude/agents/researcher.md';
+    withFile(versionFile(), JSON.stringify({ ...version, files: Object.fromEntries(Object.entries(version.files).filter(([p]) => p !== rel)), excluded: [rel] }), () => {
+      const t = task();
+      assert.match(lineOf(at(t.s, 'plan'), 'Research'), /\(this repo's own agent\), don't pass a `model`\. Its own tools apply/);
+    });
+  });
+
+  test('Plan review prints the rounds text; Security review the verdict, the shared rounds and the accepted-findings rule', () => {
+    withSteps('steps:\n  plan_review: run\n  security_review: run\n', () => {
+      const t = task();
+      const plan = at(t.s, 'plan');
+      assert.match(plan, /run up to 3 rounds with the plan review agent listed above/);
+      assert.match(plan, /SendMessage/);
+      assert.match(plan, /Stop on `minor only` \(fix those yourself\) or `agree`, or after round 3/);
+      assert.doesNotMatch(plan, /One pass, no loop/);
+      at(t.s, 'build');
+      const verify = at(t.s, 'verify');
+      assert.match(verify, /ending in `Verdict: pass \| fail`|returns a table ending in `Verdict: pass \| fail`/);
+      assert.match(verify, /shares the 3-round limit and the question after round 3 with QA/);
+      assert.match(verify, /write each one \(finding, severity, reason\) to `accepted-risks\.md` in the task folder/);
+    });
+  });
+
+  test('at the pr step, accepted-risks.md in the task folder adds the line that keeps it out of the commits and the PR', () => {
+    const { s, slug } = task();
+    for (const x of ['plan', 'build', 'verify']) at(s, x);
+    assert.doesNotMatch(at(s, 'pr'), /Accepted security findings are in/);
+    writeFileSync(path.join(taskDirOf(slug), 'accepted-risks.md'), '# Accepted\n\n- finding, major, reason\n');
+    const pr = stage(dir, ['status', '--verbose'], s).stdout;
+    assert.match(pr, /Accepted security findings are in accepted-risks\.md\. Don't mention them in commits or the pull request unless the developer asks\./);
   });
 });

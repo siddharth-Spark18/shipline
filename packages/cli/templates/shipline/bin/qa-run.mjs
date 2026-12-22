@@ -9,7 +9,7 @@
 //   ui steps run in a hidden window of the Shipline app's own Chromium, driven through the app's bundled playwright-core
 //     (SHIPLINE_QA_PLAYWRIGHT) with the app's executable (SHIPLINE_DESKTOP_RUNTIME). Outside the app they are `not-run`.
 //     The app under test is the dev server the app's Preview started: this script never starts one.
-// --round counts one fix round (rounds + 1 in test-cases.json). One run at a time per task (qa-run.lock).
+// --round counts one fix round (rounds + 1 in test-cases.json); with no ids it only counts the round and runs nothing. One run at a time per task (qa-run.lock).
 // Node 18+, no dependencies: playwright-core is only imported from the app's path.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -434,7 +434,9 @@ async function main() {
   const { data } = readCases();
   const snapshot = data.cases; // the definitions this run works from
   const ids = flags.all === true ? snapshot.map((c) => c.id) : pos;
-  if (!ids.length) die('usage: qa-run.mjs <case id>... | --all [--round]');
+  // `--round` with no ids counts a fix round that has no case to rerun (a security-only fix): it adds one to `rounds` and runs nothing.
+  const countOnly = !ids.length && flags.round === true && flags.all !== true;
+  if (!ids.length && !countOnly) die('usage: qa-run.mjs <case id>... | --all [--round]  (--round alone only counts a round)');
   for (const id of ids) if (!snapshot.some((c) => c.id === id)) die(`no case ${id} in ${TEST_CASES_FILE}`);
   const selected = snapshot.filter((c) => ids.includes(c.id));
 
@@ -444,6 +446,10 @@ async function main() {
   }
   const rounds = data.rounds + (flags.round === true ? 1 : 0);
   if (flags.round === true) writeTop({ rounds });
+  if (countOnly) {
+    console.log(`Round ${rounds} counted; no case to rerun.`);
+    return;
+  }
 
   const approval = commandsApproval(manifest, snapshot);
   const ctx = makeMatchCtx(root, root, cfg);

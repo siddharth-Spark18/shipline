@@ -145,14 +145,17 @@ describe('the upgrade', () => {
     const dir = oldRepo();
     const r = upgrade(dir, '--yes');
     assert.equal(r.code, 0, r.stderr);
-    for (const rel of ['.shipline/workflows', '.shipline/rules', '.shipline/bin/shipped', '.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs', CI, '.claude/skills/shipline-workflow-designer', '.claude/agents/researcher.md']) {
+    for (const rel of ['.shipline/workflows', '.shipline/rules', '.shipline/bin/shipped', '.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs', CI, '.claude/skills/shipline-workflow-designer']) {
       assert.ok(!exists(dir, rel), `${rel} is gone`);
     }
     assert.ok(!exists(dir, '.github'), 'the empty .github folders are not left behind');
     assert.ok(exists(dir, RULES_FILE));
+    // 3.0 dropped the researcher; 4.2.0 ships one again (web tools only), so the unedited old copy is replaced by the new one.
+    assert.ok(exists(dir, '.claude/agents/researcher.md'));
+    assert.doesNotMatch(readFileSync(path.join(dir, '.claude/agents/researcher.md'), 'utf8'), /researcher 2\.2\.0/);
     const v = version(dir);
     assert.equal(v.interface, 3);
-    assert.ok(!Object.keys(v.files).some((p) => /workflows\/|rules\/[a-z_]+\.md$|ci-check|workflow-check|shipped|designer|researcher|\.github/.test(p)), Object.keys(v.files).join(', '));
+    assert.ok(!Object.keys(v.files).some((p) => /workflows\/|rules\/[a-z_]+\.md$|ci-check|workflow-check|shipped|designer|\.github/.test(p)), Object.keys(v.files).join(', '));
     assert.equal(v.files[RULES_FILE], sha(readFileSync(path.join(FIXTURES, '..', '..', 'templates', 'claude', 'skills', 'shipline-workflow', 'rules.md'))), 'the recorded hash is the pristine template');
   });
 

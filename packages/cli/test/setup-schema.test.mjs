@@ -166,7 +166,7 @@ describe('steps', () => {
 
   test('the shipped steps: key is valid and is the default flow', () => {
     const steps = baseConfig().steps;
-    assert.deepEqual(steps, { plan_review: 'off', security_review: 'off', followup: 'run', agents: null, skills: null, custom: [] });
+    assert.deepEqual(steps, { plan_review: 'off', security_review: 'off', followup: 'run', agents: null, models: null, skills: null, custom: [] });
     assert.deepEqual(withSteps(steps), []);
     assert.deepEqual(withSteps(undefined), []);
   });

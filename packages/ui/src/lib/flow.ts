@@ -1,4 +1,4 @@
-import type { CustomStep, StepMode, StepsModel } from '@/lib/types';
+import type { CustomStep, ModelChoice, ModelKey, StepMode, StepsModel } from '@/lib/types';
 
 /**
  * The flow's rules for the Steps tab (inline errors only: the server's `validateFlow` is the authority), and the edits the
@@ -34,6 +34,57 @@ export const RESERVED_IDS = [
   'security_review',
   'qa',
   'reviewer',
+  'research',
+  'debug',
+  'docs',
+  'wireframes',
+];
+
+/** The agent roles of `steps.agents`, and the model keys of `steps.models`. */
+export const AGENT_ROLES = [
+  'plan',
+  'build',
+  'qa',
+  'reviewer',
+  'plan_review',
+  'security_review',
+  'research',
+  'debug',
+  'docs',
+  'wireframes',
+] as const;
+export const MODEL_KEYS: ModelKey[] = [
+  'plan',
+  'research',
+  'debug',
+  'wireframes',
+  'plan_review',
+  'qa_write',
+  'build',
+  'docs',
+  'qa_run',
+  'reviewer',
+  'security_review',
+];
+/** The agent role each model key belongs to (QA has two keys). */
+export const MODEL_ROLES: Record<ModelKey, (typeof AGENT_ROLES)[number]> = {
+  plan: 'plan',
+  research: 'research',
+  debug: 'debug',
+  wireframes: 'wireframes',
+  plan_review: 'plan_review',
+  qa_write: 'qa',
+  build: 'build',
+  docs: 'docs',
+  qa_run: 'qa',
+  reviewer: 'reviewer',
+  security_review: 'security_review',
+};
+export const MODEL_CHOICES: { value: ModelChoice; label: string }[] = [
+  { value: 'opus', label: 'Opus' },
+  { value: 'sonnet', label: 'Sonnet' },
+  { value: 'haiku', label: 'Haiku' },
+  { value: 'chat', label: 'Same as chat' },
 ];
 
 export const NEW_STEP_NAME = 'New step';
@@ -60,6 +111,7 @@ export function newCustomStep(after: Gap): CustomStep {
     after,
     mode: 'run',
     agent: null,
+    model: null,
   };
 }
 
@@ -170,6 +222,7 @@ export function validateSteps(steps: StepsModel | null | undefined, rules: strin
         );
       else taken.set(key, name);
     }
+    if (c.model && !c.agent) errs.push('A model can only be set together with an agent.');
     if (!isTempId(c.id)) {
       if (!ID_RE.test(c.id) || RESERVED_IDS.includes(c.id))
         errs.push(`The id "${c.id}" is not allowed.`);

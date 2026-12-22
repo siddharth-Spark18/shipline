@@ -179,7 +179,7 @@ function exportConfig(root) {
   // `steps.agents` and a custom step's `agent` name Shipline's agents as `shipline:<name>`; in a committed repo they are the
   // repo's own `.claude/agents` files, named bare.
   return t.replace(
-    /^([ \t]*(?:-[ \t]+)?(?:agent|plan|build|qa|reviewer|plan_review|security_review):[ \t]+)(["']?)shipline:([A-Za-z0-9][A-Za-z0-9_.-]*)\2([ \t]+#.*)?$/gm,
+    /^([ \t]*(?:-[ \t]+)?(?:agent|plan|build|qa|reviewer|plan_review|security_review|research|debug|docs|wireframes):[ \t]+)(["']?)shipline:([A-Za-z0-9][A-Za-z0-9_.-]*)\2([ \t]+#.*)?$/gm,
     '$1$3$4',
   );
 }

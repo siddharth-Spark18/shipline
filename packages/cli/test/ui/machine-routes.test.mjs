@@ -56,8 +56,22 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
     const r = await api(ui, 'GET', '/api/machine/agents');
     assert.equal(r.status, 200, r.text);
     const names = r.json.agents.map((a) => a.name);
-    assert.deepEqual(names.slice(0, 4), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
+    assert.deepEqual(names, ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
     for (const a of r.json.agents) assert.ok(a.description, `${a.name} has a description`);
+    // The default model of each use of Shipline's agents: the Steps tab keeps no copy of the table.
+    assert.deepEqual(r.json.modelDefaults, {
+      plan: 'opus',
+      research: 'sonnet',
+      debug: 'sonnet',
+      wireframes: 'sonnet',
+      plan_review: 'opus',
+      qa_write: 'opus',
+      build: 'sonnet',
+      docs: 'sonnet',
+      qa_run: 'haiku',
+      reviewer: 'opus',
+      security_review: 'opus',
+    });
     assert.ok(r.json.skills.some((s) => s.name === 'shipline-setup' && s.description));
   });
 

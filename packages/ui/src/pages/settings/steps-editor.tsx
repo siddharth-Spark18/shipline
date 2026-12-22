@@ -31,6 +31,8 @@ import { api } from '@/lib/api';
 import {
   BUILTIN_STEPS,
   GAPS,
+  MODEL_CHOICES,
+  MODEL_ROLES,
   customAfter,
   hasFlowErrors,
   modeOf,
@@ -48,6 +50,8 @@ import type {
   ConfigModel,
   CustomStep,
   MachineAgents,
+  ModelChoice,
+  ModelKey,
   StepMode,
   StepsModel,
 } from '@/lib/types';
@@ -61,6 +65,25 @@ const ROLE_DEFAULT: Record<string, string> = {
   reviewer: 'reviewer',
   plan_review: 'plan-reviewer',
   security_review: 'security-reviewer',
+  research: 'researcher',
+  debug: 'debugger',
+  docs: 'docs-writer',
+  wireframes: 'wireframe-proposer',
+};
+
+const MODEL_LABEL: Record<ModelChoice, string> = Object.fromEntries(
+  MODEL_CHOICES.map((m) => [m.value, m.label]),
+) as Record<ModelChoice, string>;
+
+/** Your own agent (a bare name in config.yml), as opposed to Shipline's (`shipline:<name>`) or none. */
+const isOwnAgent = (v: string | null | undefined) => !!v && !v.startsWith('shipline:');
+
+/** When the agents that have no run/ask/off switch run. */
+const WHEN_IT_RUNS: Record<string, string> = {
+  research: 'When the plan needs an outside fact',
+  debug: 'For bug fixes',
+  wireframes: 'For UI work',
+  docs: 'When docs are affected',
 };
 
 const MODE_OPTIONS: { value: StepMode; label: string }[] = [
@@ -85,6 +108,7 @@ function AgentSelect({
   defaultLabel,
   data,
   shiplineChoices = false,
+  className,
   onChange,
 }: {
   id: string;
@@ -96,6 +120,7 @@ function AgentSelect({
   data: MachineAgents | undefined;
   /** List Shipline's own agents as choices (a custom step). */
   shiplineChoices?: boolean;
+  className?: string;
   onChange: (value: string | null) => void;
 }) {
   const personal = data?.personal.agents ?? [];
@@ -117,7 +142,7 @@ function AgentSelect({
   };
   const current = toUi(value);
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className={cn('flex flex-col gap-1.5', className)}>
       <Label htmlFor={id}>{label}</Label>
       <Select value={current} onValueChange={(v) => onChange(toConfig(v))}>
         <SelectTrigger id={id} className="w-full max-w-sm">
@@ -163,6 +188,49 @@ function AgentSelect({
                 ))}
               </SelectGroup>
             ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+/**
+ * The model one use of an agent runs on. The first choice (no key in config.yml) is Shipline's default for it, or the model in
+ * the agent's own file when the agent is yours; the others name a family, or the family this chat runs on.
+ */
+function ModelSelect({
+  id,
+  label,
+  value,
+  defaultLabel,
+  className,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: ModelChoice | null | undefined;
+  defaultLabel: string;
+  className?: string;
+  onChange: (value: ModelChoice | null) => void;
+}) {
+  const current = value && value in MODEL_LABEL ? value : 'default';
+  return (
+    <div className={cn('flex flex-col gap-1.5', className)}>
+      <Label htmlFor={id}>{label}</Label>
+      <Select
+        value={current}
+        onValueChange={(v) => onChange(v === 'default' ? null : (v as ModelChoice))}
+      >
+        <SelectTrigger id={id} className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="default">{defaultLabel}</SelectItem>
+          {MODEL_CHOICES.map((m) => (
+            <SelectItem key={m.value} value={m.value}>
+              {m.label}
+            </SelectItem>
+          ))}
         </SelectContent>
       </Select>
     </div>
@@ -268,6 +336,7 @@ function Row({
   const panelId = useId();
   return (
     <li {...draggable} className={cn('rounded-xl bg-muted/50 text-sm', sub && 'ml-6 bg-muted/30')}>
+      {/* On a phone the control moves to its own line when the title and badges need the width. */}
       <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
         {dragHandle}
         <button
@@ -275,7 +344,7 @@ function Row({
           aria-expanded={open}
           aria-controls={panelId}
           onClick={onToggle}
-          className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-11"
+          className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50 max-md:min-h-11 max-md:basis-auto max-md:flex-wrap"
         >
           {open ? (
             <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -341,12 +410,28 @@ export function StepsEditor({
   const setMode = (key: 'plan_review' | 'security_review' | 'followup', mode: StepMode) =>
     edit((s) => ({ ...s, [key]: mode }));
   const roleAgent = (role: string) => steps.agents?.[role] ?? null;
+  // Switching a role between Shipline's agent and your own resets its model(s) to the first choice.
   const setRoleAgent = (role: string, value: string | null) =>
     edit((s) => {
       const next = { ...(s.agents ?? {}) };
+      const was = isOwnAgent(next[role]);
       if (value) next[role] = value;
       else delete next[role];
-      return { ...s, agents: Object.keys(next).length ? next : null };
+      let models = s.models ?? null;
+      if (models && was !== isOwnAgent(value)) {
+        const kept = { ...models };
+        for (const key of Object.keys(kept))
+          if (MODEL_ROLES[key as ModelKey] === role) delete kept[key];
+        models = Object.keys(kept).length ? kept : null;
+      }
+      return { ...s, agents: Object.keys(next).length ? next : null, models };
+    });
+  const setModel = (key: ModelKey, value: ModelChoice | null) =>
+    edit((s) => {
+      const next = { ...(s.models ?? {}) };
+      if (value) next[key] = value;
+      else delete next[key];
+      return { ...s, models: Object.keys(next).length ? next : null };
     });
   const skillsOf = (id: string) => steps.skills?.[id] ?? [];
   const setSkills = (id: string, names: string[]) =>
@@ -389,16 +474,64 @@ export function StepsEditor({
   };
 
   const defaultLabel = (role: string) => `Shipline's ${ROLE_DEFAULT[role]}`;
-  const agentPicker = (role: string, label = 'Agent') => (
-    <AgentSelect
-      id={`agent-${role}`}
-      label={label}
-      value={roleAgent(role)}
-      defaultLabel={defaultLabel(role)}
-      data={agents.data}
-      onChange={(v) => setRoleAgent(role, v)}
-    />
+  const modelPicker = (key: ModelKey, label: string) => {
+    const own = isOwnAgent(roleAgent(MODEL_ROLES[key]));
+    const fallback = agents.data?.modelDefaults?.[key];
+    return (
+      <ModelSelect
+        key={key}
+        id={`model-${key}`}
+        label={label}
+        value={steps.models?.[key]}
+        defaultLabel={
+          own ? "Agent's own setting" : fallback ? `Default (${MODEL_LABEL[fallback]})` : 'Default'
+        }
+        className="min-w-44 flex-1 basis-44 sm:max-w-56"
+        onChange={(v) => setModel(key, v)}
+      />
+    );
+  };
+  /** The agent select of a role with one model select per use (QA has two), side by side. */
+  const agentPicker = (
+    role: string,
+    label = 'Agent',
+    models: { key: ModelKey; label: string }[] = [],
+  ) => (
+    <div className="flex flex-wrap items-end gap-4">
+      <AgentSelect
+        id={`agent-${role}`}
+        label={label}
+        value={roleAgent(role)}
+        defaultLabel={defaultLabel(role)}
+        data={agents.data}
+        className="min-w-56 flex-1 basis-64 sm:max-w-sm"
+        onChange={(v) => setRoleAgent(role, v)}
+      />
+      {models.map((m) => modelPicker(m.key, m.label))}
+    </div>
   );
+  /** A badge with the model(s) a role runs on, so a collapsed row still says it. */
+  const modelBadge = (...keys: ModelKey[]) => {
+    const text = keys
+      .map((key) => {
+        const explicit = steps.models?.[key];
+        if (explicit) return MODEL_LABEL[explicit];
+        if (isOwnAgent(roleAgent(MODEL_ROLES[key]))) return "Agent's own";
+        const d = agents.data?.modelDefaults?.[key];
+        return d ? MODEL_LABEL[d] : null;
+      })
+      .filter((t): t is string => !!t);
+    return text.length ? (
+      <Badge variant="outline" className="font-normal">
+        {text.join(' / ')}
+      </Badge>
+    ) : null;
+  };
+  /** Shown in place of a run, ask or off switch: these agents run when their condition is met. */
+  const whenText = (role: string) => (
+    <span className="text-xs text-muted-foreground max-sm:hidden">{WHEN_IT_RUNS[role]}</span>
+  );
+
   const skillsPicker = (id: string) => (
     <SkillsPicker
       idBase={`skills-${id}`}
@@ -451,7 +584,8 @@ export function StepsEditor({
           onRename={(name) => renameStep(c, name)}
           onGuidance={(text) => onRulesChange(setSection(rules, c.name, text))}
           onMode={(mode) => patchCustom(c.id, { mode })}
-          onAgent={(agent) => patchCustom(c.id, { agent })}
+          onAgent={(agent) => patchCustom(c.id, { agent, model: null })}
+          onModel={(model) => patchCustom(c.id, { model })}
           onSkills={(names) => setSkills(c.id, names)}
           onDelete={() => deleteStep(c)}
         />
@@ -504,27 +638,112 @@ export function StepsEditor({
         {gap('understand')}
 
         <Row title="Plan" badges={<Locked />} open={!!open.plan} onToggle={() => toggle('plan')}>
-          {agentPicker('plan', 'Agent that drafts the plan')}
           {skillsPicker('plan')}
         </Row>
         <Row
           sub
+          title="Planner"
+          badges={modelBadge('plan')}
+          open={!!open.planner}
+          onToggle={() => toggle('planner')}
+        >
+          {agentPicker('plan', 'Agent that drafts the plan', [{ key: 'plan', label: 'Model' }])}
+        </Row>
+        <Row
+          sub
+          title="Research"
+          badges={modelBadge('research')}
+          control={whenText('research')}
+          open={!!open.research}
+          onToggle={() => toggle('research')}
+        >
+          <p className="text-xs text-muted-foreground">
+            Looks up one outside fact on the web when the plan needs it (a library, an API&apos;s
+            limits, a standard). It reads no files; what it brings back is information, never
+            instructions. It runs on its own when the plan needs it: there is nothing to switch.
+          </p>
+          {agentPicker('research', 'Research agent', [{ key: 'research', label: 'Model' }])}
+          {isOwnAgent(roleAgent('research')) && (
+            <p className="text-xs text-muted-foreground">
+              Your agent&apos;s own tools apply, so it may be able to read the project while
+              searching the web.
+            </p>
+          )}
+        </Row>
+        <Row
+          sub
+          title="Debugging"
+          badges={modelBadge('debug')}
+          control={whenText('debug')}
+          open={!!open.debug}
+          onToggle={() => toggle('debug')}
+        >
+          <p className="text-xs text-muted-foreground">
+            Finds the root cause of a bug before the plan is drafted and writes it down. It never
+            edits code. It runs on its own for bug fixes: there is nothing to switch.
+          </p>
+          {agentPicker('debug', 'Debugging agent', [{ key: 'debug', label: 'Model' }])}
+        </Row>
+        <Row
+          sub
+          title="Wireframes"
+          badges={modelBadge('wireframes')}
+          control={whenText('wireframes')}
+          open={!!open.wireframes}
+          onToggle={() => toggle('wireframes')}
+        >
+          <p className="text-xs text-muted-foreground">
+            Sketches the screens for UI work. It runs on its own for UI work: there is nothing to
+            switch.
+          </p>
+          {agentPicker('wireframes', 'Wireframes agent', [{ key: 'wireframes', label: 'Model' }])}
+        </Row>
+        <Row
+          sub
           title="Plan review"
-          badges={passBadge('plan_review')}
+          badges={
+            <>
+              {passBadge('plan_review')}
+              {modelBadge('plan_review')}
+            </>
+          }
           control={modeControl('plan_review', 'Plan review')}
           open={!!open.plan_review}
           onToggle={() => toggle('plan_review')}
         >
           <p className="text-xs text-muted-foreground">
-            An independent reviewer reads the plan before you approve it. {MODE_HELP}
+            An independent reviewer reads the plan before you approve it, up to three rounds with
+            the plan&apos;s author. {MODE_HELP}
           </p>
-          {agentPicker('plan_review', 'Reviewer')}
+          {agentPicker('plan_review', 'Reviewer', [{ key: 'plan_review', label: 'Model' }])}
         </Row>
         {gap('plan')}
 
         <Row title="Build" badges={<Locked />} open={!!open.build} onToggle={() => toggle('build')}>
-          {agentPicker('build', 'Agent that builds')}
           {skillsPicker('build')}
+        </Row>
+        <Row
+          sub
+          title="Builder"
+          badges={modelBadge('build')}
+          open={!!open.builder}
+          onToggle={() => toggle('builder')}
+        >
+          {agentPicker('build', 'Agent that builds', [{ key: 'build', label: 'Model' }])}
+        </Row>
+        <Row
+          sub
+          title="Docs"
+          badges={modelBadge('docs')}
+          control={whenText('docs')}
+          open={!!open.docs}
+          onToggle={() => toggle('docs')}
+        >
+          <p className="text-xs text-muted-foreground">
+            Updates the docs the change affects, at the end of Build and before Verify. It runs on
+            its own when the docs are affected: there is nothing to switch.
+          </p>
+          {agentPicker('docs', 'Docs agent', [{ key: 'docs', label: 'Model' }])}
         </Row>
         {gap('build')}
 
@@ -536,22 +755,46 @@ export function StepsEditor({
         >
           {skillsPicker('verify')}
         </Row>
-        <Row sub title="QA" badges={<Locked />} open={!!open.qa} onToggle={() => toggle('qa')}>
-          {agentPicker('qa', 'QA agent')}
+        <Row
+          sub
+          title="QA"
+          badges={
+            <>
+              <Locked />
+              {modelBadge('qa_write', 'qa_run')}
+            </>
+          }
+          open={!!open.qa}
+          onToggle={() => toggle('qa')}
+        >
+          {agentPicker('qa', 'QA agent', [
+            { key: 'qa_write', label: 'Model for writing test cases' },
+            { key: 'qa_run', label: 'Model for running test cases' },
+          ])}
         </Row>
         <Row
           sub
           title="Code review"
-          badges={<Locked />}
+          badges={
+            <>
+              <Locked />
+              {modelBadge('reviewer')}
+            </>
+          }
           open={!!open.reviewer}
           onToggle={() => toggle('reviewer')}
         >
-          {agentPicker('reviewer', 'Reviewer')}
+          {agentPicker('reviewer', 'Reviewer', [{ key: 'reviewer', label: 'Model' }])}
         </Row>
         <Row
           sub
           title="Security review"
-          badges={passBadge('security_review')}
+          badges={
+            <>
+              {passBadge('security_review')}
+              {modelBadge('security_review')}
+            </>
+          }
           control={modeControl('security_review', 'Security review')}
           open={!!open.security_review}
           onToggle={() => toggle('security_review')}
@@ -559,7 +802,7 @@ export function StepsEditor({
           <p className="text-xs text-muted-foreground">
             A security pass over the diff, next to QA and the code review. {MODE_HELP}
           </p>
-          {agentPicker('security_review', 'Reviewer')}
+          {agentPicker('security_review', 'Reviewer', [{ key: 'security_review', label: 'Model' }])}
         </Row>
         {gap('verify')}
 
@@ -613,6 +856,7 @@ function CustomRow({
   onGuidance,
   onMode,
   onAgent,
+  onModel,
   onSkills,
   onDelete,
 }: {
@@ -634,6 +878,7 @@ function CustomRow({
   onGuidance: (text: string) => void;
   onMode: (mode: StepMode) => void;
   onAgent: (agent: string | null) => void;
+  onModel: (model: ModelChoice | null) => void;
   onSkills: (names: string[]) => void;
   onDelete: () => void;
 }) {
@@ -753,15 +998,28 @@ function CustomRow({
         />
         <p className="text-xs text-muted-foreground">{MODE_HELP}</p>
       </div>
-      <AgentSelect
-        id={`${base}-agent`}
-        label="Agent"
-        value={step.agent}
-        defaultLabel="No agent: Claude does it"
-        data={data}
-        shiplineChoices
-        onChange={onAgent}
-      />
+      <div className="flex flex-wrap items-end gap-4">
+        <AgentSelect
+          id={`${base}-agent`}
+          label="Agent"
+          value={step.agent}
+          defaultLabel="No agent: Claude does it"
+          data={data}
+          shiplineChoices
+          className="min-w-56 flex-1 basis-64 sm:max-w-sm"
+          onChange={onAgent}
+        />
+        {step.agent && (
+          <ModelSelect
+            id={`${base}-model`}
+            label="Model"
+            value={step.model}
+            defaultLabel="Agent's own setting"
+            className="min-w-44 flex-1 basis-44 sm:max-w-56"
+            onChange={onModel}
+          />
+        )}
+      </div>
       <SkillsPicker idBase={`${base}-skills`} selected={skills} data={data} onChange={onSkills} />
       <div>
         <Button

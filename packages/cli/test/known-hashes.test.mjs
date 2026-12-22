@@ -38,7 +38,7 @@ describe('known-hashes.json', () => {
   // The registry keeps every version's hash, so upgrade recognises an unedited file from any release. Files 3.0 no longer
   // ships stay listed (upgrade removes them when unedited); the current templates map to this version or an older one.
   const REMOVED_IN_3 = (p) =>
-    /^\.shipline\/bin\/(shipped\/|ci-check\.mjs$|workflow-check\.mjs$)|^\.claude\/skills\/shipline-workflow-designer\/|^\.claude\/agents\/researcher\.md$|^\.github\/workflows\/shipline\.yml$/.test(p);
+    /^\.shipline\/bin\/(shipped\/|ci-check\.mjs$|workflow-check\.mjs$)|^\.claude\/skills\/shipline-workflow-designer\/|^\.github\/workflows\/shipline\.yml$/.test(p);
 
   test('every path is a current template or one 3.0 removed; the removed ones keep their old hashes, nothing newer', () => {
     const current = templateHashes();
@@ -88,7 +88,10 @@ describe('known-hashes.json', () => {
       '.shipline/bin/run-hook.mjs', '.shipline/bin/stage.mjs', '.shipline/bin/lib.mjs', '.shipline/bin/guard.mjs', '.shipline/bin/record-answer.mjs',
       '.shipline/bin/session-start.mjs', '.shipline/bin/qa-run.mjs', '.claude/skills/shipline-setup/SKILL.md', '.claude/skills/shipline-workflow/SKILL.md',
       '.claude/skills/shipline-workflow/rules.md', '.claude/agents/planner.md', '.claude/agents/builder.md', '.claude/agents/reviewer.md',
-      '.claude/agents/qa-bug-hunter.md', 'CLAUDE.md#shipline', '.claude/settings.json#shipline',
+      '.claude/agents/qa-bug-hunter.md', '.claude/agents/wireframe-proposer.md', 'CLAUDE.md#shipline', '.claude/settings.json#shipline',
+      // The agents and contracts plan 4 adds, and what it changed.
+      '.claude/agents/researcher.md', '.claude/agents/debugger.md', '.claude/agents/plan-reviewer.md', '.claude/agents/security-reviewer.md', '.claude/agents/docs-writer.md',
+      '.claude/skills/shipline-workflow/contracts/research.md', '.claude/skills/shipline-workflow/contracts/debug.md', '.claude/skills/shipline-workflow/contracts/docs.md',
     ]) {
       assert.equal(KNOWN[p][current[p]], '4.2.0', p);
     }

@@ -55,7 +55,8 @@ in a temporary worktree: your checkout, branch and working tree are not touched.
 **What gets added to the repo:**
 
 - `.shipline/`: `config.yml`, `bin/*.mjs` (the hook and stage scripts, dependency-free) and `bin/VERSION`.
-- `.claude/agents/` (planner, builder, reviewer, qa-bug-hunter, and wireframe-proposer with a UI) and the skills
+- `.claude/agents/` (planner, researcher, debugger, plan-reviewer, qa-bug-hunter, builder, docs-writer, reviewer,
+  security-reviewer, and wireframe-proposer with a UI) and the skills
   `.claude/skills/shipline-workflow` (with `rules.md`) and `.claude/skills/shipline-setup`.
 - Hook entries and allow rules merged into `.claude/settings.json`.
 - A `<!-- shipline:start -->` block in `CLAUDE.md`.

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mergeRules, parseSections } from '../src/rules-migration.mjs';
+import { renderMachineText } from '../src/machine.mjs';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const released = (v) => readFileSync(path.join(root, 'src', 'released', `rules-${v}.md`), 'utf8');
@@ -33,6 +34,32 @@ describe('the released rules texts', () => {
 
   test('the shipped rules.md has the six', () => {
     assert.deepEqual(titles(shipped), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+  });
+});
+
+describe('the docs agent is docs-writer (4.2.0 plan 4)', () => {
+  // `docs` is a task type and a commit prefix, and renderMachineText turns every backticked agent name into `shipline:<name>`:
+  // an agent called `docs` would have rewritten the list of types in the app's text.
+  const TYPES = '`feat`, `fix`, `chore`, `docs` or `refactor`';
+  const skill = readFileSync(path.join(root, 'templates', 'claude', 'skills', 'shipline-workflow', 'SKILL.md'), 'utf8');
+  const builder = readFileSync(path.join(root, 'templates', 'claude', 'agents', 'builder.md'), 'utf8');
+
+  test('the rendered templates still list the task types as feat, fix, chore, docs, refactor', () => {
+    for (const [name, text] of [['rules.md', shipped], ['builder.md', builder], ['SKILL.md', skill], ['rules 3.1.0', OLD]]) {
+      assert.ok(text.includes(TYPES), `${name} lists the types`);
+      const rendered = renderMachineText(text);
+      assert.ok(!rendered.includes('shipline:docs'), `${name}: no agent prefix on the docs type`);
+      assert.ok(!/`shipline:(feat|fix|chore|refactor)`/.test(rendered), name);
+    }
+    assert.ok(renderMachineText(shipped).includes(TYPES));
+    assert.ok(renderMachineText(builder).includes(TYPES));
+    assert.ok(renderMachineText(skill).includes(TYPES));
+  });
+
+  test('an unedited 4.1.0 (3.1.0) machine rules.md is still the old default after rendering: replaced by the new one, not merged, so no notice', () => {
+    const r = mergeRules(renderMachineText(OLD), renderMachineText(OLD), renderMachineText(shipped));
+    assert.equal(r.merged, false);
+    assert.equal(r.text, renderMachineText(shipped));
   });
 });
 

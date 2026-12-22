@@ -112,8 +112,8 @@ export function listNames(dir, { dirs = false } = {}) {
     .sort();
 }
 
-// The default order of Shipline's agents.
-const AGENT_ORDER = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
+// The default order of Shipline's agents (the order of the Steps tab's roles).
+const AGENT_ORDER = ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer'];
 export function shippedAgents() {
   const names = listNames(path.join(TEMPLATES, 'claude', 'agents'));
   return [...AGENT_ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !AGENT_ORDER.includes(n))];

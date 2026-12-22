@@ -422,7 +422,7 @@ describe('the machine setup: the customizable flow', { skip }, () => {
   let repo;
   let savedHome;
   const savedEnv = {};
-  const CONTRACTS = ['plan-review.md', 'plan.md', 'qa.md', 'review.md', 'security-review.md'];
+  const CONTRACTS = ['debug.md', 'docs.md', 'plan-review.md', 'plan.md', 'qa.md', 'research.md', 'review.md', 'security-review.md'];
 
   before(() => {
     base = tmpDir('shipline-machine-flow-');
@@ -483,16 +483,15 @@ describe('the machine setup: the customizable flow', { skip }, () => {
 
   test('the names renderMachineText rewrites and the system prompt lists follow the agent files Shipline ships', () => {
     const shipped = shippedAgents();
-    assert.deepEqual(shipped.slice(0, 4), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
+    assert.deepEqual(shipped, ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
+    assert.deepEqual([...shipped].sort(), [...SHIPLINE_AGENTS].sort(), 'plan 4 ships every agent a `shipline:` value may name');
     for (const name of shipped) {
       assert.equal(renderMachineTextOf(`the ${name} agent, \`${name}\``), `the shipline:${name} agent, \`shipline:${name}\``, name);
       assert.ok(renderSystemPrompt().includes(`\`shipline:${name}\``), name);
     }
-    // An agent plan 4 will ship but whose file doesn't exist yet is not rewritten, and is not listed.
-    for (const name of SHIPLINE_AGENTS.filter((n) => !shipped.includes(n))) {
-      assert.equal(renderMachineTextOf(`the ${name} agent, \`${name}\``), `the ${name} agent, \`${name}\``, name);
-      assert.ok(!renderSystemPrompt().includes(`shipline:${name}`), name);
-    }
+    // `docs-writer`, not `docs`: `docs` is also a task type and a commit prefix, and the list of types must not be rewritten.
+    assert.equal(renderMachineTextOf('the types feat, fix, chore, `docs`, refactor and the docs agent'), 'the types feat, fix, chore, `docs`, refactor and the docs agent');
+    assert.equal(renderMachineTextOf('`docs-writer`'), '`shipline:docs-writer`');
   });
 
   test('the contracts folder is rewritten to the plugin\'s, and `stage.mjs` prints Shipline\'s agents with the plugin prefix and the contract\'s absolute path', () => {
@@ -504,8 +503,9 @@ describe('the machine setup: the customizable flow', { skip }, () => {
     assert.equal(start.status, 0, start.stderr);
     const plan = spawnSync(p.stage, ['step', 'plan'], { cwd: repo, env, encoding: 'utf8' });
     assert.equal(plan.status, 0, plan.stderr);
-    assert.ok(plan.stdout.includes(`- Plan: the agent \`shipline:planner\`. Give the agent \`${p.contracts}/plan.md\`: its output must follow it.`), plan.stdout);
-    assert.ok(plan.stdout.includes('- QA, writing the test cases after the plan is approved: the agent `shipline:qa-bug-hunter`.'), plan.stdout);
+    assert.ok(plan.stdout.includes(`- Plan: the agent \`shipline:planner\`, with \`model: "opus"\`. Give the agent \`${p.contracts}/plan.md\`: its output must follow it.`), plan.stdout);
+    assert.ok(plan.stdout.includes('- QA, writing the test cases after the plan is approved: the agent `shipline:qa-bug-hunter`, with `model: "opus"`.'), plan.stdout);
+    assert.ok(plan.stdout.includes(`the agent \`shipline:researcher\`, with \`model: "sonnet"\`. Read \`${p.contracts}/research.md\` yourself and put its rules in the agent's prompt`), plan.stdout);
   });
 
   test('a custom step in the machine config.yml, an own agent and a skill: printed as written, the skill only when it exists', () => {
@@ -524,10 +524,10 @@ describe('the machine setup: the customizable flow', { skip }, () => {
       assert.match(start.stdout, /\(1 of 7\)/);
       const plan = spawnSync(p.stage, ['step', 'plan'], { cwd: repo, env, encoding: 'utf8' });
       assert.match(plan.stdout, /Plan review is on: /);
-      assert.ok(plan.stdout.includes('- Plan review: no agent is installed here for this; do it yourself'), 'plan 4 has not shipped plan-reviewer');
+      assert.ok(plan.stdout.includes('- Plan review: the agent `shipline:plan-reviewer`, with `model: "opus"`.'), plan.stdout);
       const design = spawnSync(p.stage, ['step', 'design-review'], { cwd: repo, env, encoding: 'utf8' });
       assert.equal(design.status, 0, design.stderr);
-      assert.ok(design.stdout.includes('- Design review: the agent `my-design-agent` (your own agent; if it isn\'t installed here, do the step yourself).'), design.stdout);
+      assert.ok(design.stdout.includes('- Design review: the agent `my-design-agent` (your own agent; don\'t pass a `model`; if it isn\'t installed here, do the step yourself).'), design.stdout);
       assert.match(design.stdout, /Skills to use at this step: house-style\n/);
       assert.ok(design.stdout.includes(`On "Skip it", run \`'${p.stage}' step design-review --skip "Skipped by the developer"\`.`), design.stdout);
     } finally {

@@ -33,6 +33,9 @@ describe('init writes VERSION', () => {
     // init installs the agents of the standard path; wireframe-proposer only with a detected UI (none here).
     const excluded = ['.claude/agents/wireframe-proposer.md'];
     assert.deepEqual(v.excluded, excluded, 'with no UI, wireframe-proposer is left out');
+    // The nine other agents are installed and hashed (plan 4 of 4.2.0: stage.mjs tells a team's own or edited agent from Shipline's by these).
+    for (const a of ['planner', 'researcher', 'debugger', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer'])
+      assert.match(v.files[`.claude/agents/${a}.md`], /^[0-9a-f]{64}$/, a);
     assert.equal(v.package, PACKAGE_VERSION);
     assert.equal(v.interface, INTERFACE);
     assert.equal(INTERFACE, 3);

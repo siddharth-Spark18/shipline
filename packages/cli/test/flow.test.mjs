@@ -1,7 +1,9 @@
 // The customizable flow (config.yml `steps:`): validateFlow, resolveFlow and the level-2 section lookup in lib.mjs.
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultFlow, findLevel2Section, findSection, parseYaml, resolveFlow, validateFlow } from '../templates/shipline/bin/lib.mjs';
+import {
+  AGENT_ROLES, MODEL_DEFAULTS, MODEL_KEYS, RESERVED_STEP_IDS, defaultFlow, effectiveModel, findLevel2Section, findSection, parseYaml, resolveFlow, validateFlow,
+} from '../templates/shipline/bin/lib.mjs';
 
 const AT = '2026-12-01T00:00:00.000Z';
 const ok = (raw, opts) => {
@@ -176,6 +178,76 @@ describe('resolveFlow', () => {
 
   test('PR follow-up set to ask is a step with mode ask', () => {
     assert.equal(resolve({ followup: 'ask' }).steps.at(-1).mode, 'ask');
+  });
+});
+
+describe('agents, models and the four new roles (4.2.0 plan 4)', () => {
+  const resolve = (steps) => resolveFlow({ steps: validateFlow(steps).flow }, AT);
+
+  test('the roles research, debug, docs and wireframes are valid agent roles and reserved step ids', () => {
+    for (const role of ['research', 'debug', 'docs', 'wireframes']) {
+      assert.ok(AGENT_ROLES.includes(role), role);
+      assert.ok(RESERVED_STEP_IDS.includes(role), role);
+      assert.equal(ok({ agents: { [role]: 'my-agent' } }).agents[role], 'my-agent');
+      assert.match(bad({ custom: [step({ id: role, name: `N ${role}` })] })[0].message, /reserved/, role);
+    }
+    assert.equal(ok({ agents: { docs: 'shipline:docs-writer', debug: 'shipline:debugger', research: 'shipline:researcher' } }).agents.docs, 'shipline:docs-writer');
+    assert.match(bad({ agents: { docs: 'shipline:docs' } })[0].path, /agents\.docs/, 'the docs agent is docs-writer');
+  });
+
+  test('steps.models: the eleven keys take opus, sonnet, haiku or chat; unknown keys and values are refused', () => {
+    assert.equal(MODEL_KEYS.length, 11);
+    assert.deepEqual(defaultFlow().models, {});
+    for (const key of MODEL_KEYS) for (const v of ['opus', 'sonnet', 'haiku', 'chat']) assert.equal(ok({ models: { [key]: v } }).models[key], v);
+    assert.deepEqual(ok({ models: { build: null, qa_run: '' } }).models, {}, 'an empty value is the default');
+    assert.match(bad({ models: { nope: 'opus' } })[0].message, /not a model key/);
+    assert.equal(bad({ models: { qa: 'opus' } })[0].path, 'steps.models.qa', 'qa has two keys: qa_write and qa_run');
+    for (const v of ['opus-4', 'gpt', 'OPUS', 5, true]) assert.equal(bad({ models: { build: v } })[0].path, 'steps.models.build', String(v));
+    assert.equal(bad({ models: ['opus'] })[0].path, 'steps.models');
+  });
+
+  test('a custom step takes a model only with an agent', () => {
+    assert.equal(ok({ custom: [step({ agent: 'design-agent', model: 'sonnet' })] }).custom[0].model, 'sonnet');
+    assert.equal(ok({ custom: [step({ agent: 'shipline:builder', model: 'chat' })] }).custom[0].model, 'chat');
+    assert.equal('model' in ok({ custom: [step({ agent: 'design-agent' })] }).custom[0], false);
+    assert.match(bad({ custom: [step({ model: 'sonnet' })] })[0].message, /only be set together with an agent/);
+    assert.match(bad({ custom: [step({ agent: 'x', model: 'gpt' })] })[0].path, /model$/);
+  });
+
+  test('a flow with models read from yaml', () => {
+    const flow = ok(parseYaml('steps:\n  models:\n    build: opus\n    qa_run: sonnet\n').steps);
+    assert.deepEqual(flow.models, { build: 'opus', qa_run: 'sonnet' });
+  });
+
+  test('resolveFlow copies the explicit models, the new roles\' agents and a custom step\'s model; a default flow has none', () => {
+    assert.deepEqual(resolve(undefined).models, {});
+    const r = resolve({
+      agents: { research: 'my-researcher', debug: 'shipline:debugger', docs: 'my-docs', wireframes: 'x', plan: 'p', plan_review: 'pr' },
+      models: { build: 'opus', qa_run: 'sonnet', docs: 'chat' },
+      custom: [step({ agent: 'design-agent', model: 'haiku' })],
+    });
+    assert.deepEqual(r.models, { build: 'opus', qa_run: 'sonnet', docs: 'chat' });
+    assert.deepEqual(r.agents, { plan: 'p', research: 'my-researcher', debug: 'shipline:debugger', docs: 'my-docs', wireframes: 'x' });
+    assert.deepEqual(r.passes.plan_review, { mode: 'off', agent: 'pr' });
+    assert.equal(r.steps.find((x) => x.id === 'design-review').model, 'haiku');
+    assert.equal('model' in resolve({ custom: [step({ agent: 'a' })] }).steps.find((x) => x.id === 'design-review'), false);
+  });
+
+  test('effectiveModel: an explicit value wins; else the role\'s default for any Shipline agent; else none', () => {
+    assert.equal(effectiveModel('build', undefined, undefined), 'sonnet');
+    assert.equal(effectiveModel('build', 'shipline:builder', {}), 'sonnet');
+    assert.equal(effectiveModel('build', undefined, { build: 'opus' }), 'opus');
+    assert.equal(effectiveModel('build', 'my-builder', { build: 'haiku' }), 'haiku', 'an explicit value applies to your own agent');
+    assert.equal(effectiveModel('build', 'my-builder', {}), null, 'your own agent: its own file decides');
+    assert.equal(effectiveModel('build', 'shipline:planner', {}), 'sonnet', 'the role\'s default, not the agent\'s');
+    assert.equal(effectiveModel('plan', 'shipline:builder', {}), 'opus');
+    assert.equal(effectiveModel('qa_write', undefined, {}), 'opus');
+    assert.equal(effectiveModel('qa_run', undefined, {}), 'haiku');
+    assert.equal(effectiveModel('qa_run', undefined, { qa_write: 'sonnet' }), 'haiku', 'the two QA keys are independent');
+    assert.equal(effectiveModel('build', undefined, { build: 'bogus' }), 'sonnet', 'an unknown value is ignored');
+    assert.equal(effectiveModel('build', undefined, { build: 'sonnet' }, { noDefault: true }), 'sonnet', 'an explicit choice is passed for an edited agent');
+    assert.equal(effectiveModel('build', undefined, {}, { noDefault: true }), null, 'a team\'s edited agent: no default');
+    for (const key of MODEL_KEYS) assert.equal(effectiveModel(key, undefined, undefined), MODEL_DEFAULTS[key], key);
   });
 });
 

@@ -6,8 +6,11 @@ const GIT_NULL = '/dev/null';
 import path from 'node:path';
 import {
   LEGACY_CLOSED_REASON,
+  MODEL_KEYS,
+  MODEL_ROLES,
   STEPS,
   currentStep,
+  effectiveModel,
   fingerprint,
   isStepManifest,
   migrateManifest,
@@ -595,12 +598,14 @@ export function makeTaskView(app) {
             if (s.custom === true) step.custom = true;
             if (s.mode === 'ask') step.mode = 'ask';
             if (typeof s.agent === 'string' && s.agent) step.agent = s.agent;
+            if (typeof s.model === 'string' && s.model) step.model = s.model;
             if (Array.isArray(s.skills) && s.skills.length)
               step.skills = s.skills.filter((n) => typeof n === 'string');
             if (s.reason) step.reason = s.reason;
             return step;
           }),
       passes: passesView(m.passes),
+      models: t.legacy ? null : modelsView(m),
       answers: answersView(m.answers),
       followup: followupView(m.followup),
       files: taskFiles(t.dir, root, m),
@@ -637,6 +642,22 @@ function passesView(p) {
     }
   }
   return Object.keys(out).length ? out : null;
+}
+
+// The model each use of an agent runs on in this task, as `stage.mjs` passes it: { <MODEL_KEYS entry>: 'opus' | 'sonnet' |
+// 'haiku' | 'chat' | null } (null: the agent's own file decides). The task's explicit choices (manifest.models) win, then the
+// default of the role for a Shipline agent. An older task without `models` shows the defaults.
+function modelsView(m) {
+  const agents = m.agents && typeof m.agents === 'object' ? m.agents : {};
+  const passes = m.passes && typeof m.passes === 'object' ? m.passes : {};
+  const out = {};
+  for (const key of MODEL_KEYS) {
+    const role = MODEL_ROLES[key];
+    const value =
+      role === 'plan_review' || role === 'security_review' ? passes[role]?.agent : agents[role];
+    out[key] = effectiveModel(key, typeof value === 'string' ? value : undefined, m.models);
+  }
+  return out;
 }
 
 // manifest.answers -> { plan?, commit?, push_mode?, push? }, each { answer, at }, with only well-formed records. The push

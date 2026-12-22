@@ -17,6 +17,7 @@ import {
   terminalApplied,
   writeMachineRules,
 } from '../machine.mjs';
+import { MODEL_DEFAULTS } from '../../templates/shipline/bin/lib.mjs';
 import { agentDescription, shippedAgents, shippedSkills } from '../install.mjs';
 import { readRegistry } from '../registry.mjs';
 import { personalLists, projectLists } from './agents-skills.mjs';
@@ -182,7 +183,7 @@ export function routes(app) {
   }
 
   // GET /api/machine/agents: Shipline's agents and skills, the personal ones (~/.claude) and each registered project's own,
-  // for the pickers of Settings > Workflow > Steps. Names and descriptions only.
+  // for the pickers of Settings > Workflow > Steps, and the default model of each use of Shipline's agents. Names and descriptions only.
   function agentsAndSkills() {
     const shipped = shippedAgents();
     const seen = new Set();
@@ -199,6 +200,8 @@ export function routes(app) {
     }
     return {
       agents: shipped.map((name) => ({ name, description: agentDescription(name) })),
+      // The model Shipline's own agent of each use runs on unless Steps says otherwise (the Steps tab keeps no copy).
+      modelDefaults: { ...MODEL_DEFAULTS },
       skills: shippedSkills(),
       personal: personalLists(),
       projects,

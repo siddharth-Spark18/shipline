@@ -25,10 +25,11 @@
 // Session: $SHIPLINE_SESSION (set by the SessionStart hook) or --session <id>. Task override: --task <folder>.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
-  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CONTRACT_FILES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
-  claudeConfigDir, isSkillName, machineDir, resolveFlow, taskStep,
+  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_VALUES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
+  claudeConfigDir, effectiveModel, isSkillName, machineDir, resolveFlow, taskStep,
   TEST_CASES_FILE, TEST_CASES_MD, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
   PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
   normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
@@ -228,6 +229,31 @@ function shiplineAgentInstalled(name) {
   return existsSync(file);
 }
 
+// What Shipline's agent <name> is in this checkout: null (not installed), 'shipline' (Shipline's, unedited), 'edited' (Shipline's,
+// edited by the team) or 'own' (the repo's own agent that has Shipline's name). The app's plugin files are always Shipline's. In a
+// committed repo `.shipline/bin/VERSION` tells them apart: listed in `files`, not in `excluded` and the hash matches: Shipline's;
+// listed, not excluded, hash differs: edited; not listed or excluded: the repo's own. A VERSION that is missing, unreadable or has
+// no `files` record (an older install) keeps the plain check that the file exists.
+function shiplineAgentKind(name) {
+  if (!shiplineAgentInstalled(name)) return null;
+  if (isMachineMode()) return 'shipline';
+  const rel = `.claude/agents/${name}.md`;
+  let rec;
+  try {
+    rec = JSON.parse(readFileSync(path.join(root, '.shipline', 'bin', 'VERSION'), 'utf8'));
+  } catch {
+    return 'shipline';
+  }
+  if (!isObjS(rec) || !isObjS(rec.files)) return 'shipline';
+  const want = rec.files[rel];
+  if (typeof want !== 'string' || (Array.isArray(rec.excluded) && rec.excluded.includes(rel))) return 'own';
+  try {
+    return createHash('sha256').update(readFileSync(path.join(root, rel))).digest('hex') === want ? 'shipline' : 'edited';
+  } catch {
+    return 'shipline';
+  }
+}
+
 // Where the contract of a role is, as the model should read it.
 function contractPath(role) {
   const file = CONTRACT_FILES[role];
@@ -236,44 +262,76 @@ function contractPath(role) {
   return ['.claude', 'skills', 'shipline-workflow', 'contracts', file].join('/');
 }
 
+// How the line says which model to pass: the Agent tool's `model` parameter, which overrides the agent file.
+function modelText(m) {
+  if (m === 'chat') return 'with `model` set to the family this chat runs on';
+  if (m) return `with \`model: "${m}"\``;
+  return "don't pass a `model`";
+}
+
 // One agent line: `label: <agent> ...`. role: the flow's role (for the default agent and the contract); value: the configured
-// agent (undefined: Shipline's default); custom: a custom step's agent (no default, no contract).
-function agentLine(role, label, value, { custom = false } = {}) {
+// agent (undefined: Shipline's default); custom: a custom step's agent (no default, no contract, no default model: `model` is its
+// own choice); key: the MODEL_KEYS entry of this use (QA has two); models: the task's explicit choices (manifest.models).
+function agentLine(role, label, value, { custom = false, key = null, models = null, model = null } = {}) {
   const v = value || (custom ? null : AGENT_DEFAULTS[role]);
   if (!v) return null;
   const contract = custom ? null : contractPath(role);
-  const give = contract ? ` Give the agent \`${contract}\`: its output must follow it.` : '';
+  const research = role === 'research';
+  // The researcher can't open files: its contract goes to it as text.
+  const give = contract ? (research ? ` Read \`${contract}\` yourself and put its rules in the agent's prompt: the agent can't open files.` : ` Give the agent \`${contract}\`: its output must follow it.`) : '';
+  const explicit = custom ? (MODEL_VALUES.includes(model) ? model : null) : isObjS(models) && MODEL_VALUES.includes(models[key]) ? models[key] : null;
+  const missing = research
+    ? `no agent is installed here for this; don't research it yourself from raw web pages: list the point as an unchecked assumption, or ask the developer.`
+    : `no agent is installed here for this; do it yourself${contract ? ` (follow \`${contract}\`)` : ''}.`;
+  const ownTools = research ? " Its own tools apply, so it may be able to read the project: the question must hold nothing private." : '';
   if (v.startsWith('shipline:')) {
-    if (!shiplineAgentInstalled(v.slice('shipline:'.length))) return `  - ${label}: no agent is installed here for this; do it yourself${contract ? ` (follow \`${contract}\`)` : ''}.`;
-    return `  - ${label}: the agent \`${shownAgent(v)}\`.${give}`;
+    const kind = shiplineAgentKind(v.slice('shipline:'.length));
+    if (!kind) return `  - ${label}: ${missing}`;
+    // A team's edited file or its own agent with Shipline's name: no default model, so a `model:` in the file counts.
+    const m = custom ? explicit : effectiveModel(key, v, models, { noDefault: kind !== 'shipline' });
+    const what = kind === 'own' ? " (this repo's own agent)" : kind === 'edited' ? ' (edited by this team)' : '';
+    return `  - ${label}: the agent \`${shownAgent(v)}\`${what}, ${modelText(m)}.${kind === 'own' ? ownTools : ''}${give}`;
   }
   let fallback = 'do the step yourself';
   if (!custom) {
     const d = AGENT_DEFAULTS[role];
-    fallback = shiplineAgentInstalled(d.slice('shipline:'.length)) ? `use Shipline's \`${shownAgent(d)}\` instead` : 'do this yourself';
+    fallback = shiplineAgentInstalled(d.slice('shipline:'.length))
+      ? `use Shipline's \`${shownAgent(d)}\` instead, ${modelText(explicit || MODEL_DEFAULTS[key])}`
+      : research
+        ? "list the point as an unchecked assumption, or ask the developer; don't research it yourself from raw web pages"
+        : 'do this yourself';
   }
-  return `  - ${label}: the agent \`${v}\` (your own agent; if it isn't installed here, ${fallback}).${give}`;
+  const m = custom ? explicit : effectiveModel(key, v, models);
+  return `  - ${label}: the agent \`${v}\` (your own agent; ${modelText(m)}; if it isn't installed here, ${fallback}).${ownTools}${give}`;
 }
 
-// The agent lines of a step: [{ role, label }] by the step, in order, then the lines.
+// The agent lines of a step, in order. Each use of an agent has its own model (the task's `models`, else the default).
 function agentsBlock(step, manifest) {
   const A = isObjS(manifest.agents) ? manifest.agents : {};
   const P = isObjS(manifest.passes) ? manifest.passes : {};
+  const M = isObjS(manifest.models) ? manifest.models : {};
   const on = (id) => isObjS(P[id]) && (P[id].mode === 'run' || P[id].mode === 'ask');
   const lines = [];
   const add = (l) => {
     if (l) lines.push(l);
   };
+  const line = (role, label, value, key) => agentLine(role, label, value, { key, models: M });
   if (step.id === 'plan') {
-    add(agentLine('plan', 'Plan', A.plan));
-    if (on('plan_review')) add(agentLine('plan_review', 'Plan review', P.plan_review.agent));
-    add(agentLine('qa', 'QA, writing the test cases after the plan is approved', A.qa));
-  } else if (step.id === 'build') add(agentLine('build', 'Build', A.build));
-  else if (step.id === 'verify') {
-    add(agentLine('qa', 'QA, running the test cases', A.qa));
-    add(agentLine('reviewer', 'Code review', A.reviewer));
-    if (on('security_review')) add(agentLine('security_review', 'Security review', P.security_review.agent));
-  } else if (step.custom) add(agentLine('custom', step.name, step.agent, { custom: true }));
+    add(line('debug', 'Debugging (only for a fix task that is not a small change with an obvious cause; before the plan is drafted)', A.debug, 'debug'));
+    add(line('research', "Research (only when the plan depends on an outside fact the repo can't answer; one question per agent)", A.research, 'research'));
+    add(line('plan', 'Plan', A.plan, 'plan'));
+    add(line('wireframes', 'Wireframes (UI-affecting work only)', A.wireframes, 'wireframes'));
+    if (on('plan_review')) add(line('plan_review', 'Plan review', P.plan_review.agent, 'plan_review'));
+    add(line('qa', 'QA, writing the test cases after the plan is approved', A.qa, 'qa_write'));
+  } else if (step.id === 'build') {
+    add(line('build', 'Build', A.build, 'build'));
+    add(line('docs', 'Docs (only when the change affects something documented: after the builder returns, before Verify)', A.docs, 'docs'));
+  } else if (step.id === 'verify') {
+    add(line('qa', 'QA, first reconciling the test cases with the finished code (foreground)', A.qa, 'qa_write'));
+    add(line('qa', 'QA, then running the test cases', A.qa, 'qa_run'));
+    add(line('reviewer', 'Code review', A.reviewer, 'reviewer'));
+    if (on('security_review')) add(line('security_review', 'Security review', P.security_review.agent, 'security_review'));
+  } else if (step.custom) add(agentLine('custom', step.name, step.agent, { custom: true, model: step.model }));
   return lines.length ? ['Agents:', ...lines].join('\n') : null;
 }
 
@@ -305,14 +363,14 @@ function passText(stepId, manifest) {
       'plan_review',
       'Plan review',
       'Run a plan review before approval?',
-      'before asking for approval, give the plan path and the brief path, and nothing else, to the plan review agent listed above (if none is installed, review the plan yourself in a fresh read and say so). Show its findings in the chat as a table, fix the plan, then ask the approval question. One pass, no loop.',
+      "before asking for approval, run up to 3 rounds with the plan review agent listed above. Give it only the plan path and the brief path, and nothing else (if none is installed, review the plan yourself in a fresh read and say so). It reads the code the plan touches and returns a table with ids and severities (blocker, major, minor, question), ending in `Verdict: changes needed | minor only | agree`. Show its table in the chat, then fix the plan or push back with evidence; a finding that depends on what the developer wants is asked, not decided. On `changes needed`, send your responses to the same agent with SendMessage (if that isn't possible, start a new one with the previous table and your responses). Stop on `minor only` (fix those yourself) or `agree`, or after round 3, and ask the developer about whatever is still open before the approval question.",
     );
   if (stepId === 'verify')
     pass(
       'security_review',
       'Security review',
       'Run a security review now?',
-      'in parallel with QA and the code review, give the security review agent listed above the plan, the diff and the untracked files, and the security rules (core.md and the stack files named at session start). Show its findings as a table; blockers and majors go through the fix round like the code review. (If none is installed, do the security review yourself and say so.)',
+      "in parallel with QA and the code review, give the security review agent listed above the task folder path, the plan path and the base branch (it reads the diff, the untracked files and the security rules itself). It returns a table ending in `Verdict: pass | fail` (fail: a blocker or major is open). Show its table in the chat; its blockers and majors go into the same fix round as the code review's and QA's, and after each fix round the same agent rechecks its open findings and the files the fix changed (the code reviewer still runs once). It shares the 3-round limit and the question after round 3 with QA. On \"Accept and continue\" with a security blocker or major still open, ask the developer for the reason and write each one (finding, severity, reason) to `accepted-risks.md` in the task folder: never in `verification.md`, a commit or the pull request, unless the developer asks. (If no agent is installed, do the security review yourself and say so.)",
     );
   return out;
 }
@@ -356,6 +414,8 @@ function describeCurrent(taskDir, manifest) {
   for (const t of passText(step.id, manifest)) lines.push('', t);
   for (const [kind, q] of questionsFor(step.id)) lines.push('', `${QUESTION_LABEL[kind]}: ${questionText(q)}`);
   if (step.id === 'followup') lines.push('', 'What is new on the PR: `node .shipline/bin/stage.mjs pr-feedback` (`--all` for everything still open).');
+  if (step.id === 'pr' && existsSync(path.join(taskDir, 'accepted-risks.md')))
+    lines.push('', "Accepted security findings are in accepted-risks.md. Don't mention them in commits or the pull request unless the developer asks.");
   if (step.id === 'pr' && !manifest.steps.some((x) => x.id === 'followup')) lines.push('', 'PR follow-up is off: run `node .shipline/bin/stage.mjs finish` after the PR is open.');
   lines.push('', 'Move on with `node .shipline/bin/stage.mjs step <id>`; skip a step that does not apply with `step <id> --skip "<reason>"`; `finish` ends the task.');
   return lines.join('\n');
@@ -743,6 +803,7 @@ switch (cmd) {
       steps: flow.steps,
       passes: flow.passes,
       ...(Object.keys(flow.agents).length ? { agents: flow.agents } : {}),
+      ...(Object.keys(flow.models).length ? { models: flow.models } : {}),
       answers: {},
     };
     mkdirSync(taskDir, { recursive: true });

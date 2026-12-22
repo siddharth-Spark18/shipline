@@ -110,6 +110,37 @@ describe('GET /api/tasks', () => {
     assert.equal(stage(dir, ['finish'], 's-custom').code, 0);
   });
 
+  test('the view carries the model each use of an agent runs on: the defaults, then the task\'s own choices, your own agent\'s file', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    const run = (title, session, block) => {
+      writeFileSync(cfgFile, `${cfg.slice(0, start)}${block}${cfg.slice(end)}`);
+      try {
+        assert.equal(stage(dir, ['start', '--title', title], session).code, 0);
+      } finally {
+        writeFileSync(cfgFile, cfg);
+      }
+    };
+    run('Default models', 's-models-1', 'steps:\n');
+    run('Chosen models', 's-models-2', 'steps:\n  agents:\n    docs: my-docs\n    qa: shipline:planner\n  models:\n    build: opus\n    qa_run: chat\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: design-agent\n      model: haiku\n');
+    const r = await api(ui, 'GET', '/api/tasks');
+    const d = r.json.tasks.find((x) => x.slug === 'default-models');
+    assert.deepEqual(d.models, { plan: 'opus', research: 'sonnet', debug: 'sonnet', wireframes: 'sonnet', plan_review: 'opus', qa_write: 'opus', build: 'sonnet', docs: 'sonnet', qa_run: 'haiku', reviewer: 'opus', security_review: 'opus' });
+    const c = r.json.tasks.find((x) => x.slug === 'chosen-models');
+    assert.equal(c.models.build, 'opus', 'an explicit choice');
+    assert.equal(c.models.qa_run, 'chat');
+    assert.equal(c.models.qa_write, 'opus', 'QA\'s two uses are independent; a Shipline agent in the role gets the role\'s default');
+    assert.equal(c.models.docs, null, 'your own agent with no choice: its own file decides');
+    assert.equal(c.models.plan, 'opus');
+    assert.equal(c.steps.find((x) => x.id === 'design-review').model, 'haiku');
+    assert.equal(d.steps.some((x) => 'model' in x), false);
+    for (const [slug, session] of [['default-models', 's-models-1'], ['chosen-models', 's-models-2']]) {
+      assert.equal(stage(dir, ['finish'], session).code, 0, slug);
+    }
+  });
+
   test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
     assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
     assert.equal(stage(dir, ['step', 'plan', '--skip', 'one-line fix'], 's2').code, 0);

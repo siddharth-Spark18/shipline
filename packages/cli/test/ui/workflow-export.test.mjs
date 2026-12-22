@@ -428,7 +428,7 @@ describe('workflow export', { skip: SKIP }, () => {
       const end = cfgBefore.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
       writeFileSync(
         machine.config,
-        `${cfgBefore.slice(0, start)}steps:\n  plan_review: ask\n  agents:\n    plan: shipline:planner\n    qa: my-qa\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: shipline:builder\n${cfgBefore.slice(end)}`,
+        `${cfgBefore.slice(0, start)}steps:\n  plan_review: ask\n  agents:\n    plan: shipline:planner\n    qa: my-qa\n    research: shipline:researcher\n    docs: shipline:docs-writer\n    debug: my-debugger\n  models:\n    build: opus\n    qa_run: haiku\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: shipline:builder\n      model: sonnet\n${cfgBefore.slice(end)}`,
       );
       writeFileSync(machine.rules, `${rulesBefore}\n## Design review\n\nFollow \`${machine.contracts}/qa.md\` and ask shipline:planner.\n`);
       try {
@@ -442,13 +442,20 @@ describe('workflow export', { skip: SKIP }, () => {
       assert.match(config, /^ {4}plan: planner$/m);
       assert.match(config, /^ {4}qa: my-qa$/m);
       assert.match(config, /^ {6}agent: builder$/m);
+      // The roles plan 4 adds go out bare too; the models are copied as they are.
+      assert.match(config, /^ {4}research: researcher$/m);
+      assert.match(config, /^ {4}docs: docs-writer$/m);
+      assert.match(config, /^ {4}debug: my-debugger$/m);
+      assert.match(config, /^ {4}build: opus$/m);
+      assert.match(config, /^ {4}qa_run: haiku$/m);
+      assert.match(config, /^ {6}model: sonnet$/m);
       assert.ok(!config.includes('shipline:'), 'no plugin prefix in the committed config');
       const rules = show(bare, '.claude/skills/shipline-workflow/rules.md');
       assert.match(rules, /## Design review/);
       assert.ok(rules.includes('Follow `.claude/skills/shipline-workflow/contracts/qa.md` and ask planner.'), rules);
       assert.ok(!rules.includes(machine.dir));
       // The contracts themselves are part of the committed skill.
-      for (const f of ['plan.md', 'qa.md', 'review.md', 'security-review.md', 'plan-review.md'])
+      for (const f of ['plan.md', 'qa.md', 'review.md', 'security-review.md', 'plan-review.md', 'research.md', 'debug.md', 'docs.md'])
         assert.ok(listFiles(bare).includes(`.claude/skills/shipline-workflow/contracts/${f}`), f);
     });
 

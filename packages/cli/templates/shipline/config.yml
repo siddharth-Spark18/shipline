@@ -31,8 +31,14 @@ steps:
   # run | ask | off. Off: the task ends at Commit & PR.
   followup: run
   # Agent per role: a bare name is your own agent (~/.claude/agents or .claude/agents), `shipline:<name>` is Shipline's.
-  # A role left out uses Shipline's. Roles: plan, build, qa, reviewer, plan_review, security_review. For example `qa: qa-bug-hunter`.
+  # A role left out uses Shipline's. Roles: plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes.
+  # For example `qa: qa-bug-hunter`.
   agents:
+  # The model each agent runs on: opus | sonnet | haiku | chat (the family this chat runs on). A key left out uses Shipline's default for
+  # it, for Shipline's own agent (plan, plan_review, qa_write, reviewer, security_review: opus; research, debug, wireframes, build,
+  # docs: sonnet; qa_run: haiku); for your own agent, left out means the model in the agent's own file. qa_write is QA writing and
+  # reconciling the test cases, qa_run is QA running them. For example `build: opus`. A new task copies this at its start.
+  models:
   # Skills (names of ~/.claude/skills or .claude/skills folders) each step should use: step id -> names. For example `build: [api-conventions]`.
   skills:
   # Your own steps. `after` is the built-in step each follows: understand, plan, build or verify. mode: run | ask | off.
@@ -41,6 +47,8 @@ steps:
   #   name: Design review
   #   after: plan
   #   mode: run
+  #   agent: design-critic   # optional
+  #   model: sonnet          # optional; only with an agent
   custom: []
 
 # Guardrails: these run inside Claude Code's hooks, in every step and with or without a task. They stop mistakes,

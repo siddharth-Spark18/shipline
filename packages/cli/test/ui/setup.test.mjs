@@ -74,7 +74,7 @@ describe('GET /api/setup', () => {
     assert.equal(s.config.hash, sha256(s.config.raw));
     for (const k of ['tracker', 'confirmations', 'fail_first', 'ci', 'setup', 'artifact_root']) assert.ok(!(k in s.config.model), k);
     // agents is { shipline: [{ name, installed, excluded, hash }], repo: [name] }; no UI here, so wireframe-proposer is left out.
-    assert.deepEqual(s.agents.shipline.map((a) => a.name), ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer']);
+    assert.deepEqual(s.agents.shipline.map((a) => a.name), ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
     for (const a of s.agents.shipline.filter((x) => x.name !== 'wireframe-proposer')) {
       assert.deepEqual(a, { name: a.name, installed: true, excluded: false, hash: sha256(read(`.claude/agents/${a.name}.md`)) });
     }

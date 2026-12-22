@@ -183,6 +183,28 @@ describe('the run itself', () => {
     assert.match(qa(s, []).stderr, /usage: qa-run\.mjs/);
   });
 
+  test('--round with no ids only counts the round (a security-only fix): rounds + 1, no case runs, the file is otherwise untouched; no ids without --round is a usage error', () => {
+    const { s, slug } = task();
+    const cases = [cmd('TC-1', 'echo a'), cmd('TC-2', 'echo b')];
+    write(slug, cases, { rounds: 1 });
+    approve(slug, cases);
+    const r = qa(s, ['--round']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Round 2 counted; no case to rerun\./);
+    assert.equal(read(slug).rounds, 2);
+    for (const id of ['TC-1', 'TC-2']) {
+      assert.equal(byId(slug, id).status, undefined, `${id} did not run`);
+      assert.equal(byId(slug, id).round, undefined);
+    }
+    assert.equal(qa(s, ['--round']).code, 0);
+    assert.equal(read(slug).rounds, 3, 'each call counts one');
+    const none = qa(s, []);
+    assert.equal(none.code, 1);
+    assert.match(none.stderr, /usage: qa-run\.mjs/);
+    assert.equal(read(slug).rounds, 3, 'a usage error counts nothing');
+    assert.match(qa(s, ['--all', '--round']).stdout, /2 cases run/, '--all with --round still runs every case');
+  });
+
   test('one run at a time: a live lock refuses, a dead one is cleared and the case it left running becomes interrupted', () => {
     const { s, slug } = task();
     const cases = [cmd('TC-1', 'echo a'), cmd('TC-2', 'echo b')];

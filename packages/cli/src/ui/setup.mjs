@@ -16,7 +16,7 @@ import { configLayout, validateConfig } from '../setup-schema.mjs';
 import { shippedAgents } from '../install.mjs';
 import { detectUi } from '../detect-ui.mjs';
 import { TEMPLATES, VERSION_FILE } from '../hashes.mjs';
-import { machineConfigFile } from '../store.mjs';
+import { machineConfigFile, machineRulesFile } from '../store.mjs';
 import { HttpError } from './http.mjs';
 import { readAllowRules, removeAllowRule } from './local-settings.mjs';
 import { textDiff } from './git.mjs';
@@ -175,8 +175,22 @@ function badRequest(message) {
   return new HttpError(400, 'bad-request', message);
 }
 
+// The rules.md the config is validated against (a custom step's name may not collide with its headings): the machine's, or the
+// repo's own committed one; null when there is none.
+function readRulesText(app) {
+  try {
+    return readText(
+      app.repo.mode === 'machine'
+        ? machineRulesFile()
+        : path.join(app.repo.root, '.claude', 'skills', 'shipline-workflow', 'rules.md'),
+    );
+  } catch {
+    return null;
+  }
+}
+
 // Validates one { kind: 'config', model, baseHash } entry and builds its new text. Never writes.
-function prepare(app, entry) {
+function prepare(app, entry, opts = {}) {
   if (!isObj(entry) || !KINDS.includes(entry.kind))
     throw new HttpError(400, 'bad-target', 'Unknown file kind');
   const { root } = app.repo;
@@ -204,7 +218,10 @@ function prepare(app, entry) {
   const model = normalize(entry.model) ?? {};
   const disk = current !== null ? parseModel(app, current) : { model: null };
 
-  const issues = validateConfig(model, { skills: listSkills(root) });
+  const issues = validateConfig(model, {
+    skills: listSkills(root),
+    rulesText: opts.rulesText !== undefined ? opts.rulesText : readRulesText(app),
+  });
   out.errors = issues.filter((i) => i.severity !== 'warning');
   if (disk.error !== undefined)
     out.errors.push({
@@ -244,10 +261,11 @@ function tagged(p, e) {
   return { kind: p.kind, ...e };
 }
 
-export async function preview(app, body) {
+// opts.rulesText: the rules.md text being saved together with the config (custom step names are checked against it).
+export async function preview(app, body, opts = {}) {
   const files = [];
   const seen = new Set();
-  const prepared = entriesOf(body).map((e) => prepare(app, e));
+  const prepared = entriesOf(body).map((e) => prepare(app, e, opts));
   for (const p of prepared) {
     if (seen.has(p.file)) throw badRequest('The same file appears twice');
     seen.add(p.file);
@@ -337,11 +355,11 @@ function commit(app, prepared) {
   return { written };
 }
 
-export async function save(app, body) {
+export async function save(app, body, opts = {}) {
   app.repo.requireWritable();
   return commit(
     app,
-    entriesOf(body).map((e) => prepare(app, e)),
+    entriesOf(body).map((e) => prepare(app, e, opts)),
   );
 }
 

@@ -221,7 +221,7 @@ function TaskPane({
       <section aria-label="Steps" className="flex flex-col gap-2">
         <h3 className="text-xs font-semibold text-muted-foreground">Steps</h3>
         {d.steps.map((s) => {
-          const name = stepName(s.step);
+          const name = s.name || stepName(s.step);
           const question =
             s.errors > 0
               ? `Why did ${s.errors} tool calls fail in the ${name} step?`
@@ -240,6 +240,7 @@ function TaskPane({
               repoId={repoId}
               slug={slug}
               step={s.step}
+              name={s.name}
               detail={`${fmtTokens(totalTokens(s.totals))} tokens · ${fmtCost(s.totals.costUsd)} · ${s.entryCount} requests and tool calls`}
               badges={badges}
               live={header.running}

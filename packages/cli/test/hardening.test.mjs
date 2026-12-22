@@ -333,7 +333,7 @@ describe('prompt-submit', () => {
     const s = 'hard-prompt-task';
     assert.equal(stage(dir, ['start', '--title', 'Prompted'], s).code, 0);
     const r = hook(dir, 'prompt-submit.mjs', { session_id: s, cwd: dir, hook_event_name: 'UserPromptSubmit', prompt: 'carry on' });
-    assert.match(r.json.hookSpecificOutput.additionalContext, /^Shipline: active task prompted \(feat\), current step "understand"\. If this is a task, follow/);
+    assert.match(r.json.hookSpecificOutput.additionalContext, /^Shipline: active task prompted \(feat\), current step "Understand" \(`understand`\)\. If this is a task, follow/);
     const slash = hook(dir, 'prompt-submit.mjs', { session_id: s, cwd: dir, hook_event_name: 'UserPromptSubmit', prompt: '/status' });
     assert.equal(slash.stdout, '');
   });

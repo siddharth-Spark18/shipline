@@ -272,6 +272,34 @@ export interface ConfigModel {
     sensitive_extra?: string[] | null;
     [key: string]: unknown;
   } | null;
+  /** The customizable flow: PR follow-up and the two reviews, agents and skills per step, custom steps (Settings > Workflow > Steps). */
+  steps?: StepsModel | null;
+  [key: string]: unknown;
+}
+
+/** run: always done; ask: Claude asks the developer when the task reaches it; off: not in new tasks. */
+export type StepMode = 'run' | 'ask' | 'off';
+
+/** A custom step of `steps.custom` in config.yml: it goes after one of the four built-in steps before Commit & PR. */
+export interface CustomStep {
+  /** Made once, when the step is first saved; never changed. A temporary id while unsaved. */
+  id: string;
+  name: string;
+  after: 'understand' | 'plan' | 'build' | 'verify';
+  mode: StepMode;
+  agent?: string | null;
+}
+
+/** config.yml's `steps:`. */
+export interface StepsModel {
+  plan_review?: StepMode | null;
+  security_review?: StepMode | null;
+  followup?: StepMode | null;
+  /** Role (plan, build, qa, reviewer, plan_review, security_review) to agent: `shipline:<name>` is Shipline's, a bare name is the developer's own. */
+  agents?: { [role: string]: string | null | undefined } | null;
+  /** Step id to the names of the skills it uses. */
+  skills?: { [step: string]: string[] | null | undefined } | null;
+  custom?: CustomStep[] | null;
   [key: string]: unknown;
 }
 
@@ -326,6 +354,15 @@ export interface AllowedRules {
 export interface MachineAgents {
   agents: { name: string; description: string }[];
   skills: { name: string; description: string }[];
+  /** The developer's own, from `~/.claude/agents` and `~/.claude/skills`. */
+  personal: { agents: AgentOrSkill[]; skills: AgentOrSkill[] };
+  /** Each registered project's own `.claude/agents` and `.claude/skills` (Shipline's own left out). */
+  projects: { id: string; name: string; agents: AgentOrSkill[]; skills: AgentOrSkill[] }[];
+}
+
+export interface AgentOrSkill {
+  name: string;
+  description: string;
 }
 
 export interface SetupData {
@@ -395,10 +432,19 @@ export interface SaveResponse {
 export type StepStatus = 'pending' | 'current' | 'done' | 'skipped';
 
 export interface TaskStep {
-  /** understand, explore, plan, build, test, verify, review, pr or followup. */
+  /** One of the six built-in ids, or a custom step's id. */
   id: string;
+  /** The name the task was started with (a custom step's own name). */
   name: string;
   status: StepStatus;
+  /** A step the team added. */
+  custom?: boolean;
+  /** Present for a step set to ask. */
+  mode?: 'ask';
+  /** The agent a custom step uses (a bare name is the developer's own, `shipline:<name>` is Shipline's). */
+  agent?: string;
+  /** The skills picked for the step. */
+  skills?: string[];
   /** The skip reason, for a skipped step. */
   reason?: string;
   /** The document the step leaves in the task folder (brief.md, plan.md, verification.md), or null. */
@@ -498,8 +544,13 @@ export interface Task {
   /** feat, fix, chore, docs or refactor; null for a task from Shipline 2.x. */
   type: string | null;
   branch: string;
-  /** The six steps in order; empty for a task from Shipline 2.x. */
+  /** The task's own steps in order (the six built-in ones plus custom ones); empty for a task from Shipline 2.x. */
   steps: TaskStep[];
+  /** The plan and security reviews the task started with; null for a task started before they existed. */
+  passes?: {
+    plan_review?: { mode: StepMode; agent?: string };
+    security_review?: { mode: StepMode; agent?: string };
+  } | null;
   answers: TaskAnswers;
   files: TaskFile[];
   checks: TaskChecks | null;
@@ -1380,7 +1431,7 @@ export interface UsageTaskDetail {
   byAgent: UsageRow[];
   byTool: UsageRow[];
   /** The step sections, in step order; `entryCount` is its requests plus its tool calls. */
-  steps: { step: string; totals: UsageTotals; entryCount: number; errors: number }[];
+  steps: { step: string; name?: string; totals: UsageTotals; entryCount: number; errors: number }[];
   indexing: UsageIndexing | null;
 }
 
@@ -1451,6 +1502,8 @@ export interface LiveReviewData {
     title: string;
     project: string;
     step: string | null;
+    /** The current step's name from the task; falls back to the id. */
+    stepName?: string | null;
     running: boolean;
     chatId: string | null;
   };

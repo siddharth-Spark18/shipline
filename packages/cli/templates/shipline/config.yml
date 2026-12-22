@@ -19,6 +19,30 @@ commands:
 # Optional. Names of this repo's own skills (.claude/skills/<name>) that Claude may use at any step.
 skills: []
 
+# The flow of a task. Understand, Plan, Build, Verify and Commit & PR always run, in that order, and PR follow-up comes last. Here you
+# set PR follow-up and the two optional reviews to run (always done), ask (Claude asks the developer when the task reaches it) or
+# off, name the agent and skills each step uses, and add your own steps between the built-in ones. A new task copies this at its
+# start, so a change applies to new tasks only. Edit here or in the Shipline app, Settings, Workflow, Steps.
+steps:
+  # An independent reviewer reads the plan before approval. run | ask | off.
+  plan_review: off
+  # A security pass over the diff at Verify, next to QA and the code review. run | ask | off.
+  security_review: off
+  # run | ask | off. Off: the task ends at Commit & PR.
+  followup: run
+  # Agent per role: a bare name is your own agent (~/.claude/agents or .claude/agents), `shipline:<name>` is Shipline's.
+  # A role left out uses Shipline's. Roles: plan, build, qa, reviewer, plan_review, security_review. For example `qa: qa-bug-hunter`.
+  agents:
+  # Skills (names of ~/.claude/skills or .claude/skills folders) each step should use: step id -> names. For example `build: [api-conventions]`.
+  skills:
+  # Your own steps. `after` is the built-in step each follows: understand, plan, build or verify. mode: run | ask | off.
+  # The step's guidance is a `## <name>` section of .claude/skills/shipline-workflow/rules.md. `id` is made once and never changes.
+  # - id: design-review
+  #   name: Design review
+  #   after: plan
+  #   mode: run
+  custom: []
+
 # Guardrails: these run inside Claude Code's hooks, in every step and with or without a task. They stop mistakes,
 # not a determined user; for hard limits use Claude Code's sandbox and managed settings (see the README, Guardrails).
 # Each rail is deny (the call is refused), ask (Claude Code's own permission prompt shows) or off. A rail left out

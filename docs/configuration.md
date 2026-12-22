@@ -22,6 +22,11 @@ commands:                               # filled by the app from the repo; `stag
 stale_task_days: 14                     # session start lists tasks idle longer than this as a count only
 # plans_dir: docs/plans                 # where a task's plan and wireframes are written (in the repo); false keeps them in the task folder
 skills: []                              # your own .claude/skills/<name> that Claude may use at any step
+steps:                                  # the flow of a task: PR follow-up and the two reviews, agents, skills, your own steps (below)
+  plan_review: off                      #   run | ask | off
+  security_review: off
+  followup: run
+  custom: []
 # jira_project: PROJ                    # optional: the UI's New chat ticket list shows only this Jira project
 rails: { ... }                          # always-on guardrails, deny | ask | off each (see Guardrails)
 protected_paths: [ ... ]                # globs that ask before an edit, in any step
@@ -44,17 +49,61 @@ value makes the hooks use `docs/plans`, and Settings shows the error. When a fil
 the task uses `<task>-2` (then `-3`, ...) for both files; an existing file is never overwritten. Tasks started before
 3.0.0 keep their plan in the task folder. Edit it in Settings > Workflow.
 
-There are no settings for the flow itself: every task follows the same six steps, wireframes are made only for UI work,
-"Ready to commit and raise the PR?" is always asked, QA runs at Verify, and plan approval is asked beyond small changes.
-A team changes any of that by editing `rules.md` (below), in **Settings > Workflow**.
+<a id="the-flow-of-a-task"></a>
+
+**`steps`** is the flow of a task. Understand, Plan, Build, Verify and Commit & PR always run, in that order, and PR
+follow-up comes last. Wireframes are made only for UI work, "Ready to commit and raise the PR?" is always asked, QA runs at
+Verify, and plan approval is asked beyond small changes; a team changes those by editing `rules.md` (below). What `steps`
+sets, in **Settings > Workflow > Steps** (a vertical list, saved with the other tabs through the review of changes) or by
+hand:
+
+```yaml
+steps:
+  plan_review: off          # run | ask | off (default off): an independent reviewer reads the plan before approval
+  security_review: off      # run | ask | off (default off): a security pass over the diff at Verify, next to QA and the code review
+  followup: run             # run | ask | off (default run). Off: the task ends at Commit & PR
+  agents:                   # optional; a role left out uses Shipline's agent
+    plan: shipline:planner  #   `shipline:<name>` is Shipline's agent, a bare name is your own (~/.claude/agents or the repo's .claude/agents)
+    qa: qa-bug-hunter       #   roles: plan, build, qa, reviewer, plan_review, security_review
+  skills:                   # optional; step id -> the skills Claude should use there (names of ~/.claude/skills or .claude/skills folders)
+    build: [api-conventions]
+  custom:                   # your own steps, in order; `after` is the built-in step each follows (understand, plan, build or verify)
+    - id: design-review     # a-z, 0-9 and -, 2 to 32 characters; made once from the name when the step is first saved, never changed
+      name: Design review   # 1 to 40 characters, unique among all step names
+      after: plan
+      mode: run             # run | ask | off
+      agent:                # optional
+```
+
+- **Modes.** `run`: always done. `ask`: when the task reaches the step, Claude asks you ("Do the Design review step now?",
+  Yes / Skip it). `off`: not in new tasks' paths. Only PR follow-up and the two reviews can be `ask` or `off` among the
+  built-in steps; custom steps can be any.
+- **A custom step's guidance** is the `## <name>` section of `rules.md` (a level-2 heading with the step's name), edited in
+  the Steps tab. A name may not equal a built-in step's name, `Shipline rules` or a `###`-or-deeper heading in `rules.md`. A
+  step with no section prints "No guidance written for this step yet: ask the developer what it should do."
+- **What `stage.mjs` prints at a step:** the guidance, the agent for each role at the step with the contract file to give it
+  (`.claude/skills/shipline-workflow/contracts/`: the plan's sections, QA's `test-cases.json` shape, the review's findings
+  table), "Skills to use at this step" (only skills that exist: a personal one in `~/.claude/skills`, or one of the repo's), and,
+  for a step set to ask, the question. A `shipline:` agent that isn't installed here, or a step of yours whose agent isn't
+  installed, falls back to doing it in the main conversation. In a repo with Shipline committed, a bare name that the repo
+  also has in `.claude/agents` is the repo's agent (Claude Code's own precedence).
+- **Tasks keep the flow they started with.** `stage.mjs start` copies the resolved steps (names, modes, agents, skills) and
+  the review passes into the task's manifest, so editing `steps:` changes new tasks only. The panel, `stage.mjs status` ("2 of 7"),
+  the usage page and the review pages show those steps by name.
+- **In the app and in a repo.** In the app, every chat follows the app's `config.yml` `steps:`. A repo with Shipline
+  committed has its own `steps:` for a terminal; **Commit workflow to repo...** copies the app's (with `shipline:<name>` agents written as
+  the repo's bare names) and the custom steps' sections of `rules.md`. An invalid `steps:` makes `stage.mjs start` use the
+  default flow and print the errors, and Settings refuses to save it. An older committed `stage.mjs` ignores `steps:`.
 
 **Keys Shipline 2.x had and 3.0 removed:** `tracker`, `confirmations`, `fail_first`, `ci` (and its `missing_block`,
 `skip_label`, `stale_checks`), `setup` and `non_interactive`. Updating an older committed repo (**Update workflow...**) removes
 them from its `config.yml`, and keeps everything else byte for byte. An unknown key is kept and ignored.
 
-**The standard path.** The steps are `understand`, `plan`, `build`, `verify`, `pr` and `followup`. A task's progress is a
-version 3 manifest in the task store: `steps` (each `pending`, `current`, `done` or `skipped`, with a reason when skipped),
-the task `type`, and `answers` (the recorded plan approval, test commands and commit answers). The ids of the older nine-step
+**The standard path.** The built-in steps are `understand`, `plan`, `build`, `verify`, `pr` and `followup`, plus the custom
+steps `steps:` adds. A task's progress is a version 3 manifest in the task store: `steps` (the task's own list, each with
+its `name` and `mode`, and `pending`, `current`, `done` or `skipped`, with a reason when skipped; a custom step also has
+`custom: true`, its `agent` and `skills`), `passes` (the plan and security review modes), the task `type`, and
+`answers` (the recorded plan approval, test commands and commit answers). The ids of the older nine-step
 path map onto them (`explore` is part of `plan`, `test` of `build`, `review` of `verify`), and an open task from that path is
 mapped when it is read. Nothing in the hooks reads progress to allow or deny anything. The task folder also holds
 `test-cases.json` (QA's cases and the runner's results), `test-cases.md` and `evidence/` (screenshots).

@@ -386,6 +386,14 @@ function writeTranscript(key, input) {
   }
 }
 
+// The name of a task entry's current step, from its manifest; null when it has none.
+function stepNameOf(entry) {
+  const steps =
+    entry && entry.manifest && Array.isArray(entry.manifest.steps) ? entry.manifest.steps : [];
+  const cur = steps.find((s) => s && s.id === entry.next);
+  return cur && typeof cur.name === 'string' && cur.name ? cur.name : null;
+}
+
 // What a Shipline run is, one line per step, for the system prompt.
 const STEP_LINES = [
   'understand: read the request and the code, ask what is unclear',
@@ -579,6 +587,8 @@ export function createLiveReview(app, opts = {}) {
             ? entry.manifest.task.title
             : target.slug,
         step: entry.next || null,
+        // The current step's name (a custom step has one of its own); the page falls back to the id.
+        stepName: stepNameOf(entry),
         stepLog: task ? task.stepLog : [],
         running: withTask.some((c) => chatRunning(repo, c)),
         chatId: latest ? latest.id : null,
@@ -642,6 +652,7 @@ export function createLiveReview(app, opts = {}) {
         title: r.title,
         project: r.repo.name,
         step: r.step,
+        ...(r.stepName ? { stepName: r.stepName } : {}),
         running: r.running,
         chatId: r.chatId,
       },

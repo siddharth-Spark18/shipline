@@ -101,12 +101,12 @@ describe('status with a session: short by default, --verbose for the rules and p
       r.stdout,
       [
         'Task add-export (feat) branch: feat/add-export',
-        '[>] understand',
-        '[ ] plan',
-        '[ ] build',
-        '[ ] verify',
-        '[ ] pr',
-        '[ ] followup',
+        '[>] Understand [understand]',
+        '[ ] Plan [plan]',
+        '[ ] Build [build]',
+        '[ ] Verify [verify]',
+        '[ ] Commit & PR [pr]',
+        '[ ] PR follow-up [followup]',
         '',
         'Plan approved by you: not asked yet',
         'Commit approved: not asked yet',
@@ -137,7 +137,7 @@ describe('status with a session: short by default, --verbose for the rules and p
     const r = stage(dir, ['status'], 'v1');
     assert.match(r.stdout, /^Current step: Plan \[plan\]$/m);
     assert.match(r.stdout, /^Fixed question to ask: "Approve this plan and start building\?" \(options: "Approve", "Not yet"\)$/m);
-    assert.match(r.stdout, /^\[x\] understand$/m);
+    assert.match(r.stdout, /^\[x\] Understand \[understand\]$/m);
   });
 
   test('the build step shows the recorded check results; the pr step names the commit question', () => {
@@ -149,7 +149,7 @@ describe('status with a session: short by default, --verbose for the rules and p
     assert.equal(stage(dir, ['step', 'verify', '--skip', 'covered by the test run'], 'v1').code, 0);
     assert.equal(stage(dir, ['step', 'pr'], 'v1').code, 0);
     const r = stage(dir, ['status'], 'v1');
-    assert.match(r.stdout, /^\[-\] verify \(covered by the test run\)$/m);
+    assert.match(r.stdout, /^\[-\] Verify \[verify\] \(covered by the test run\)$/m);
     assert.match(r.stdout, /^Fixed question to ask: "Ready to commit and raise the PR\?" \(options: "Yes, commit and raise the PR", "Not yet"\)$/m);
   });
 });

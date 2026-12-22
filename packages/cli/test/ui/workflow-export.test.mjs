@@ -419,6 +419,39 @@ describe('workflow export', { skip: SKIP }, () => {
       assert.equal(again.refused.reason, 'up-to-date', JSON.stringify(again));
     });
 
+    test('the steps: key and a custom section go out in the committed form: shipline:<name> agents are the repo\'s own bare names, the contracts folder is the repo\'s', async () => {
+      const repo = repoOf();
+      const bare = addRemote(repo);
+      const cfgBefore = readFileSync(machine.config, 'utf8');
+      const rulesBefore = readFileSync(machine.rules, 'utf8');
+      const start = cfgBefore.indexOf('\nsteps:') + 1;
+      const end = cfgBefore.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+      writeFileSync(
+        machine.config,
+        `${cfgBefore.slice(0, start)}steps:\n  plan_review: ask\n  agents:\n    plan: shipline:planner\n    qa: my-qa\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: shipline:builder\n${cfgBefore.slice(end)}`,
+      );
+      writeFileSync(machine.rules, `${rulesBefore}\n## Design review\n\nFollow \`${machine.contracts}/qa.md\` and ask shipline:planner.\n`);
+      try {
+        await runExport(ctxOf(repo));
+      } finally {
+        writeFileSync(machine.config, cfgBefore);
+        writeFileSync(machine.rules, rulesBefore);
+      }
+      const config = show(bare, '.shipline/config.yml');
+      assert.match(config, /plan_review: ask/);
+      assert.match(config, /^ {4}plan: planner$/m);
+      assert.match(config, /^ {4}qa: my-qa$/m);
+      assert.match(config, /^ {6}agent: builder$/m);
+      assert.ok(!config.includes('shipline:'), 'no plugin prefix in the committed config');
+      const rules = show(bare, '.claude/skills/shipline-workflow/rules.md');
+      assert.match(rules, /## Design review/);
+      assert.ok(rules.includes('Follow `.claude/skills/shipline-workflow/contracts/qa.md` and ask planner.'), rules);
+      assert.ok(!rules.includes(machine.dir));
+      // The contracts themselves are part of the committed skill.
+      for (const f of ['plan.md', 'qa.md', 'review.md', 'security-review.md', 'plan-review.md'])
+        assert.ok(listFiles(bare).includes(`.claude/skills/shipline-workflow/contracts/${f}`), f);
+    });
+
     test('a 3.x install (VERSION 3.0.0) gets a PR too', async () => {
       const repo = legacyRepo({ version: { package: '3.0.0', interface: 1 }, scripts: false });
       dirs.push(repo);

@@ -373,7 +373,7 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
         </Button>
         <h1 className="min-w-0 break-words text-base font-semibold">{header.title}</h1>
         <Badge variant="secondary">{header.kind === 'task' ? 'Task' : 'Chat'}</Badge>
-        {header.step && <Badge variant="outline">{stepName(header.step)}</Badge>}
+        {header.step && <Badge variant="outline">{header.stepName || stepName(header.step)}</Badge>}
         {header.running && <Badge>Running</Badge>}
         <span className="text-xs text-muted-foreground">{header.project}</span>
         <span className="ml-auto" />

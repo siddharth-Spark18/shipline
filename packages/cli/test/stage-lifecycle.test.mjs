@@ -340,7 +340,7 @@ describe('SessionStart auto-bind', () => {
     git(repo, 'switch', '-q', '-c', 'fix/auto-one');
     const r = start('after-clear', 'clear');
     assert.equal(r.code, 0, r.stderr);
-    assert.match(ctx(r), /Shipline: continuing task auto-one \(fix\), current step "understand"\. Run: node \.shipline\/bin\/stage\.mjs status/);
+    assert.match(ctx(r), /Shipline: continuing task auto-one \(fix\), current step "Understand" \(`understand`\)\. Run: node \.shipline\/bin\/stage\.mjs status/);
     assert.equal(bindingOf('after-clear').task_dir, path.join(tasksOf(repo), 'auto-one'));
     assert.equal(ownerOf('auto-one', repo).session, 'after-clear');
     git(repo, 'switch', '-q', 'main');

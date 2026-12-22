@@ -317,6 +317,11 @@ function normalizeConfig(raw) {
   cfg.stale_task_days = Number.isInteger(cfg.stale_task_days) && cfg.stale_task_days >= 1 ? cfg.stale_task_days : 14;
   const sc = isObj(cfg.scope_check) ? cfg.scope_check : {};
   cfg.scope_check = { enabled: sc.enabled !== false, sensitive_extra: strList(sc.sensitive_extra) };
+  // steps: the customizable flow. A `steps:` that doesn't validate is replaced by the default flow (stage.mjs start prints
+  // `steps_errors`; setup-schema refuses to save it).
+  const flow = validateFlow(cfg.steps);
+  cfg.steps = flow.flow;
+  cfg.steps_errors = flow.errors;
   return cfg;
 }
 
@@ -780,6 +785,33 @@ export const STEPS = [
 // mapped step and says so.
 export const RETIRED_STEPS = { explore: 'plan', test: 'build', review: 'verify' };
 export const STEP_IDS = STEPS.map((s) => s.id);
+// The customizable flow (config.yml `steps:`): custom steps go after one of these built-in steps (the gaps before Commit & PR).
+export const STEP_MODES = ['run', 'ask', 'off'];
+export const FLOW_GAPS = ['understand', 'plan', 'build', 'verify'];
+// Ids a custom step can't take: the built-in steps, the ids of the nine-step path, and the agent roles and passes.
+export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer'];
+// The agent roles of the flow and the agent each uses unless config.yml says otherwise (`shipline:<name>` is Shipline's agent).
+export const AGENT_ROLES = ['plan', 'build', 'qa', 'reviewer', 'plan_review', 'security_review'];
+export const AGENT_DEFAULTS = {
+  plan: 'shipline:planner',
+  build: 'shipline:builder',
+  qa: 'shipline:qa-bug-hunter',
+  reviewer: 'shipline:reviewer',
+  plan_review: 'shipline:plan-reviewer',
+  security_review: 'shipline:security-reviewer',
+};
+// The names a `shipline:` agent value may take: the agents Shipline ships, and those plan 4 of 4.2.0 adds.
+export const SHIPLINE_AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer', 'plan-reviewer', 'security-reviewer', 'researcher'];
+// The contract (what the step needs from its agent) of each role, in skills/shipline-workflow/contracts/<file>.
+export const CONTRACT_FILES = { plan: 'plan.md', qa: 'qa.md', reviewer: 'review.md', plan_review: 'plan-review.md', security_review: 'security-review.md' };
+// Claude's own config folder: CLAUDE_CONFIG_DIR when set, else ~/.claude (the personal skills and agents live under it).
+export const claudeConfigDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+// What a custom step prints when rules.md has no `## <name>` section for it.
+export const NO_GUIDANCE_TEXT = 'No guidance written for this step yet: ask the developer what it should do.';
+export const CUSTOM_ID_RE = /^[a-z0-9-]{2,32}$/;
+export const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const AGENT_VALUE_RE = /^(?:shipline:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const normName = (n) => String(n).trim().toLowerCase();
 export const STEP_STATUSES = ['pending', 'current', 'done', 'skipped'];
 // The conventional types a task has: the `{type}` of branch_pattern and the commit prefix. Not a gate.
 export const TASK_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor'];
@@ -812,9 +844,171 @@ export function fixedQuestionByText(text) {
 
 export const stepById = (id) => STEPS.find((s) => s.id === id) || null;
 
+// A task's step `id`: the manifest entry with the name and document of the built-in step filled in. null when the task has
+// no such step.
+export function taskStep(manifest, id) {
+  const entry = manifest && Array.isArray(manifest.steps) ? manifest.steps.find((s) => s && s.id === id) : null;
+  if (!entry) return null;
+  const def = stepById(id);
+  return {
+    ...entry,
+    name: typeof entry.name === 'string' && entry.name ? entry.name : def ? def.name : id,
+    document: Object.prototype.hasOwnProperty.call(entry, 'document') ? entry.document : def ? def.document : null,
+    mode: STEP_MODES.includes(entry.mode) ? entry.mode : 'run',
+  };
+}
+
+// The step ids of a task, in its own order.
+export const taskStepIds = (manifest) => manifest.steps.map((s) => s.id);
+
 // A fresh step list: the first step is current, the rest pending.
 export function newSteps(at) {
-  return STEPS.map((s, i) => ({ id: s.id, status: i === 0 ? 'current' : 'pending', updated: at }));
+  return STEPS.map((s, i) => ({ id: s.id, name: s.name, status: i === 0 ? 'current' : 'pending', updated: at, mode: 'run' }));
+}
+
+// ---------- the customizable flow (config.yml `steps:`) ----------
+
+// The flow with nothing customized: both reviews off, PR follow-up on, Shipline's agents.
+export function defaultFlow() {
+  return { plan_review: 'off', security_review: 'off', followup: 'run', agents: {}, skills: {}, custom: [] };
+}
+
+const flowErr = (p, message) => ({ path: p, message });
+
+// A skill name or an agent value from config.yml: a plain identifier (never a path); agents may carry `shipline:`.
+export const isSkillName = (v) => typeof v === 'string' && SKILL_NAME_RE.test(v);
+export const isAgentValue = (v) => typeof v === 'string' && AGENT_VALUE_RE.test(v) && (!v.startsWith('shipline:') || SHIPLINE_AGENTS.includes(v.slice(9)));
+
+// Checks config.yml's `steps:` value. -> { flow, errors }: `flow` is the normalized flow ({ plan_review, security_review, followup,
+// agents, skills, custom }, defaults filled in), or the default flow when there are errors; `errors` is [{ path, message }].
+// opts.rulesText: the text of rules.md; a custom step's name may not be the title or a `###`-or-deeper heading in it (a `##`
+// heading with the name is the step's own section).
+export function validateFlow(raw, { rulesText = null } = {}) {
+  const errors = [];
+  const flow = defaultFlow();
+  if (raw === undefined || raw === null) return { flow, errors };
+  if (!isObj(raw)) return { flow, errors: [flowErr('steps', 'must be a map')] };
+  const mode = (key) => {
+    const v = raw[key];
+    if (v === undefined || v === null) return;
+    if (!STEP_MODES.includes(v)) errors.push(flowErr(`steps.${key}`, `must be ${STEP_MODES.join(', ')}`));
+    else flow[key] = v;
+  };
+  mode('plan_review');
+  mode('security_review');
+  mode('followup');
+
+  const agents = raw.agents;
+  if (agents !== undefined && agents !== null) {
+    if (!isObj(agents)) errors.push(flowErr('steps.agents', 'must be a map of role to agent'));
+    else {
+      for (const [role, v] of Object.entries(agents)) {
+        if (!AGENT_ROLES.includes(role)) errors.push(flowErr(`steps.agents.${role}`, `not an agent role (${AGENT_ROLES.join(', ')})`));
+        else if (v === null || v === undefined || v === '') continue;
+        else if (!isAgentValue(v)) errors.push(flowErr(`steps.agents.${role}`, "must be an agent name (shipline:<name> for one of Shipline's)"));
+        else flow.agents[role] = v;
+      }
+    }
+  }
+
+  const custom = raw.custom;
+  const names = new Map();
+  for (const st of STEPS) names.set(normName(st.name), st.name);
+  names.set('shipline rules', 'the rules title');
+  const heads = typeof rulesText === 'string' ? headingsOf(rulesText.split(/\r?\n/)) : [];
+  if (custom !== undefined && custom !== null) {
+    if (!Array.isArray(custom)) errors.push(flowErr('steps.custom', 'must be a list of steps'));
+    else {
+      const ids = new Set();
+      custom.forEach((c, i) => {
+        const at = `steps.custom[${i}]`;
+        if (!isObj(c)) return void errors.push(flowErr(at, 'must be a step (id, name, after, mode)'));
+        const entry = { id: c.id, name: c.name, after: c.after, mode: c.mode === undefined || c.mode === null ? 'run' : c.mode, agent: null };
+        let ok = true;
+        const bad = (p, m) => {
+          ok = false;
+          errors.push(flowErr(`${at}.${p}`, m));
+        };
+        if (typeof c.id !== 'string' || !CUSTOM_ID_RE.test(c.id)) bad('id', 'must be 2 to 32 letters (a-z), digits or -');
+        else if (RESERVED_STEP_IDS.includes(c.id)) bad('id', `"${c.id}" is reserved; pick another id`);
+        else if (ids.has(c.id)) bad('id', `"${c.id}" is used by another custom step`);
+        else ids.add(c.id);
+        if (typeof c.name !== 'string' || !c.name.trim() || c.name.trim().length > 40) bad('name', 'must be 1 to 40 characters');
+        else if (/[\u0000-\u001f\u007f]/.test(c.name)) bad('name', 'line breaks are not allowed here');
+        else {
+          entry.name = c.name.trim();
+          const key = normName(entry.name);
+          if (names.has(key)) bad('name', `"${entry.name}" is already a step name or the rules title; pick another name`);
+          else if (heads.some((h) => h.level !== 2 && normHeading(h.title) === key)) bad('name', `"${entry.name}" is a heading in rules.md that is not a step section; pick another name`);
+          else names.set(key, entry.name);
+        }
+        if (!FLOW_GAPS.includes(c.after)) bad('after', `must be one of ${FLOW_GAPS.join(', ')}`);
+        if (!STEP_MODES.includes(entry.mode)) bad('mode', `must be ${STEP_MODES.join(', ')}`);
+        if (c.agent !== undefined && c.agent !== null && c.agent !== '') {
+          if (!isAgentValue(c.agent)) bad('agent', "must be an agent name (shipline:<name> for one of Shipline's)");
+          else entry.agent = c.agent;
+        }
+        if (ok) flow.custom.push(entry);
+      });
+    }
+  }
+
+  const skills = raw.skills;
+  if (skills !== undefined && skills !== null) {
+    if (!isObj(skills)) errors.push(flowErr('steps.skills', 'must be a map of step to skill names'));
+    else {
+      const known = new Set([...STEP_IDS, ...flow.custom.map((c) => c.id)]);
+      for (const [id, list] of Object.entries(skills)) {
+        const at = `steps.skills.${id}`;
+        if (!known.has(id)) errors.push(flowErr(at, `"${id}" is not a step`));
+        else if (list === null || list === undefined) continue;
+        else if (!Array.isArray(list)) errors.push(flowErr(at, 'must be a list of skill names'));
+        else {
+          const good = [];
+          list.forEach((n, i) => {
+            if (!isSkillName(n)) errors.push(flowErr(`${at}[${i}]`, 'must be a skill name (letters, digits, - _ .), not a path'));
+            else if (!good.includes(n)) good.push(n);
+          });
+          if (good.length) flow.skills[id] = good;
+        }
+      }
+    }
+  }
+  return errors.length ? { flow: defaultFlow(), errors } : { flow, errors };
+}
+
+// The steps a new task gets, from cfg.steps (the normalized flow): the built-in steps in order with the custom steps after
+// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents }:
+//   steps:  [{ id, name, status, updated, mode, custom?, agent?, skills?, document? }] (the first is current)
+//   passes: { plan_review: { mode, agent? }, security_review: { mode, agent? } }
+//   agents: { plan?, build?, qa?, reviewer? } the agents config.yml names for those roles (a missing one is Shipline's)
+export function resolveFlow(cfg, at) {
+  const flow = cfg && isObj(cfg.steps) && Array.isArray(cfg.steps.custom) ? cfg.steps : defaultFlow();
+  const steps = [];
+  const withSkills = (entry) => {
+    const list = flow.skills && flow.skills[entry.id];
+    if (Array.isArray(list) && list.length) entry.skills = [...list];
+    return entry;
+  };
+  for (const def of STEPS) {
+    if (def.id === 'followup' && flow.followup === 'off') continue;
+    steps.push(withSkills({ id: def.id, name: def.name, status: 'pending', updated: at, mode: def.id === 'followup' ? flow.followup : 'run' }));
+    for (const c of flow.custom) {
+      if (c.after !== def.id || c.mode === 'off') continue;
+      const entry = withSkills({ id: c.id, name: c.name, status: 'pending', updated: at, custom: true, mode: c.mode, document: null });
+      if (c.agent) entry.agent = c.agent;
+      steps.push(entry);
+    }
+  }
+  steps[0].status = 'current';
+  const passes = {};
+  for (const id of ['plan_review', 'security_review']) {
+    passes[id] = { mode: flow[id] };
+    if (flow.agents && flow.agents[id]) passes[id].agent = flow.agents[id];
+  }
+  const agents = {};
+  for (const role of ['plan', 'build', 'qa', 'reviewer']) if (flow.agents && flow.agents[role]) agents[role] = flow.agents[role];
+  return { steps, passes, agents };
 }
 
 // Is this a manifest of the current shape? (A version 1 manifest, from Shipline 2.x, has `stages` instead of `steps`.)
@@ -829,6 +1023,7 @@ export const currentStep = (manifest) => manifest.steps.find((s) => s.status ===
 // task was in one of its parts (or had not got past it), and carries the old status otherwise. answers, followup, checks,
 // task, abandoned, complete and the step log are carried over unchanged.
 export function migrateManifest(m) {
+  if (isObj(m) && m.version === MANIFEST_VERSION && Array.isArray(m.steps)) return withStepNames(m);
   if (!isObj(m) || m.version !== 2 || !Array.isArray(m.steps)) return m;
   const old = {};
   for (const s of m.steps) if (isObj(s) && typeof s.id === 'string') old[s.id] = s;
@@ -836,10 +1031,11 @@ export function migrateManifest(m) {
   const done = (st) => st === 'done' || st === 'skipped';
   const latest = (...list) => list.map((s) => s.updated).filter((u) => typeof u === 'string').sort().pop();
   const make = (id, status, from, ...also) => {
-    const out = { id, status };
+    const out = { id, name: stepById(id).name, status };
     if (status === 'skipped' && from.status === 'skipped' && typeof from.reason === 'string' && from.reason) out.reason = from.reason;
     const updated = latest(from, ...also);
     if (updated) out.updated = updated;
+    out.mode = 'run';
     return out;
   };
   const merged = (target, part) => {
@@ -875,6 +1071,20 @@ export function migrateManifest(m) {
   return { ...m, version: MANIFEST_VERSION, steps };
 }
 
+// A version 3 manifest written before steps carried their names (plan 2's build): the names and modes come from the
+// built-in steps. Returned as it is when every step has them.
+function withStepNames(m) {
+  if (m.steps.every((s) => isObj(s) && typeof s.name === 'string' && s.name && STEP_MODES.includes(s.mode))) return m;
+  return {
+    ...m,
+    steps: m.steps.map((s) => {
+      if (!isObj(s)) return s;
+      const def = stepById(s.id);
+      return { ...s, name: typeof s.name === 'string' && s.name ? s.name : def ? def.name : s.id, mode: STEP_MODES.includes(s.mode) ? s.mode : 'run' };
+    }),
+  };
+}
+
 // The 2.x manifest of a task the 3.0 upgrade (or this version, finding it) closes.
 export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
 
@@ -882,9 +1092,9 @@ export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
 // The current step becomes done; a step moved back to becomes current and the step that was current goes back to
 // pending. Pending steps in between must be skipped first.
 export function moveToStep(manifest, id, at) {
-  const idx = STEP_IDS.indexOf(id);
-  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
   const steps = manifest.steps;
+  const idx = steps.findIndex((s) => s.id === id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${taskStepIds(manifest).join(', ')}.` };
   const curIdx = steps.findIndex((s) => s.status === 'current');
   if (curIdx === idx) return { ok: false, message: `"${id}" is already the current step.` };
   const reopened = curIdx < 0;
@@ -914,8 +1124,8 @@ export function moveToStep(manifest, id, at) {
 // A skipped current step hands over to the next pending step (after it, else the first pending one); with none left
 // the task is complete.
 export function skipStep(manifest, id, reason, at) {
-  const idx = STEP_IDS.indexOf(id);
-  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
+  const idx = manifest.steps.findIndex((s) => s.id === id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${taskStepIds(manifest).join(', ')}.` };
   if (typeof reason !== 'string' || !reason.trim()) return { ok: false, message: `skipping needs a reason: stage.mjs step ${id} --skip "<reason>"` };
   const steps = manifest.steps;
   const st = steps[idx];
@@ -1178,13 +1388,16 @@ export function recordSeen(seen, fb, shown) {
 }
 
 // A step's section of the repo's rules file: the text under its `## <Step name>` heading in
-// .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty.
-export function stepRules(root, stepId) {
-  const step = stepById(stepId);
-  if (!step) return null;
+// .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty. `step` is a built-in
+// step id, or { id, name, custom } (a custom step's section is a level-2 heading with its name only).
+export function stepRules(root, step) {
+  const def = typeof step === 'string' ? stepById(step) : isObj(step) ? step : null;
+  const name = def && typeof def.name === 'string' && def.name ? def.name : isObj(step) && stepById(step.id) ? stepById(step.id).name : null;
+  if (!name) return null;
   try {
     const rules = isMachineMode() ? machineRulesFile() : path.join(root, '.claude', 'skills', 'shipline-workflow', 'rules.md');
-    const sec = findSection(readFileSync(rules, 'utf8'), step.name);
+    const text = readFileSync(rules, 'utf8');
+    const sec = isObj(step) && step.custom ? findLevel2Section(text, name) : findSection(text, name);
     return sec.found && sec.text ? sec.text : null;
   } catch {
     return null;
@@ -1194,9 +1407,9 @@ export function stepRules(root, stepId) {
 // What a step prints when rules.md has no section for it.
 export const DEFAULT_STEP_GUIDANCE = {
   understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
-  plan: 'Read the code the task touches, interview the developer about every open design choice, then write the plan (stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task; for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough. After approval, start the QA agent in the background to write the test cases, then build.',
-  build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests. End with `node .shipline/bin/stage.mjs check` and fix what fails.',
-  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan.',
+  plan: 'Read the code the task touches, interview the developer about every open design choice, then write the plan (stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task; for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough. After approval, start the QA agent listed below in the background to write the test cases, then build.',
+  build: 'Implement the plan (with the agent listed below when it is installed). For a bug in a repo with tests, write a failing test first. Add or update tests. End with `node .shipline/bin/stage.mjs check` and fix what fails.',
+  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel, each with the agent listed below. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan.',
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
   followup: 'On request: run `node .shipline/bin/stage.mjs pr-feedback` (what is new on the PR: review comments, failing checks, conflicts), address it, and push and reply as the developer decides. The task stays open until the PR is merged; then run `stage.mjs finish`.',
 };
@@ -1266,6 +1479,7 @@ export function listAllTasks(root) {
         branch: m.task.branch,
         done: m.stages.filter((s) => s && s.status === 'done').map((s) => s.id),
         next: null,
+        nextName: null,
         state: 'abandoned',
         abandoned: isObj(m.abandoned) ? m.abandoned : { at: null, reason: LEGACY_CLOSED_REASON },
         legacy: true,
@@ -1284,6 +1498,7 @@ export function listAllTasks(root) {
       branch: m.task.branch,
       done: m.steps.filter((s) => s.status === 'done').map((s) => s.id),
       next: cur ? cur.id : null,
+      nextName: cur ? (typeof cur.name === 'string' && cur.name ? cur.name : cur.id) : null,
       state: abandoned ? 'abandoned' : cur && !m.complete ? 'open' : 'done',
       abandoned,
       legacy: false,
@@ -1444,6 +1659,18 @@ export function findSection(markdown, heading) {
   const idx = heads.findIndex((h) => normHeading(h.title) === want);
   if (idx < 0) return { found: false, text: '' };
   const end = heads.slice(idx + 1).find((h) => h.level <= heads[idx].level);
+  return { found: true, text: lines.slice(heads[idx].line + 1, end ? end.line : lines.length).join('\n').trim() };
+}
+
+// Like findSection, but only a level-2 heading (`## Name`) counts: a custom step's section of rules.md. The text runs to the next
+// heading of level 2 or higher (so `###` headings stay inside it).
+export function findLevel2Section(markdown, heading) {
+  const lines = String(markdown).split(/\r?\n/);
+  const heads = headingsOf(lines);
+  const want = normHeading(heading);
+  const idx = heads.findIndex((h) => h.level === 2 && normHeading(h.title) === want);
+  if (idx < 0) return { found: false, text: '' };
+  const end = heads.slice(idx + 1).find((h) => h.level <= 2);
   return { found: true, text: lines.slice(heads[idx].line + 1, end ? end.line : lines.length).join('\n').trim() };
 }
 

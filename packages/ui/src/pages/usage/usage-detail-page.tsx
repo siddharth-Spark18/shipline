@@ -106,6 +106,7 @@ export function StepSection({
   repoId,
   slug,
   step,
+  name,
   detail,
   badges,
   action,
@@ -113,7 +114,10 @@ export function StepSection({
 }: {
   repoId: string;
   slug: string;
+  /** The step's id (the transcript's key). */
   step: string;
+  /** The step's name, shown as the title; the id when missing. */
+  name?: string;
   detail: string;
   /** Small elements shown after the detail, inside the toggle. */
   badges?: ReactNode;
@@ -126,7 +130,7 @@ export function StepSection({
   const query = useTaskTranscript(repoId, slug, step, open, live);
   return (
     <SectionShell
-      title={step}
+      title={name || step}
       detail={detail}
       badges={badges}
       action={action}
@@ -333,6 +337,7 @@ function TaskPage({ repoId, slug }: { repoId: string; slug: string }) {
                 repoId={repoId}
                 slug={slug}
                 step={s.step}
+                name={s.name}
                 detail={`${fmtTokens(totalTokens(s.totals))} tokens · ${fmtCost(s.totals.costUsd)} · ${s.entryCount} requests and tool calls`}
               />
             ))}

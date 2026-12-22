@@ -79,6 +79,28 @@ describe('GET /api/tasks', () => {
     assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=all'), '');
   });
 
+  test('a task with a custom step: the view carries its name, custom mark, ask mode, agent, skills and the passes it started with', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    writeFileSync(
+      cfgFile,
+      `${cfg.slice(0, start)}steps:\n  plan_review: run\n  security_review: ask\n  agents:\n    security_review: sec-agent\n  skills:\n    design-review: [house-style]\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: ask\n      agent: design-agent\n${cfg.slice(end)}`,
+    );
+    try {
+      assert.equal(stage(dir, ['start', '--title', 'Custom flow'], 's-custom').code, 0);
+    } finally {
+      writeFileSync(cfgFile, cfg);
+    }
+    const r = await api(ui, 'GET', '/api/tasks');
+    const t = r.json.tasks.find((x) => x.slug === 'custom-flow');
+    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'plan', 'design-review', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(t.steps[2], { id: 'design-review', name: 'Design review', status: 'pending', document: null, custom: true, mode: 'ask', agent: 'design-agent', skills: ['house-style'] });
+    assert.deepEqual(t.passes, { plan_review: { mode: 'run' }, security_review: { mode: 'ask', agent: 'sec-agent' } });
+    assert.equal(stage(dir, ['finish'], 's-custom').code, 0);
+  });
+
   test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
     assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
     assert.equal(stage(dir, ['step', 'plan', '--skip', 'one-line fix'], 's2').code, 0);

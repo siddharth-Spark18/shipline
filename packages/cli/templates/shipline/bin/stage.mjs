@@ -12,9 +12,11 @@
 //   node .shipline/bin/stage.mjs cases [--commands]             (validate test-cases.json and write test-cases.md; --commands: print the command lines QA will run and record their hash)
 //   node .shipline/bin/stage.mjs pr-feedback [--all]            (at followup: what is new on the task's PR since the last run; --all: everything still open)
 //   node .shipline/bin/stage.mjs explain                        (the last denial or question for this session, and the way past it)
-// The steps are understand, plan, build, verify, pr and followup (explore, test and review of the older nine-step path are
-// part of plan, build and verify now: `step explore` moves to plan and says so). `start` and `step` print the
-// step's `## <Step>` section of .claude/skills/shipline-workflow/rules.md; the plan, verify and pr steps also print the fixed
+// The built-in steps are understand, plan, build, verify, pr and followup (explore, test and review of the older nine-step path
+// are part of plan, build and verify now: `step explore` moves to plan and says so); config.yml's `steps:` adds custom steps
+// between them and sets PR follow-up and the plan and security reviews to run, ask or off, and `start` copies the result into
+// the task's manifest. `start` and `step` print the step's `## <Step>` section of .claude/skills/shipline-workflow/rules.md,
+// its agents and skills; the plan, verify and pr steps also print the fixed
 // question to ask the developer, whose answer is recorded in the task (the followup step has two more: the push mode
 // and the push). Nothing here blocks a step order for the hooks:
 // progress is an indicator for the developer. Only the guardrails (guard.mjs) deny or ask.
@@ -25,14 +27,15 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import {
-  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, STEPS, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
+  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CONTRACT_FILES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
+  claudeConfigDir, isSkillName, machineDir, resolveFlow, taskStep,
   TEST_CASES_FILE, TEST_CASES_MD, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
   PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
   normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
   findRoot, isMachineMode, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
   fingerprint, scopeOf, scopeText, listOpenTasks, listAllTasks, currentBranch, bindSession, writeOwner,
-  activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, newSteps, moveToStep, skipStep, finishTask, logStepEvent,
-  stepById, stepRules, taskDocPaths, stepDocument, devServerFor,
+  activeOtherOwner, ownerWarning, readDecision, isStepManifest, currentStep, moveToStep, skipStep, finishTask, logStepEvent,
+  stepRules, taskDocPaths, stepDocument, devServerFor,
 } from './lib.mjs';
 
 function die(msg) {
@@ -111,6 +114,17 @@ function activeTaskDir(allowLast = false) {
   }
   if (!s || !s.task_dir) die(NO_TASK);
   return s.task_dir;
+}
+
+// The ids of the steps of this session's (or --task's) task, for a usage message; null when there is none to read.
+function stepIdsHint() {
+  try {
+    const dir = typeof flags.task === 'string' ? resolveTask(flags.task) : sessionId ? (readSession(root, sessionId) || {}).task_dir : null;
+    const m = dir ? readManifest(root, dir) : null;
+    return m && Array.isArray(m.steps) ? m.steps.map((x) => x.id).join(', ') : null;
+  } catch {
+    return null;
+  }
 }
 
 function load(taskDir) {
@@ -196,9 +210,111 @@ const QUESTION_LABEL = {
   push: 'Push (ask after the fixes pass `check`; ask again each fix round)',
 };
 
-// A step's guidance: its section of rules.md read now (so /shipline-setup tailoring takes effect), else a built-in line.
-function guidanceFor(stepId) {
-  return stepRules(root, stepId) || DEFAULT_STEP_GUIDANCE[stepId];
+// A step's guidance: its section of rules.md read now (so /shipline-setup tailoring takes effect), else a built-in line
+// (a custom step with no section says so).
+function guidanceFor(step) {
+  return stepRules(root, step) || (step.custom ? NO_GUIDANCE_TEXT : DEFAULT_STEP_GUIDANCE[step.id] || NO_GUIDANCE_TEXT);
+}
+
+// ---------- agents, skills, ask mode and the review passes ----------
+
+// An agent value as the model should read it: `shipline:<name>` stays as it is in the app (the plugin's prefix) and is the bare
+// name in a committed repo; a bare name is the developer's own agent.
+const shownAgent = (v) => (v.startsWith('shipline:') ? (isMachineMode() ? v : v.slice('shipline:'.length)) : v);
+
+// Does Shipline's agent <name> exist here? (the plugin's file in the app, the repo's .claude/agents file when committed)
+function shiplineAgentInstalled(name) {
+  const file = isMachineMode() ? path.join(machineDir(), 'plugin', 'agents', `${name}.md`) : path.join(root, '.claude', 'agents', `${name}.md`);
+  return existsSync(file);
+}
+
+// Where the contract of a role is, as the model should read it.
+function contractPath(role) {
+  const file = CONTRACT_FILES[role];
+  if (!file) return null;
+  if (isMachineMode()) return path.join(machineDir(), 'plugin', 'skills', 'shipline-workflow', 'contracts', file);
+  return ['.claude', 'skills', 'shipline-workflow', 'contracts', file].join('/');
+}
+
+// One agent line: `label: <agent> ...`. role: the flow's role (for the default agent and the contract); value: the configured
+// agent (undefined: Shipline's default); custom: a custom step's agent (no default, no contract).
+function agentLine(role, label, value, { custom = false } = {}) {
+  const v = value || (custom ? null : AGENT_DEFAULTS[role]);
+  if (!v) return null;
+  const contract = custom ? null : contractPath(role);
+  const give = contract ? ` Give the agent \`${contract}\`: its output must follow it.` : '';
+  if (v.startsWith('shipline:')) {
+    if (!shiplineAgentInstalled(v.slice('shipline:'.length))) return `  - ${label}: no agent is installed here for this; do it yourself${contract ? ` (follow \`${contract}\`)` : ''}.`;
+    return `  - ${label}: the agent \`${shownAgent(v)}\`.${give}`;
+  }
+  let fallback = 'do the step yourself';
+  if (!custom) {
+    const d = AGENT_DEFAULTS[role];
+    fallback = shiplineAgentInstalled(d.slice('shipline:'.length)) ? `use Shipline's \`${shownAgent(d)}\` instead` : 'do this yourself';
+  }
+  return `  - ${label}: the agent \`${v}\` (your own agent; if it isn't installed here, ${fallback}).${give}`;
+}
+
+// The agent lines of a step: [{ role, label }] by the step, in order, then the lines.
+function agentsBlock(step, manifest) {
+  const A = isObjS(manifest.agents) ? manifest.agents : {};
+  const P = isObjS(manifest.passes) ? manifest.passes : {};
+  const on = (id) => isObjS(P[id]) && (P[id].mode === 'run' || P[id].mode === 'ask');
+  const lines = [];
+  const add = (l) => {
+    if (l) lines.push(l);
+  };
+  if (step.id === 'plan') {
+    add(agentLine('plan', 'Plan', A.plan));
+    if (on('plan_review')) add(agentLine('plan_review', 'Plan review', P.plan_review.agent));
+    add(agentLine('qa', 'QA, writing the test cases after the plan is approved', A.qa));
+  } else if (step.id === 'build') add(agentLine('build', 'Build', A.build));
+  else if (step.id === 'verify') {
+    add(agentLine('qa', 'QA, running the test cases', A.qa));
+    add(agentLine('reviewer', 'Code review', A.reviewer));
+    if (on('security_review')) add(agentLine('security_review', 'Security review', P.security_review.agent));
+  } else if (step.custom) add(agentLine('custom', step.name, step.agent, { custom: true }));
+  return lines.length ? ['Agents:', ...lines].join('\n') : null;
+}
+
+// "Skills to use at this step: a, b": only skills that exist (a personal one, or one of this repo's).
+function skillsLine(step) {
+  const list = Array.isArray(step.skills) ? step.skills.filter(isSkillName) : [];
+  const have = list.filter((n) => existsSync(path.join(claudeConfigDir(), 'skills', n, 'SKILL.md')) || existsSync(path.join(root, '.claude', 'skills', n, 'SKILL.md')));
+  return have.length ? `Skills to use at this step: ${have.join(', ')}` : null;
+}
+
+// A step set to ask: ask first, and skip on "Skip it". The last step of the task has no next step to hand over to, so it finishes.
+function askText(step, manifest) {
+  const last = manifest.steps[manifest.steps.length - 1].id === step.id;
+  const skip = last ? 'run `node .shipline/bin/stage.mjs finish`' : `run \`node .shipline/bin/stage.mjs step ${step.id} --skip "Skipped by the developer"\``;
+  return `This step is set to ask: before doing it, ask the developer with AskUserQuestion: "Do the ${step.name} step now?" (options "Yes" and "Skip it"). On "Skip it", ${skip}.`;
+}
+
+// The two review passes, from the task's manifest: the instruction at Plan (before approval) and at Verify.
+function passText(stepId, manifest) {
+  const P = isObjS(manifest.passes) ? manifest.passes : {};
+  const out = [];
+  const pass = (id, title, question, run) => {
+    const p = P[id];
+    if (!isObjS(p) || (p.mode !== 'run' && p.mode !== 'ask')) return;
+    out.push(p.mode === 'ask' ? `${title} is set to ask: ask the developer "${question}" (AskUserQuestion, options "Yes" and "Skip it"). On "Skip it" there is no ${title.toLowerCase()}. On "Yes": ${run}` : `${title} is on: ${run}`);
+  };
+  if (stepId === 'plan')
+    pass(
+      'plan_review',
+      'Plan review',
+      'Run a plan review before approval?',
+      'before asking for approval, give the plan path and the brief path, and nothing else, to the plan review agent listed above (if none is installed, review the plan yourself in a fresh read and say so). Show its findings in the chat as a table, fix the plan, then ask the approval question. One pass, no loop.',
+    );
+  if (stepId === 'verify')
+    pass(
+      'security_review',
+      'Security review',
+      'Run a security review now?',
+      'in parallel with QA and the code review, give the security review agent listed above the plan, the diff and the untracked files, and the security rules (core.md and the stack files named at session start). Show its findings as a table; blockers and majors go through the fix round like the code review. (If none is installed, do the security review yourself and say so.)',
+    );
+  return out;
 }
 
 // How a step's document is named in the output: repo-relative for a plan in the repo, else the task-folder path.
@@ -220,9 +336,9 @@ function devLine(stepId) {
 function describeCurrent(taskDir, manifest) {
   const cur = currentStep(manifest);
   if (!cur || manifest.complete) return 'All steps are done. The task is complete.';
-  const step = stepById(cur.id);
-  const n = STEPS.findIndex((s) => s.id === cur.id) + 1;
-  const lines = [`Current step: ${step.name} [${step.id}] (${n} of ${STEPS.length})`];
+  const step = taskStep(manifest, cur.id);
+  const n = manifest.steps.findIndex((x) => x.id === cur.id) + 1;
+  const lines = [`Current step: ${step.name} [${step.id}] (${n} of ${manifest.steps.length})`];
   if (step.document) lines.push(`Document: ${docLabel(taskDir, manifest, step, false)}`);
   if (step.id === 'plan') {
     const d = taskDocPaths(root, manifest, taskDir);
@@ -230,10 +346,17 @@ function describeCurrent(taskDir, manifest) {
   }
   const dev = devLine(step.id);
   if (dev) lines.push(dev);
-  lines.push('', guidanceFor(step.id));
+  lines.push('', guidanceFor(step));
+  const agents = agentsBlock(step, manifest);
+  if (agents) lines.push('', agents);
+  const skills = skillsLine(step);
+  if (skills) lines.push('', skills);
   if (Array.isArray(cfg.skills) && cfg.skills.length) lines.push('', `Repo skills you can use: ${cfg.skills.join(', ')}`);
+  if (step.mode === 'ask') lines.push('', askText(step, manifest));
+  for (const t of passText(step.id, manifest)) lines.push('', t);
   for (const [kind, q] of questionsFor(step.id)) lines.push('', `${QUESTION_LABEL[kind]}: ${questionText(q)}`);
   if (step.id === 'followup') lines.push('', 'What is new on the PR: `node .shipline/bin/stage.mjs pr-feedback` (`--all` for everything still open).');
+  if (step.id === 'pr' && !manifest.steps.some((x) => x.id === 'followup')) lines.push('', 'PR follow-up is off: run `node .shipline/bin/stage.mjs finish` after the PR is open.');
   lines.push('', 'Move on with `node .shipline/bin/stage.mjs step <id>`; skip a step that does not apply with `step <id> --skip "<reason>"`; `finish` ends the task.');
   return lines.join('\n');
 }
@@ -241,7 +364,10 @@ function describeCurrent(taskDir, manifest) {
 const MARKS = { done: '[x]', skipped: '[-]', current: '[>]', pending: '[ ]' };
 
 function stepRows(manifest) {
-  return manifest.steps.map((s) => `${MARKS[s.status] || '[ ]'} ${s.id}${s.reason ? ` (${s.reason})` : ''}`);
+  return manifest.steps.map((s) => {
+    const t = taskStep(manifest, s.id);
+    return `${MARKS[s.status] || '[ ]'} ${t.name === s.id ? s.id : `${t.name} [${s.id}]`}${s.reason ? ` (${s.reason})` : ''}`;
+  });
 }
 
 function answerLines(manifest) {
@@ -267,7 +393,7 @@ function shortStatus(taskDir, manifest) {
   lines.push(`Checks: ${ch && ch.results.length ? checksLine(ch.results) : 'not run'}`, '');
   const cur = currentStep(manifest);
   if (!cur || manifest.complete) return [...lines, 'All steps are done. The task is complete.'].join('\n');
-  const step = stepById(cur.id);
+  const step = taskStep(manifest, cur.id);
   lines.push(`Current step: ${step.name} [${cur.id}]`);
   if (step.document) {
     const file = stepDocument(root, manifest, taskDir, step);
@@ -598,6 +724,8 @@ switch (cmd) {
       taskDir = path.join(tasksBase, key ? `${key}-${slug}` : slug);
     }
     const docs = newDocs(path.basename(taskDir));
+    // The task keeps the flow it starts with: config.yml's `steps:` is resolved now and copied into the manifest.
+    const flow = resolveFlow(cfg, now());
     const manifest = {
       version: MANIFEST_VERSION,
       task: {
@@ -612,7 +740,9 @@ switch (cmd) {
         docs,
       },
       complete: false,
-      steps: newSteps(now()),
+      steps: flow.steps,
+      passes: flow.passes,
+      ...(Object.keys(flow.agents).length ? { agents: flow.agents } : {}),
       answers: {},
     };
     mkdirSync(taskDir, { recursive: true });
@@ -621,13 +751,15 @@ switch (cmd) {
     save(taskDir, manifest);
     if (docs && docs.plan !== `${cfg.plans_dir}/${path.basename(taskDir)}.md`) console.log(`${cfg.plans_dir}/${path.basename(taskDir)}.md or its wireframes already exist; using ${docs.plan}.`);
     if (slug !== baseSlug) console.log(`A task folder for "${baseSlug}" already exists; using ${path.basename(taskDir)}.`);
+    if (Array.isArray(cfg.steps_errors) && cfg.steps_errors.length)
+      console.log(`The \`steps:\` in config.yml is not valid, so the default flow is used:\n${cfg.steps_errors.map((e) => `  ${e.path}: ${e.message}`).join('\n')}`);
     console.log(`Started ${type} task in ${taskDir}\nSuggested branch: ${manifest.task.branch}\n\n${describeCurrent(taskDir, manifest)}`);
     break;
   }
 
   case 'step': {
     let id = pos[1];
-    if (!id) die(`usage: step <id> [--skip "<reason>"]. The steps are: ${STEPS.map((s) => s.id).join(', ')}.`);
+    if (!id) die(`usage: step <id> [--skip "<reason>"]. The steps are: ${stepIdsHint() || "the task's own (see `stage.mjs status`)"}.`);
     const taskDir = activeTaskDir();
     const manifest = load(taskDir);
     if (manifest.abandoned) die(`${path.basename(taskDir)} is abandoned. Resume it first: stage.mjs resume ${path.basename(taskDir)}`);
@@ -660,7 +792,7 @@ switch (cmd) {
     if (!r.ok) die(r.message);
     logEvent(manifest, 'step', id);
     save(taskDir, manifest);
-    console.log(`${retiredNote ? `${retiredNote} ` : ''}${r.reopened ? 'Reopened the task at' : 'Now at'} ${stepById(id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
+    console.log(`${retiredNote ? `${retiredNote} ` : ''}${r.reopened ? 'Reopened the task at' : 'Now at'} ${taskStep(manifest, id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
     break;
   }
 
@@ -671,7 +803,7 @@ switch (cmd) {
     if (manifest.complete) die(`${path.basename(taskDir)} is already complete.`);
     const before = currentStep(manifest);
     finishTask(manifest, now());
-    logEvent(manifest, 'finish', before ? before.id : 'followup');
+    logEvent(manifest, 'finish', before ? before.id : manifest.steps[manifest.steps.length - 1].id);
     save(taskDir, manifest);
     console.log(`Finished ${path.basename(taskDir)}: the current step is done${manifest.steps.some((s) => s.reason === 'Task finished') ? ' and the steps left over are skipped ("Task finished")' : ''}.`);
     if (unbind(taskDir, true)) console.log('This session is no longer tracking a task; the next request is a new task.');

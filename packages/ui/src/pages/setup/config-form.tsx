@@ -16,8 +16,8 @@ import { MachineCommandsCard } from '@/pages/setup/machine-setup';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
 
-// `skills` is edited in the Agents & skills section and the guardrail keys in the Guardrails section, so none of
-// them is listed as an "other field" here.
+// `skills` is edited in the Agents & skills section, the guardrail keys in the Guardrails section and `steps` in the Steps
+// tab, so none of them is listed as an "other field" here.
 const TOP_KEYS = [
   'branch_pattern',
   'stale_task_days',
@@ -29,6 +29,7 @@ const TOP_KEYS = [
   'rails_commands',
   'protected_paths',
   'scope_check',
+  'steps',
 ];
 const COMMAND_KEYS = ['test', 'lint', 'build'];
 const COMMAND_HELP: Record<string, string> = {

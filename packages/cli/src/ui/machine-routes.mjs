@@ -18,6 +18,8 @@ import {
   writeMachineRules,
 } from '../machine.mjs';
 import { agentDescription, shippedAgents, shippedSkills } from '../install.mjs';
+import { readRegistry } from '../registry.mjs';
+import { personalLists, projectLists } from './agents-skills.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { textDiff } from './git.mjs';
 import { HttpError } from './http.mjs';
@@ -112,7 +114,10 @@ export function routes(app) {
     const files = [];
     if (parts.config.length) {
       const sApp = await settingsApp();
-      files.push(...(await previewConfig(sApp, { files: parts.config })).files);
+      files.push(
+        ...(await previewConfig(sApp, { files: parts.config }, { rulesText: rulesTextFor(parts) }))
+          .files,
+      );
     }
     if (parts.rules) {
       const r = prepareRules(parts.rules);
@@ -130,6 +135,13 @@ export function routes(app) {
       });
     }
     return { files };
+  }
+
+  // The rules.md the config is validated against: the draft saved with it, else the saved file.
+  function rulesTextFor(parts) {
+    return parts.rules && typeof parts.rules.text === 'string'
+      ? parts.rules.text
+      : readText(machinePaths().rules);
   }
 
   // PUT /api/machine/settings: the hashes are all checked before the first write.
@@ -156,7 +168,10 @@ export function routes(app) {
     const written = [];
     if (parts.config.length) {
       const sApp = await settingsApp();
-      written.push(...(await saveConfig(sApp, { files: parts.config })).written);
+      written.push(
+        ...(await saveConfig(sApp, { files: parts.config }, { rulesText: rulesTextFor(parts) }))
+          .written,
+      );
     }
     if (rules && rules.text !== rules.current) {
       writeMachineRules(rules.text);
@@ -164,6 +179,30 @@ export function routes(app) {
       app.serverLogger.log('save', { kind: 'rules', file: 'machine/rules.md' });
     }
     return { written };
+  }
+
+  // GET /api/machine/agents: Shipline's agents and skills, the personal ones (~/.claude) and each registered project's own,
+  // for the pickers of Settings > Workflow > Steps. Names and descriptions only.
+  function agentsAndSkills() {
+    const shipped = shippedAgents();
+    const seen = new Set();
+    const projects = [];
+    const entries = [...readRegistry().projects, ...readMachineRepos()];
+    for (const e of entries) {
+      if (!isObj(e) || typeof e.id !== 'string' || typeof e.root !== 'string' || seen.has(e.id))
+        continue;
+      seen.add(e.id);
+      if (e.worktreeOf || e.chatWorktree || !existsSync(e.root)) continue;
+      const lists = projectLists(e.root, shipped);
+      if (lists.agents.length || lists.skills.length)
+        projects.push({ id: e.id, name: path.basename(e.root), ...lists });
+    }
+    return {
+      agents: shipped.map((name) => ({ name, description: agentDescription(name) })),
+      skills: shippedSkills(),
+      personal: personalLists(),
+      projects,
+    };
   }
 
   // ---------- a machine project ----------
@@ -260,10 +299,7 @@ export function routes(app) {
     {
       method: 'GET',
       path: '/api/machine/agents',
-      handler: () => ({
-        agents: shippedAgents().map((name) => ({ name, description: agentDescription(name) })),
-        skills: shippedSkills(),
-      }),
+      handler: () => agentsAndSkills(),
     },
     {
       method: 'POST',

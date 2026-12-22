@@ -9,6 +9,9 @@ import {
   bindSession, activeOtherOwner, ownerWarning, writeOwner, detectStacks,
 } from './lib.mjs';
 
+// "Design review" (`design-review`): the step's name, then the id Claude passes to `stage.mjs step`.
+const stepLabel = (t) => (t.nextName && t.nextName !== t.next ? `"${t.nextName}" (\`${t.next}\`)` : `"${t.next}"`);
+
 try {
   const input = await readStdinJson();
   const root = findRoot(input.cwd);
@@ -56,7 +59,7 @@ try {
         bindSession(root, sid, t.dir);
         writeOwner(t.dir, sid);
         bound = t;
-        lines.push(`Shipline: continuing task ${t.slug} (${t.type || 'task'}), current step "${t.next}". Run: node .shipline/bin/stage.mjs status`);
+        lines.push(`Shipline: continuing task ${t.slug} (${t.type || 'task'}), current step ${stepLabel(t)}. Run: node .shipline/bin/stage.mjs status`);
         if (other) lines.push(ownerWarning(other));
       } catch {
         // The task can't be bound (unwritable store): it is listed below instead.
@@ -72,7 +75,7 @@ try {
         for (const t of shown) {
           const a = age(t);
           lines.push(
-            `- ${t.slug} [${t.type || 'task'}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, current step: ${t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
+            `- ${t.slug} [${t.type || 'task'}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, current step: ${t.nextName && t.nextName !== t.next ? `${t.nextName} (${t.next})` : t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
           );
         }
         lines.push('To resume: node .shipline/bin/stage.mjs resume <task folder>');

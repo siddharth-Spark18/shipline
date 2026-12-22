@@ -3,7 +3,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, git, makeRepo, removeDir, tmpDir } from '../helpers.mjs';
 import { api, startUi } from './helpers.mjs';
@@ -59,6 +59,59 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
     assert.deepEqual(names.slice(0, 4), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
     for (const a of r.json.agents) assert.ok(a.description, `${a.name} has a description`);
     assert.ok(r.json.skills.some((s) => s.name === 'shipline-setup' && s.description));
+  });
+
+  test('GET /api/machine/agents also lists your own agents and skills (~/.claude) and each project\'s, without Shipline\'s own, symlinks out or big files', async () => {
+    const outside = tmpDir('shipline-outside-');
+    const personal = tmpDir('shipline-personal-');
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = personal;
+    try {
+      const put = (file, text) => {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, text);
+      };
+      // Personal: a same-named agent as Shipline's is listed too (the developer can pick either); a block description is joined.
+      put(path.join(personal, 'agents', 'qa-bug-hunter.md'), '---\nname: qa-bug-hunter\ndescription: My own QA agent\n---\nbody\n');
+      put(path.join(personal, 'agents', 'my-agent.md'), '---\nname: my-agent\ndescription: >\n  Does a thing\n  across two lines\n---\n');
+      put(path.join(personal, 'agents', 'huge.md'), `---\ndescription: big\n---\n${'x'.repeat(300 * 1024)}`);
+      put(path.join(personal, 'agents', 'not-an-agent.txt'), 'x');
+      put(path.join(personal, 'agents', 'bad name.md'), '---\ndescription: x\n---\n');
+      put(path.join(personal, 'agents', 'long.md'), `---\ndescription: ${'d'.repeat(500)}\n---\n`);
+      put(path.join(personal, 'skills', 'house-style', 'SKILL.md'), '---\nname: house-style\ndescription: The house style\n---\n');
+      mkdirSync(path.join(personal, 'skills', 'no-skill-file'), { recursive: true });
+      // The project: its own, minus Shipline's agent files and shipline-* skills; an entry that resolves outside is skipped.
+      put(path.join(plain, '.claude', 'agents', 'proj-agent.md'), '---\ndescription: Project agent\n---\n');
+      put(path.join(plain, '.claude', 'agents', 'planner.md'), '---\ndescription: Shipline copy\n---\n');
+      put(path.join(plain, '.claude', 'skills', 'proj-skill', 'SKILL.md'), '---\ndescription: Project skill\n---\n');
+      put(path.join(plain, '.claude', 'skills', 'shipline-foo', 'SKILL.md'), '---\ndescription: x\n---\n');
+      put(path.join(outside, 'evil.md'), '---\ndescription: outside\n---\n');
+      put(path.join(outside, 'elsewhere', 'SKILL.md'), '---\ndescription: outside\n---\n');
+      symlinkSync(path.join(outside, 'evil.md'), path.join(plain, '.claude', 'agents', 'evil.md'));
+      symlinkSync(path.join(outside, 'elsewhere'), path.join(plain, '.claude', 'skills', 'elsewhere'));
+      const r = await api(ui, 'GET', '/api/machine/agents');
+      assert.equal(r.status, 200, r.text);
+      const byName = (list) => Object.fromEntries(list.map((x) => [x.name, x.description]));
+      const agents = byName(r.json.personal.agents);
+      assert.deepEqual(Object.keys(agents).sort(), ['long', 'my-agent', 'qa-bug-hunter']);
+      assert.equal(agents['qa-bug-hunter'], 'My own QA agent');
+      assert.equal(agents['my-agent'], 'Does a thing across two lines');
+      assert.equal(agents.long.length, 200);
+      assert.deepEqual(byName(r.json.personal.skills), { 'house-style': 'The house style' });
+      const proj = r.json.projects.find((x) => x.id === repoId);
+      assert.ok(proj, 'the opened project is listed');
+      assert.equal(proj.name, path.basename(plain));
+      assert.deepEqual(byName(proj.agents), { 'proj-agent': 'Project agent' });
+      assert.deepEqual(byName(proj.skills), { 'proj-skill': 'Project skill' });
+      // Shipline's own lists are as before.
+      assert.ok(r.json.agents.some((a) => a.name === 'planner'));
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved;
+      rmSync(path.join(plain, '.claude'), { recursive: true, force: true });
+      removeDir(outside);
+      removeDir(personal);
+    }
   });
 
   test('GET /api/machine/settings: the machine folder, the config model and the raw rules with a hash', async () => {
@@ -130,6 +183,74 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
     const w = await api(ui, 'PUT', '/api/machine/settings', { body: { files: [{ kind: 'config', model, baseHash: s.config.hash }] } });
     assert.equal(w.status, 200, w.text);
     assert.match(readFileSync(path.join(ui.home, 'machine', 'config.yml'), 'utf8'), /draft: true/);
+  });
+
+  test('steps: a saved flow and its custom section are written; an invalid flow, a reserved id or a name that is a deeper heading in the rules draft is a 400', async () => {
+    const s = (await api(ui, 'GET', '/api/machine/settings')).json;
+    const model = structuredClone(s.config.model);
+    model.steps = {
+      ...model.steps,
+      plan_review: 'ask',
+      followup: 'ask',
+      agents: { qa: 'qa-bug-hunter' },
+      skills: { plan: ['house-style'], 'design-review': ['house-style'] },
+      custom: [{ id: 'design-review', name: 'Design review', after: 'plan', mode: 'run', agent: null }],
+    };
+    const rules = `${s.rules.raw}\n## Design review\n\nCheck the mockups.\n`;
+    const files = [
+      { kind: 'config', model, baseHash: s.config.hash },
+      { kind: 'rules', text: rules, baseHash: s.rules.hash },
+    ];
+    const p = await api(ui, 'POST', '/api/machine/settings/preview', { body: { files } });
+    assert.equal(p.status, 200, p.text);
+    assert.deepEqual(p.json.files.map((f) => f.errors.filter((e) => e.severity !== 'warning')), [[], []]);
+    const w = await api(ui, 'PUT', '/api/machine/settings', { body: { files } });
+    assert.equal(w.status, 200, w.text);
+    const cfg = readFileSync(path.join(ui.home, 'machine', 'config.yml'), 'utf8');
+    assert.match(cfg, /^steps:\n/m);
+    assert.match(cfg, /plan_review: ask/);
+    assert.match(cfg, /followup: ask/);
+    assert.match(cfg, /- id: design-review\n {6}name: Design review\n {6}after: plan\n {6}mode: run/);
+    assert.match(cfg, / {4}qa: qa-bug-hunter/);
+    assert.match(cfg, / {4}design-review: \[house-style\]/);
+    assert.match(readFileSync(path.join(ui.home, 'machine', 'rules.md'), 'utf8'), /## Design review\n\nCheck the mockups\./);
+    // The saved file reads back as the same flow.
+    const back = (await api(ui, 'GET', '/api/machine/settings')).json;
+    assert.equal(back.config.model.steps.custom[0].name, 'Design review');
+    assert.deepEqual(back.config.model.steps.skills.plan, ['house-style']);
+
+    const attempt = async (patch, text) => {
+      const m = structuredClone(back.config.model);
+      m.steps = { ...m.steps, skills: { plan: ['house-style'] }, ...patch };
+      const body = { files: [{ kind: 'config', model: m, baseHash: back.config.hash }, ...(text ? [{ kind: 'rules', text, baseHash: back.rules.hash }] : [])] };
+      return api(ui, 'PUT', '/api/machine/settings', { body });
+    };
+    const step = { id: 'x1', name: 'Extra', after: 'build', mode: 'run' };
+    for (const [patch, what] of [
+      [{ followup: 'sometimes' }, 'a bad mode'],
+      [{ custom: [{ ...step, id: 'plan' }] }, 'a reserved id'],
+      [{ custom: [{ ...step, id: 'qa' }] }, 'a reserved id'],
+      [{ custom: [{ ...step, name: 'Verify' }] }, 'a built-in name'],
+      [{ custom: [{ ...step, after: 'pr' }] }, 'after pr'],
+      [{ agents: { plan: '../x' } }, 'an agent path'],
+      [{ skills: { plan: ['../x'] } }, 'a skill path'],
+    ]) {
+      const r = await attempt(patch);
+      assert.equal(r.status, 400, `${what}: ${r.text}`);
+      assert.equal(r.json.error.code, 'invalid', what);
+    }
+    // The name is checked against the rules draft saved with it: a deeper heading of that name is refused, a `##` one is its section.
+    const deeper = await attempt({ custom: [step] }, `${back.rules.raw}\n### Extra\n\nnot a step section\n`);
+    assert.equal(deeper.status, 400, deeper.text);
+    assert.match(deeper.text, /not a step section/);
+    const ok = await attempt({ custom: [step] }, `${back.rules.raw}\n## Extra\n\nthe step\n`);
+    assert.equal(ok.status, 200, ok.text);
+    // Put the machine config and rules back as they were.
+    const now = (await api(ui, 'GET', '/api/machine/settings')).json;
+    const restore = structuredClone(now.config.model);
+    restore.steps = s.config.model.steps ?? null;
+    const r2 = await api(ui, 'PUT', '/api/machine/settings', { body: { files: [{ kind: 'config', model: restore, baseHash: now.config.hash }, { kind: 'rules', text: s.rules.raw, baseHash: now.rules.hash }] } });
+    assert.equal(r2.status, 200, r2.text);
   });
 
   test('a project\'s machine view: commands, what was detected, the terminal state', async () => {

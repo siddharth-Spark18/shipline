@@ -480,7 +480,7 @@ describe('migrateManifest: a version 2 (nine-step) manifest becomes version 3', 
 
   test('a skip reason stays on the step it belonged to; a retired step\'s reason is dropped', () => {
     const m = migrateManifest(old([D, ['skipped', 'tiny'], ['skipped', 'obvious'], C, P, P, P, P, P]));
-    assert.deepEqual(m.steps.find((s) => s.id === 'plan'), { id: 'plan', status: 'skipped', reason: 'obvious', updated: '2026-01-03T00:00:00.000Z' });
+    assert.deepEqual(m.steps.find((s) => s.id === 'plan'), { id: 'plan', name: 'Plan', status: 'skipped', reason: 'obvious', updated: '2026-01-03T00:00:00.000Z', mode: 'run' });
     assert.equal(JSON.stringify(m).includes('tiny'), false);
   });
 
@@ -517,7 +517,7 @@ describe('migrateManifest: a version 2 (nine-step) manifest becomes version 3', 
     writeFileSync(file, JSON.stringify(m, null, 2));
     const st = stage(dir, ['status'], s);
     assert.equal(st.code, 0, st.stderr);
-    assert.match(st.stdout, /^\[x\] understand\n\[x\] plan\n\[>\] build\n\[ \] verify\n\[ \] pr\n\[ \] followup$/m);
+    assert.match(st.stdout, /^\[x\] Understand \[understand\]\n\[x\] Plan \[plan\]\n\[>\] Build \[build\]\n\[ \] Verify \[verify\]\n\[ \] Commit & PR \[pr\]\n\[ \] PR follow-up \[followup\]$/m);
     assert.match(st.stdout, /Current step: Build \[build\]/);
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).version, 2, 'reading does not rewrite it');
     assert.equal(step(s, 'verify').code, 0);
@@ -525,5 +525,246 @@ describe('migrateManifest: a version 2 (nine-step) manifest becomes version 3', 
     assert.equal(stage(dir, ['finish'], s).code, 0);
     assert.equal(manifestOf(slug).complete, true);
     assert.equal(stage(dir, ['status', '--all']).code, 0);
+  });
+});
+
+// ---------- the customizable flow: config.yml `steps:`, per-task step lists ----------
+
+describe('customizable flow', () => {
+  const configFile = () => path.join(dir, '.shipline', 'config.yml');
+  const rulesFile = () => path.join(dir, RULES);
+  // Replaces the shipped `steps:` block of config.yml with `block` (a `steps:` text) while `fn` runs.
+  function withSteps(block, fn, { rules } = {}) {
+    const cfg = readFileSync(configFile(), 'utf8');
+    const rl = readFileSync(rulesFile(), 'utf8');
+    const start = cfg.indexOf('\nsteps:');
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    assert.ok(start > 0 && end > start, 'the shipped config.yml has a steps: block');
+    writeFileSync(configFile(), cfg.slice(0, start + 1) + block + cfg.slice(end));
+    if (rules !== undefined) writeFileSync(rulesFile(), rl + rules);
+    try {
+      return fn();
+    } finally {
+      writeFileSync(configFile(), cfg);
+      writeFileSync(rulesFile(), rl);
+    }
+  }
+  const DESIGN = 'steps:\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n';
+
+  test('the shipped config.yml has the default steps: key and the manifest of a default task lists names, modes and the passes', () => {
+    assert.match(readFileSync(configFile(), 'utf8'), /^steps:\n {2}# .*\n {2}plan_review: off\n/m);
+    const { slug } = task();
+    const m = manifestOf(slug);
+    assert.deepEqual(m.steps.map((s) => s.name), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.ok(m.steps.every((s) => s.mode === 'run' && !s.custom));
+    assert.deepEqual(m.passes, { plan_review: { mode: 'off' }, security_review: { mode: 'off' } });
+    assert.equal(m.agents, undefined);
+  });
+
+  test('start copies the flow into the manifest: custom steps in place with their fields, "n of N", names in the status', () => {
+    withSteps(`${DESIGN}      agent: design-agent\n`, () => {
+      const { s, slug, r } = task();
+      const m = manifestOf(slug);
+      assert.deepEqual(m.steps.map((x) => x.id), ['understand', 'plan', 'design-review', 'build', 'verify', 'pr', 'followup']);
+      assert.deepEqual(m.steps[2], { id: 'design-review', name: 'Design review', status: 'pending', updated: m.steps[2].updated, custom: true, mode: 'run', document: null, agent: 'design-agent' });
+      assert.match(r.stdout, /Current step: Understand \[understand\] \(1 of 7\)/);
+      const st = stage(dir, ['status'], s);
+      assert.match(st.stdout, /^\[ \] Design review \[design-review\]$/m);
+      assert.equal(step(s, 'plan').code, 0);
+      assert.match(stage(dir, ['status', '--verbose'], s).stdout, /Current step: Plan \[plan\] \(2 of 7\)/);
+    });
+  });
+
+  test('a task keeps the flow it started with: editing config.yml afterwards changes nothing for it', () => {
+    let started;
+    withSteps(DESIGN, () => {
+      started = task();
+    });
+    const m = manifestOf(started.slug);
+    assert.equal(m.steps.length, 7);
+    const st = stage(dir, ['status', '--verbose'], started.s);
+    assert.match(st.stdout, /\(1 of 7\)/);
+    assert.match(st.stdout, /Design review \[design-review\]/);
+    assert.equal(manifestOf(task().slug).steps.length, 6, 'a new task follows the config as it is now');
+  });
+
+  test('moving through a custom step: `step <id>` goes to it, refuses to jump past it while pending, and it can be skipped with a reason', () => {
+    withSteps(DESIGN, () => {
+      const { s, slug } = task();
+      assert.equal(step(s, 'plan').code, 0);
+      const jump = step(s, 'build');
+      assert.equal(jump.code, 1);
+      assert.match(jump.stderr, /design-review is still pending/);
+      assert.equal(step(s, 'design-review').code, 0);
+      assert.deepEqual(statuses(slug), ['done', 'done', 'current', 'pending', 'pending', 'pending', 'pending']);
+      const skip = step(s, 'design-review', '--skip', 'no design change');
+      assert.equal(skip.code, 0, skip.stderr);
+      assert.deepEqual(statuses(slug), ['done', 'done', 'skipped', 'current', 'pending', 'pending', 'pending']);
+      assert.match(step(s, 'nowhere').stderr, /unknown step "nowhere"\. The steps are: understand, plan, design-review, build/);
+      assert.match(stage(dir, ['step'], s).stderr, /usage: step <id>.*The steps are: understand, plan, design-review, build, verify, pr, followup\./);
+    });
+  });
+
+  test('the locks stay: understand can\'t be skipped; a custom step can be skipped; finish skips what is left', () => {
+    withSteps(DESIGN, () => {
+      const { s, slug } = task();
+      const r = step(s, 'understand', '--skip', 'x');
+      assert.equal(r.code, 1);
+      assert.match(r.stderr, /understand always runs/);
+      assert.equal(step(s, 'design-review', '--skip', 'not needed').code, 0);
+      assert.equal(manifestOf(slug).steps.find((x) => x.id === 'design-review').status, 'skipped');
+      assert.equal(stage(dir, ['finish'], s).code, 0);
+      assert.equal(manifestOf(slug).complete, true);
+    });
+  });
+
+  test('a custom step prints its rules.md section, its agent and the skills that exist; a missing section says so', () => {
+    const personal = path.join(dir, '..', `personal-${Date.now()}`);
+    mkdirSync(path.join(personal, 'skills', 'house-style'), { recursive: true });
+    writeFileSync(path.join(personal, 'skills', 'house-style', 'SKILL.md'), '---\nname: house-style\n---\n');
+    mkdirSync(path.join(dir, '.claude', 'skills', 'repo-skill'), { recursive: true });
+    writeFileSync(path.join(dir, '.claude', 'skills', 'repo-skill', 'SKILL.md'), '---\nname: repo-skill\n---\n');
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = personal;
+    try {
+      withSteps(
+        `${DESIGN}      agent: design-agent\n  skills:\n    design-review: [house-style, repo-skill, ghost-skill]\n    plan: [repo-skill]\n`,
+        () => {
+          const { s } = task();
+          const none = step(s, 'plan');
+          assert.equal(none.code, 0);
+          assert.match(none.stdout, /Skills to use at this step: repo-skill$/m);
+          const r = step(s, 'design-review');
+          assert.match(r.stdout, /Now at Design review\./);
+          assert.match(r.stdout, /Current step: Design review \[design-review\] \(3 of 7\)/);
+          assert.match(r.stdout, /No guidance written for this step yet: ask the developer what it should do\./);
+          assert.match(r.stdout, /Agents:\n {2}- Design review: the agent `design-agent` \(your own agent; if it isn't installed here, do the step yourself\)\./);
+          assert.match(r.stdout, /Skills to use at this step: house-style, repo-skill\n/, 'only skills that exist, personal first');
+          assert.ok(!r.stdout.includes('ghost-skill'));
+          assert.ok(!r.stdout.includes('undefined'));
+        },
+      );
+      withSteps(
+        DESIGN,
+        () => {
+          const { s } = task();
+          step(s, 'plan');
+          const r = step(s, 'design-review');
+          assert.match(r.stdout, /Check the mockups against the design system\./);
+          assert.ok(!r.stdout.includes('No guidance written'));
+        },
+        { rules: '\n## Design review\n\nCheck the mockups against the design system.\n\n### Detail\n\nmore\n' },
+      );
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+      rmSync(personal, { recursive: true, force: true });
+      rmSync(path.join(dir, '.claude', 'skills', 'repo-skill'), { recursive: true, force: true });
+    }
+  });
+
+  test('a step set to ask tells Claude to ask first and to skip with the existing form; the last step finishes instead', () => {
+    withSteps('steps:\n  followup: ask\n  custom:\n    - id: changelog\n      name: Changelog\n      after: verify\n      mode: ask\n', () => {
+      const { s } = task();
+      for (const id of ['plan', 'build', 'verify']) step(s, id);
+      const r = step(s, 'changelog');
+      assert.match(r.stdout, /This step is set to ask: before doing it, ask the developer with AskUserQuestion: "Do the Changelog step now\?" \(options "Yes" and "Skip it"\)\. On "Skip it", run `node \.shipline\/bin\/stage\.mjs step changelog --skip "Skipped by the developer"`\./);
+      step(s, 'pr');
+      const f = step(s, 'followup');
+      assert.match(f.stdout, /"Do the PR follow-up step now\?"/);
+      assert.match(f.stdout, /On "Skip it", run `node \.shipline\/bin\/stage\.mjs finish`\./);
+      assert.ok(!/followup --skip/.test(f.stdout), 'the last step has no next step to hand over to');
+    });
+  });
+
+  test('PR follow-up off: the task has no followup step, pr says to finish, finish works and logs the last step', () => {
+    withSteps('steps:\n  followup: off\n', () => {
+      const { s, slug } = task();
+      assert.deepEqual(manifestOf(slug).steps.map((x) => x.id), ['understand', 'plan', 'build', 'verify', 'pr']);
+      for (const id of ['plan', 'build', 'verify']) step(s, id);
+      const pr = step(s, 'pr');
+      assert.match(pr.stdout, /\(5 of 5\)/);
+      assert.match(pr.stdout, /PR follow-up is off: run `node \.shipline\/bin\/stage\.mjs finish` after the PR is open\./);
+      assert.match(step(s, 'followup').stderr, /unknown step "followup"\. The steps are: understand, plan, build, verify, pr\./);
+      assert.equal(stage(dir, ['finish'], s).code, 0);
+      const m = manifestOf(slug);
+      assert.equal(m.complete, true);
+      assert.equal(m.step_log.at(-1).step, 'pr');
+      assert.equal(m.step_log.at(-1).event, 'finish');
+    });
+  });
+
+  test('an invalid steps: gives the default flow and start prints the errors; the task is still started', () => {
+    withSteps('steps:\n  followup: maybe\n  custom:\n    - id: plan\n      name: Dupe\n      after: build\n', () => {
+      const { slug, r } = task();
+      assert.deepEqual(manifestOf(slug).steps.map((x) => x.id), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+      assert.match(r.stdout, /The `steps:` in config\.yml is not valid, so the default flow is used:/);
+      assert.match(r.stdout, /steps\.followup: must be run, ask, off/);
+      assert.match(r.stdout, /steps\.custom\[0\]\.id: "plan" is reserved/);
+    });
+  });
+
+  test('Plan review and Security review: nothing when off, the run text when on, the ask text when ask; the agent lines carry the contract', () => {
+    const planStdout = (block) => {
+      let out;
+      withSteps(block, () => {
+        const { s } = task();
+        out = step(s, 'plan').stdout;
+      });
+      return out;
+    };
+    const verifyStdout = (block) => {
+      let out;
+      withSteps(block, () => {
+        const { s } = task();
+        step(s, 'plan');
+        step(s, 'build');
+        out = step(s, 'verify').stdout;
+      });
+      return out;
+    };
+    const off = planStdout('steps:\n  plan_review: off\n');
+    assert.ok(!/Plan review/.test(off));
+    assert.match(off, /Agents:\n {2}- Plan: .*\n {2}- QA, writing the test cases after the plan is approved: /);
+    const run = planStdout('steps:\n  plan_review: run\n');
+    assert.match(run, /Plan review is on: before asking for approval, give the plan path and the brief path, and nothing else, to the plan review agent/);
+    assert.match(run, /- Plan review: no agent is installed here for this; do it yourself \(follow `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`\)\./);
+    const ask = planStdout('steps:\n  plan_review: ask\n  agents:\n    plan_review: my-reviewer\n');
+    assert.match(ask, /Plan review is set to ask: ask the developer "Run a plan review before approval\?" \(AskUserQuestion, options "Yes" and "Skip it"\)/);
+    assert.match(ask, /- Plan review: the agent `my-reviewer` \(your own agent; if it isn't installed here, do this yourself\)\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`/);
+    const vOff = verifyStdout('steps:\n  security_review: off\n');
+    assert.ok(!/Security review/.test(vOff));
+    assert.match(vOff, /- QA, running the test cases: the agent `qa-bug-hunter`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/qa\.md`: its output must follow it\./);
+    assert.match(vOff, /- Code review: the agent `reviewer`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/review\.md`/);
+    const vRun = verifyStdout('steps:\n  security_review: run\n  agents:\n    qa: qa-bug-hunter\n');
+    assert.match(vRun, /Security review is on: in parallel with QA and the code review/);
+    assert.match(vRun, /- QA, running the test cases: the agent `qa-bug-hunter` \(your own agent; if it isn't installed here, use Shipline's `qa-bug-hunter` instead\)/);
+    assert.match(vRun, /- Security review: no agent is installed here for this/);
+    const vAsk = verifyStdout('steps:\n  security_review: ask\n');
+    assert.match(vAsk, /Security review is set to ask: ask the developer "Run a security review now\?"/);
+  });
+
+  test('the passes and role agents are saved in the manifest at start', () => {
+    withSteps('steps:\n  plan_review: run\n  security_review: ask\n  agents:\n    plan: my-planner\n    security_review: sec\n', () => {
+      const m = manifestOf(task().slug);
+      assert.deepEqual(m.passes, { plan_review: { mode: 'run' }, security_review: { mode: 'ask', agent: 'sec' } });
+      assert.deepEqual(m.agents, { plan: 'my-planner' });
+    });
+  });
+
+  test('a version 3 manifest written without names gets them from the built-in steps when read', () => {
+    const { s, slug } = task();
+    const file = path.join(storeOf(dir), 'tasks', slug, 'manifest.json');
+    const m = manifestOf(slug);
+    for (const x of m.steps) {
+      delete x.name;
+      delete x.mode;
+    }
+    writeFileSync(file, JSON.stringify(m, null, 2));
+    const st = stage(dir, ['status'], s);
+    assert.match(st.stdout, /^\[>\] Understand \[understand\]$/m);
+    assert.match(st.stdout, /^\[ \] Commit & PR \[pr\]$/m);
+    assert.equal(step(s, 'plan').code, 0);
+    assert.equal(manifestOf(slug).steps[1].name, 'Plan');
   });
 });

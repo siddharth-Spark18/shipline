@@ -35,7 +35,7 @@ test('a new session on the branch of exactly one open task is bound to it and to
   const lines = ctx.split('\n');
   assert.equal(lines[0], 'Shipline is installed. Session id: fresh (stage commands read $SHIPLINE_SESSION, or pass --session fresh).');
   assert.equal(lines[1], 'Security rules: `.claude/skills/shipline-workflow/security/core.md`. The builder and the reviewer read them.');
-  assert.equal(lines[2], 'Shipline: continuing task LL-12-add-export (feat), current step "plan". Run: node .shipline/bin/stage.mjs status');
+  assert.equal(lines[2], 'Shipline: continuing task LL-12-add-export (feat), current step "Plan" (`plan`). Run: node .shipline/bin/stage.mjs status');
   assert.match(lines[3], /^Another Claude session \(s1\) was working on this task \d+ min ago\. Both sessions now see it; avoid editing the same files\.$/);
   assert.equal(lines.length, 4);
   const state = JSON.parse(readFileSync(path.join(storeOf(dir), 'state', 'fresh.json'), 'utf8'));
@@ -69,8 +69,8 @@ test('an odd session id and a branch no task uses: the list of unfinished tasks 
     const ctx = r.json.hookSpecificOutput.additionalContext;
     assert.match(ctx, /Session id: x_y_z /);
     assert.match(ctx, /^Unfinished Shipline tasks \(offer to resume; if several, list them and ask which\):$/m);
-    assert.match(ctx, /^- fix-crash \[fix\]: nothing done yet, current step: understand \(0d ago\)$/m);
-    assert.match(ctx, /^- LL-12-add-export \[feat\]: understand done, current step: plan \(0d ago\)$/m);
+    assert.match(ctx, /^- fix-crash \[fix\]: nothing done yet, current step: Understand \(understand\) \(0d ago\)$/m);
+    assert.match(ctx, /^- LL-12-add-export \[feat\]: understand done, current step: Plan \(plan\) \(0d ago\)$/m);
     assert.ok(!ctx.includes('done-already'), 'a finished task is not listed');
     assert.ok(!ctx.includes('matches the current git branch'));
     assert.ok(ctx.includes('To resume: node .shipline/bin/stage.mjs resume <task folder>'));

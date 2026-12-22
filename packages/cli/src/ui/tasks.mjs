@@ -475,13 +475,19 @@ export function makeTaskView(app) {
             const def = STEPS.find((d) => d.id === s.id);
             const step = {
               id: s.id,
-              name: def ? def.name : s.id,
+              name: typeof s.name === 'string' && s.name ? s.name : def ? def.name : s.id,
               status: s.status,
               document: def ? def.document : null,
             };
+            if (s.custom === true) step.custom = true;
+            if (s.mode === 'ask') step.mode = 'ask';
+            if (typeof s.agent === 'string' && s.agent) step.agent = s.agent;
+            if (Array.isArray(s.skills) && s.skills.length)
+              step.skills = s.skills.filter((n) => typeof n === 'string');
             if (s.reason) step.reason = s.reason;
             return step;
           }),
+      passes: passesView(m.passes),
       answers: answersView(m.answers),
       followup: followupView(m.followup),
       files: taskFiles(t.dir, root, m),
@@ -503,6 +509,21 @@ export function makeTaskView(app) {
     }
     return view;
   };
+}
+
+// manifest.passes -> { plan_review, security_review }, each { mode: run | ask | off, agent? }; null for a task started before
+// the passes existed.
+function passesView(p) {
+  if (!p || typeof p !== 'object') return null;
+  const out = {};
+  for (const k of ['plan_review', 'security_review']) {
+    const r = p[k];
+    if (r && typeof r === 'object' && ['run', 'ask', 'off'].includes(r.mode)) {
+      out[k] = { mode: r.mode };
+      if (typeof r.agent === 'string' && r.agent) out[k].agent = r.agent;
+    }
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 // manifest.answers -> { plan?, commit?, push_mode?, push? }, each { answer, at }, with only well-formed records. The push
@@ -549,7 +570,7 @@ export function finishTaskFromUi(app, dir, { pr } = {}) {
   // The step log (3.1 templates; older ones have no helper): a finish with no session, done by the UI server.
   if (typeof lib.logStepEvent === 'function')
     lib.logStepEvent(m, {
-      step: 'followup',
+      step: m.steps.length ? m.steps[m.steps.length - 1].id : 'followup',
       event: 'finish',
       at,
       session: null,

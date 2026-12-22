@@ -60,7 +60,7 @@ describe('branchPatternError', () => {
 
 describe('known fields and layout', () => {
   test('KNOWN_FIELDS lists the form fields: commands, guardrails, skills, the branch pattern and the stale days', () => {
-    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir']);
+    assert.deepEqual(KNOWN_FIELDS.config.top, ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir', 'steps']);
     assert.deepEqual(KNOWN_FIELDS.config.rails, RAIL_IDS);
     assert.deepEqual(KNOWN_FIELDS.config.rails_commands, ['deploy', 'migrate', 'install_packages']);
     assert.deepEqual(KNOWN_FIELDS.config.scope_check, ['enabled', 'sensitive_extra']);
@@ -156,6 +156,52 @@ describe('guardrails', () => {
     assert.match(out, /^ {2}- '\*\*\/\*\.tf'$/m, 'unchanged items keep their quoting');
     assert.match(out, /^ {2}- composer\.lock\n {2}- secrets\/\*\*\n\n# `stage\.mjs check`/m);
     assert.match(out, /^ {2}# Edits to \.claude[^\n]*\n {2}agent_config: off$/m, 'the comment above each rail is kept');
+    assert.deepEqual(validateConfig(back), []);
+  });
+});
+
+describe('steps', () => {
+  const withSteps = (steps, opts) => validateConfig({ ...baseConfig(), steps }, opts);
+  const step = (extra = {}) => ({ id: 'design-review', name: 'Design review', after: 'plan', mode: 'run', ...extra });
+
+  test('the shipped steps: key is valid and is the default flow', () => {
+    const steps = baseConfig().steps;
+    assert.deepEqual(steps, { plan_review: 'off', security_review: 'off', followup: 'run', agents: null, skills: null, custom: [] });
+    assert.deepEqual(withSteps(steps), []);
+    assert.deepEqual(withSteps(undefined), []);
+  });
+
+  test('a full flow passes; every kind of mistake is an error at its own path', () => {
+    assert.deepEqual(withSteps({ plan_review: 'ask', security_review: 'run', followup: 'off', agents: { qa: 'mine', plan: 'shipline:planner' }, skills: { build: ['a'], 'design-review': ['b'] }, custom: [step()] }), []);
+    const path = (steps, opts) => paths(errorsOnly(withSteps(steps, opts)));
+    assert.deepEqual(path({ followup: 'sometimes' }), ['steps.followup']);
+    assert.deepEqual(path({ custom: [step({ id: 'plan' })] }), ['steps.custom[0].id']);
+    assert.deepEqual(path({ custom: [step({ name: 'Build' })] }), ['steps.custom[0].name']);
+    assert.deepEqual(path({ custom: [step({ after: 'followup' })] }), ['steps.custom[0].after']);
+    assert.deepEqual(path({ agents: { plan: 'shipline:nope' } }), ['steps.agents.plan']);
+    assert.deepEqual(path({ skills: { plan: ['../x'] } }), ['steps.skills.plan[0]']);
+    assert.deepEqual(path('on'), ['steps']);
+  });
+
+  test('a custom step name is checked against the rules text when it is given', () => {
+    const rules = '# Shipline rules\n\n## Plan\n\n### Design review\n';
+    assert.deepEqual(paths(errorsOnly(withSteps({ custom: [step()] }, { rulesText: rules }))), ['steps.custom[0].name']);
+    assert.deepEqual(errorsOnly(withSteps({ custom: [step()] }, { rulesText: '# Shipline rules\n\n## Design review\n' })), []);
+    assert.deepEqual(errorsOnly(withSteps({ custom: [step()] })), []);
+  });
+
+  test('a line break in a name is an error', () => {
+    assert.ok(errorsOnly(withSteps({ custom: [step({ name: 'a\nb' })] })).length > 0);
+  });
+
+  test('a saved flow keeps its place in the shipped layout and reads back', () => {
+    const model = { ...baseConfig(), steps: { plan_review: 'ask', security_review: 'off', followup: 'ask', agents: { qa: 'mine' }, skills: { plan: ['a', 'b'] }, custom: [step({ agent: 'my-agent' })] } };
+    const text = emitConfig(model, { layout: configLayout(), raw: '' });
+    assert.match(text, /\nskills: \[\]\n\n# The flow of a task[^]*?\nsteps:\n {2}# An independent reviewer[^\n]*\n {2}plan_review: ask\n[^]*\n {2}followup: ask\n[^]*\n {2}custom:\n {4}- id: design-review\n {6}name: Design review\n {6}after: plan\n {6}mode: run\n {6}agent: my-agent\n\n# Guardrails:/);
+    const back = parseYaml(text);
+    assert.deepEqual(back.steps.custom, [step({ agent: 'my-agent' })]);
+    assert.deepEqual(back.steps.agents, { qa: 'mine' });
+    assert.deepEqual(back.steps.skills, { plan: ['a', 'b'] });
     assert.deepEqual(validateConfig(back), []);
   });
 });

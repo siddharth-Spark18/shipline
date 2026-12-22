@@ -82,6 +82,15 @@ export function readTasks(root) {
       updated: ms(m.task.updated),
       complete: m.complete === true,
       abandoned: isObj(m.abandoned),
+      // The task's own steps, in its order, with their names (custom steps have ids of their own).
+      stepOrder: m.steps.filter((s) => isObj(s) && typeof s.id === 'string').map((s) => s.id),
+      stepNames: Object.fromEntries(
+        m.steps
+          .filter(
+            (s) => isObj(s) && typeof s.id === 'string' && typeof s.name === 'string' && s.name,
+          )
+          .map((s) => [s.id, s.name]),
+      ),
       stepLog,
       sessions: [...sessions],
       bound: [...bound],

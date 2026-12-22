@@ -1,8 +1,5 @@
 import type { StepStatus, TaskAnswers, TaskStep } from '@/lib/types';
 
-/** The six steps of the standard path, in order (the ids `stage.mjs step` takes). */
-export const STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup'] as const;
-
 export const STATUS_LABEL: Record<StepStatus, string> = {
   pending: 'Pending',
   current: 'Current',

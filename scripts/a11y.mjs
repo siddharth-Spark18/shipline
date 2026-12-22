@@ -1443,14 +1443,33 @@ function scenarios(ctx) {
         inCheckout: true,
       });
       s.chatId = r.id;
-      await api.waitFor(async () => {
+      const taskDir = await api.waitFor(async () => {
         const c = await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`);
         return c.chat.task_dir || null;
       });
+      // A custom step in the task's own flow (as `stage.mjs start` copies it from config.yml): marked "Custom", set to ask,
+      // with an agent and skills on its row.
+      const file = path.join(taskDir, 'manifest.json');
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      if (!manifest.steps.some((x) => x.id === 'design-review')) {
+        const at = manifest.steps.findIndex((x) => x.id === 'plan') + 1;
+        manifest.steps.splice(at, 0, {
+          id: 'design-review',
+          name: 'Design review',
+          status: 'pending',
+          updated: new Date().toISOString(),
+          custom: true,
+          mode: 'ask',
+          agent: 'design-agent',
+          skills: ['house-style'],
+          document: null,
+        });
+        writeFileSync(file, JSON.stringify(manifest, null, 2));
+      }
     },
     states: [
       {
-        name: 'task panel: compact card (the Overview with the task block), Claude working',
+        name: 'task panel: compact card (the Overview with the task block), a custom step with its agent and skills, Claude working',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
           await page.waitForSelector('[aria-current="step"]');
@@ -1991,6 +2010,32 @@ function scenarios(ctx) {
           await settle(page, 300);
         },
       },
+      ...[
+        ['the Steps tab of Workflow (1440px; phone)', null, true],
+        ['the Steps tab of Workflow with the Plan row expanded (1440px)', 'Plan', false],
+        ['the Steps tab of Workflow with a new custom step, unnamed, and its error (1440px)', 'add', false],
+      ].map(([title, open, phone]) => ({
+        name: `settings, ${title}`,
+        phone,
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, '#/settings/workflow');
+          await page
+            .getByRole('group', { name: 'Workflow file' })
+            .getByRole('button', { name: 'Steps' })
+            .click({ timeout: 15_000 });
+          await page.getByRole('list', { name: 'Steps of a task' }).waitFor({ timeout: 15_000 });
+          if (open === 'add') {
+            await page.getByRole('button', { name: 'Add step' }).first().click();
+            await page.getByText('Name the step first.').waitFor({ timeout: 15_000 });
+          } else if (open) {
+            await page.getByRole('button', { name: new RegExp(`^${open} Always runs`) }).click();
+            await page.getByLabel('Agent that drafts the plan').waitFor({ timeout: 15_000 });
+          }
+          await settle(page, 300);
+        },
+      })),
       {
         name: 'settings, the Rules tab of Workflow with the merged-rules notice (1440px; phone)',
         phone: true,

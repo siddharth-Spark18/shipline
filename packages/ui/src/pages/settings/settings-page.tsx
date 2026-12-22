@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { finalizeIds, guidanceChanged, hasFlowErrors, validateSteps } from '@/lib/flow';
 import { toast } from 'sonner';
 import { AccountsList } from '@/components/accounts-list';
 import { DiffView } from '@/components/diff-view';
@@ -79,6 +80,7 @@ import { GuardrailsSection } from '@/pages/setup/guardrails-section';
 import { AboutDiagnostics } from '@/pages/setup/maintenance-page';
 import { PhoneAccess } from '@/pages/setup/phone-access';
 import { Segmented, SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
+import { StepsEditor } from '@/pages/settings/steps-editor';
 import { isError, previewHasErrors } from '@/pages/setup/save-dialog';
 
 /** One section of Settings: its title and description (the page heading), then its groups, in the one 560px column. */
@@ -305,20 +307,27 @@ function ChangedDot() {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The config.yml keys the Guardrails tab edits (the Config tab edits the rest). */
+/** The config.yml keys the Guardrails tab edits, and the one the Steps tab edits (the Tasks & plans tab edits the rest). */
 const GUARDRAIL_KEYS = ['rails', 'rails_commands', 'protected_paths', 'scope_check'];
+const STEPS_KEYS = ['steps'];
 
-/** Whether the draft differs from the saved config in the guardrail keys (`guard`) or in the others. */
-function configChanged(draft: ConfigModel | null, saved: ConfigModel | null, guard: boolean) {
+/** Whether the draft differs from the saved config in the keys of one tab. */
+function configChanged(
+  draft: ConfigModel | null,
+  saved: ConfigModel | null,
+  tab: 'config' | 'guardrails' | 'steps',
+) {
   if (!draft || !saved) return false;
   const a = draft as Record<string, unknown>;
   const b = saved as Record<string, unknown>;
+  const owner = (k: string) =>
+    GUARDRAIL_KEYS.includes(k) ? 'guardrails' : STEPS_KEYS.includes(k) ? 'steps' : 'config';
   return [...new Set([...Object.keys(a), ...Object.keys(b)])]
-    .filter((k) => GUARDRAIL_KEYS.includes(k) === guard)
+    .filter((k) => owner(k) === tab)
     .some((k) => !same(a[k], b[k]));
 }
 
-type WorkflowTab = 'config' | 'guardrails' | 'rules';
+type WorkflowTab = 'config' | 'steps' | 'guardrails' | 'rules';
 
 /**
  * Workflow: the one config.yml and rules.md the app applies to every repo, with the Guardrails (the same config.yml) as a third
@@ -380,8 +389,13 @@ function RulesAndConfig({
   }, [dirty, onDirtyChange]);
 
   const ask = useMutation({
-    mutationFn: () => api.previewMachineSettings(entries),
-    onSuccess: (preview) => setReview({ entries, preview }),
+    mutationFn: async () => {
+      // A new custom step gets its id now, made once from its name; the draft keeps the temporary one until the save.
+      const final = config ? { ...config, steps: finalizeIds(config.steps) } : config;
+      const files = entries.map((e) => (e.kind === 'config' && final ? { ...e, model: final } : e));
+      return { files, preview: await api.previewMachineSettings(files) };
+    },
+    onSuccess: ({ files, preview }) => setReview({ entries: files, preview }),
     onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't prepare the changes"),
   });
   const save = useMutation({
@@ -425,8 +439,14 @@ function RulesAndConfig({
     setRules(settings.data?.rules.raw ?? '');
     setDiscarded((n) => n + 1);
   };
-  const configDirty = configChanged(config, settings.data.config.model ?? null, false);
-  const guardDirty = configChanged(config, settings.data.config.model ?? null, true);
+  const savedModel = settings.data.config.model ?? null;
+  const configDirty = configChanged(config, savedModel, 'config');
+  const guardDirty = configChanged(config, savedModel, 'guardrails');
+  const stepsDirty =
+    configChanged(config, savedModel, 'steps') ||
+    guidanceChanged(settings.data.rules.raw ?? '', rules, savedModel?.steps, config?.steps);
+  const stepErrors = validateSteps(config?.steps, rules);
+  const stepsBlocked = hasFlowErrors(stepErrors);
   const rulesDirty = rules !== (settings.data.rules.raw ?? '');
 
   return (
@@ -442,6 +462,15 @@ function RulesAndConfig({
               <>
                 Tasks &amp; plans
                 {configDirty && <ChangedDot />}
+              </>
+            ),
+          },
+          {
+            value: 'steps',
+            label: (
+              <>
+                Steps
+                {stepsDirty && <ChangedDot />}
               </>
             ),
           },
@@ -467,6 +496,14 @@ function RulesAndConfig({
       />
       {file === 'config' && (
         <ConfigForm file={settings.data.config} model={config} onChange={setConfig} globalOnly />
+      )}
+      {file === 'steps' && (
+        <StepsEditor
+          model={config}
+          rules={rules}
+          onModelChange={setConfig}
+          onRulesChange={setRules}
+        />
       )}
       {file === 'guardrails' && (
         <GuardrailsSection
@@ -514,7 +551,14 @@ function RulesAndConfig({
           <SaveBar
             dirtyCount={entries.length}
             saving={ask.isPending}
-            onSave={() => ask.mutate()}
+            onSave={() => {
+              if (stepsBlocked) {
+                setFile('steps');
+                toast.error('Fix the steps marked on the Steps tab first.');
+                return;
+              }
+              ask.mutate();
+            }}
             onDiscard={discard}
           />,
           saveSlot,

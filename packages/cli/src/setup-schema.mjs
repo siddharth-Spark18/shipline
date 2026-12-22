@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateFlow } from '../templates/shipline/bin/lib.mjs';
 
 const TEMPLATES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'shipline');
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -25,7 +26,7 @@ export function lineBreakErrors(value, p, out) {
 // Keys the form edits. Anything else in a file is shown as "other fields (kept)".
 export const KNOWN_FIELDS = {
   config: {
-    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir'],
+    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir', 'steps'],
     commands: ['test', 'lint', 'build', 'dev'],
     rails: ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'],
     rails_commands: ['deploy', 'migrate', 'install_packages'],
@@ -76,8 +77,9 @@ export function branchPatternError(value) {
 }
 
 // opts.skills: names of the folders in .claude/skills (omit to skip the missing-folder warning).
+// opts.rulesText: the rules.md text (omit to skip the check of custom step names against its headings).
 // Returns [{ path, message }]. Warnings carry severity: 'warning'; everything else is an error.
-export function validateConfig(model, { skills = null } = {}) {
+export function validateConfig(model, { skills = null, rulesText = null } = {}) {
   const out = [];
   if (!isObj(model)) return [err('', 'config must be a map')];
 
@@ -108,6 +110,7 @@ export function validateConfig(model, { skills = null } = {}) {
       });
     }
   }
+  for (const e of validateFlow(model.steps, { rulesText }).errors) out.push(err(e.path, e.message));
   validateGuardrails(model, out);
   lineBreakErrors(model, '', out);
   return out;

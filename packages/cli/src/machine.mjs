@@ -34,7 +34,7 @@ import { mergeRules } from './rules-migration.mjs';
 import { detectCommands } from './detect-commands.mjs';
 import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
-import { pickCommands } from './install.mjs';
+import { pickCommands, shippedAgents } from './install.mjs';
 import { projectId, realRootOf } from './registry.mjs';
 import {
   machineConfigFile,
@@ -64,6 +64,7 @@ export function machinePaths() {
     security: path.join(dir, 'security'),
     rulesNotice: path.join(dir, 'rules-notice.json'),
     plugin: path.join(dir, 'plugin'),
+    contracts: path.join(dir, 'plugin', 'skills', 'shipline-workflow', 'contracts'),
     marketplace: dir,
     marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
     settings: path.join(dir, 'settings.json'),
@@ -93,7 +94,8 @@ function homeForRule() {
 // A text as it can sit inside a JS string or template literal of any quote style.
 const jsEscape = (t) => t.replace(/[\\'"`$]/g, (c) => `\\${c}`);
 
-const AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
+// Shipline's agents, read from the agent files the templates ship (so plan 4's agents join when their files exist).
+const AGENTS = shippedAgents();
 
 // The committed-repo wording of the templates' hook messages (run-hook.mjs, stage.mjs), which the app words for itself.
 const UPDATE_HINT =
@@ -106,6 +108,7 @@ const SETUP_RE =
 //   0. the hook messages' committed-repo wording ("Update the workflow from the Shipline desktop app...") -> app-side wording
 //   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run); `qa-run.mjs` likewise
 //      `.claude/skills/shipline-workflow/security/`    -> <machine>/security/
+//      `.claude/skills/shipline-workflow/contracts/`   -> <machine>/plugin/skills/shipline-workflow/contracts/ (the agents' contracts)
 //   2. `.claude/skills/shipline-workflow/rules.md`     -> <machine>/rules.md
 //   3. `.shipline/config.yml`                          -> <machine>/config.yml
 //   4. `.shipline/bin/` (and a bare `.shipline/bin`)    -> <machine>/bin/
@@ -130,6 +133,7 @@ export function renderMachineText(text, { code = false } = {}) {
   rep(/node \.shipline\/bin\/stage\.mjs/g, fit(shQuote(p.stage)));
   rep(/node \.shipline\/bin\/qa-run\.mjs/g, fit(shQuote(p.qaRun)));
   rep(/\.claude\/skills\/shipline-workflow\/security\//g, fit(`${p.security}/`));
+  rep(/\.claude\/skills\/shipline-workflow\/contracts\//g, fit(`${p.contracts}/`));
   rep(/\.claude\/skills\/shipline-workflow\/rules\.md/g, fit(p.rules));
   rep(/\.shipline\/config\.yml/g, fit(p.config));
   rep(/\.shipline\/bin\//g, fit(`${p.bin}/`));
@@ -148,6 +152,9 @@ export function renderMachineText(text, { code = false } = {}) {
   return out;
 }
 
+// "a, b and c".
+const listOf = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+
 // The CLAUDE.md block's text as a system prompt for chats: the block without its markers, worded for the machine setup.
 export function renderSystemPrompt() {
   let text = claudeMdSection()
@@ -158,7 +165,9 @@ export function renderSystemPrompt() {
   text = renderMachineText(text);
   return (
     text.trimEnd() +
-    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are `shipline:planner`, `shipline:builder`, `shipline:reviewer`, `shipline:qa-bug-hunter` and `shipline:wireframe-proposer`.\n' +
+    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are ' +
+      listOf(AGENTS.map((a) => `\`shipline:${a}\``)) +
+      '.\n' +
     '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n'
   );
 }

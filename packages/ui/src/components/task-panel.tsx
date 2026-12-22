@@ -355,7 +355,7 @@ function CurrentBlock({
 }
 
 /**
- * Vertical timeline of the six steps, read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
+ * Vertical timeline of the task's steps (the six built-in ones and any custom ones it started with), read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
  * with its reason); the current one carries a tinted block with its details. The dot of the current step beats while
  * Claude works and pulses in amber while it waits for an answer.
  */
@@ -424,6 +424,14 @@ export function StepTimeline({
                 >
                   {s.name}
                 </span>
+                {s.custom && (
+                  <Badge variant="outline" className="h-4 px-1.5 text-[11px] font-normal">
+                    Custom
+                  </Badge>
+                )}
+                {s.mode === 'ask' && s.status !== 'done' && (
+                  <span className="text-xs text-muted-foreground">asks first</span>
+                )}
                 {current && waiting ? (
                   <span className="rounded-full bg-enf-warn/15 px-2 text-[11.5px] font-semibold text-enf-warn">
                     Needs you
@@ -438,6 +446,16 @@ export function StepTimeline({
                   )
                 )}
               </div>
+              {(s.agent || (s.skills && s.skills.length > 0)) && (
+                <p className="text-xs text-muted-foreground">
+                  {[
+                    s.agent ? `Agent: ${s.agent.replace(/^shipline:/, '')}` : null,
+                    s.skills && s.skills.length ? `Skills: ${s.skills.join(', ')}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
               {current ? (
                 <CurrentBlock
                   task={task}

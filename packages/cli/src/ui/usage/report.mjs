@@ -1,7 +1,7 @@
 // Turns the index into what the Usage explorer, the task and session pages, the CSV and `shipline usage` show: rows for any
 // grouping, totals and a daily trend. Attribution (task, step) and the agent of every request and tool call are worked out
 // here, at query time, from the index and the task manifests. Node 20+, no dependencies.
-import { RETIRED_STEPS, STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
+import { RETIRED_STEPS, STEPS, STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
 import { branchAt, makeAttributor } from './attribute.mjs';
 import { costOf } from './prices.mjs';
 
@@ -465,11 +465,21 @@ function pushDays(trend, days, from, to) {
 
 // ---------- the task and session pages ----------
 
-// A retired step id (explore, test, review) ranks as the step that took it over.
-const stepRank = (s) => {
+// A step's rank in the task's own order (its manifest's steps, custom ones included). A retired step id (explore, test,
+// review) ranks as the step that took it over; an id the task doesn't have ranks after its steps.
+const stepRank = (s, order = STEP_IDS) => {
   if (s === NO_STEP) return 1e6;
   const id = Object.prototype.hasOwnProperty.call(RETIRED_STEPS, s) ? RETIRED_STEPS[s] : s;
-  return STEP_IDS.includes(id) ? STEP_IDS.indexOf(id) : 1000;
+  return order.includes(id) ? order.indexOf(id) : 1000;
+};
+
+// The name to show for a step id: the task's own name for it (a custom step), else the built-in step's name, else the id.
+const stepName = (task, id) => {
+  const own = task && task.stepNames && task.stepNames[id];
+  if (own) return own;
+  const mapped = Object.prototype.hasOwnProperty.call(RETIRED_STEPS, id) ? RETIRED_STEPS[id] : id;
+  const def = STEPS.find((d) => d.id === mapped);
+  return def ? def.name : id;
 };
 
 // The GET /api/usage/task body (without `indexing`): the task's header, its totals over all time, the three
@@ -490,17 +500,18 @@ export function taskSummary(prep, repoId, slug, { chatIdOf } = {}) {
       chatId: (chatIdOf && chatIdOf(repoId, slug)) || null,
     },
     totals: steps.totals,
-    byStep: steps.rows,
+    byStep: steps.rows.map((r) => ({ ...r, label: stepName(task, r.key) })),
     byAgent: table('agent').rows,
     byTool: table('tool').rows,
     steps: steps.rows
       .map((r) => ({
         step: r.key,
+        name: stepName(task, r.key),
         totals: r.totals,
         entryCount: r.requests + r.toolCalls,
         errors: r.errors,
       }))
-      .sort((a, b) => stepRank(a.step) - stepRank(b.step)),
+      .sort((a, b) => stepRank(a.step, task.stepOrder) - stepRank(b.step, task.stepOrder)),
   };
 }
 

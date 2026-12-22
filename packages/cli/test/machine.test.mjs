@@ -29,6 +29,8 @@ import {
   terminalApplied,
   touchMachineRepo,
 } from '../src/machine.mjs';
+import { shippedAgents } from '../src/install.mjs';
+import { SHIPLINE_AGENTS } from '../templates/shipline/bin/lib.mjs';
 
 const [major] = process.versions.node.split('.').map(Number);
 const skip = IS_WIN ? 'macOS only (sh wrappers)' : major < 22 ? 'Node 22+' : false;
@@ -411,5 +413,125 @@ describe('the machine setup: qa-run, security files, rules migration', { skip },
       assert.equal(readFileSync(p.rules, 'utf8'), '# my rules\n\n## Plan\n\n- mine\n');
       assert.equal(existsSync(p.rulesNotice), false);
     });
+  });
+});
+
+describe('the machine setup: the customizable flow', { skip }, () => {
+  let base;
+  let home;
+  let repo;
+  let savedHome;
+  const savedEnv = {};
+  const CONTRACTS = ['plan-review.md', 'plan.md', 'qa.md', 'review.md', 'security-review.md'];
+
+  before(() => {
+    base = tmpDir('shipline-machine-flow-');
+    for (const [k, v] of Object.entries({ GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: path.join(base, 'xdg') })) {
+      savedEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    writeFileSync(path.join(base, 'gitconfig'), '');
+    home = path.join(base, 'Application Support', 'Shipline');
+    mkdirSync(home, { recursive: true });
+    savedHome = process.env.SHIPLINE_HOME;
+    process.env.SHIPLINE_HOME = home;
+    repo = path.join(base, 'a repo');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'user.name', 'T');
+    git(repo, 'config', 'user.email', 't@example.com');
+    writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'init');
+  });
+  after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    process.env.SHIPLINE_HOME = savedHome;
+    removeDir(base);
+  });
+
+  test('the contracts are in the plugin, and every machine path named in the plugin\'s files exists', () => {
+    const p = materializeMachineSetup({ runtime: process.execPath });
+    const dir = path.join(p.plugin, 'skills', 'shipline-workflow', 'contracts');
+    assert.deepEqual(readdirSync(dir).sort(), CONTRACTS);
+    assert.equal(p.contracts, dir);
+    const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]));
+    const escaped = p.dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`${escaped}[A-Za-z0-9_./-]*`, 'g');
+    let checked = 0;
+    for (const file of walk(p.plugin)) {
+      const text = readFileSync(file, 'utf8');
+      for (const m of text.matchAll(re)) {
+        // A glob or a placeholder in the prose (`stack-*.md`, `<role>.md`) is not a path.
+        const found = m[0].replace(/[.,;:]+$/, '');
+        const after = text[m.index + m[0].length];
+        if (after === '*' || after === '<' || /\*|</.test(found)) continue;
+        if (/stack-$|\/stack-$/.test(found)) continue;
+        assert.ok(existsSync(found), `${path.relative(p.plugin, file)} names ${found}, which does not exist`);
+        checked++;
+      }
+    }
+    assert.ok(checked > 10, `checked ${checked} paths`);
+    // The agents point at their contracts in the plugin's own folder.
+    const planner = readFileSync(path.join(p.plugin, 'agents', 'planner.md'), 'utf8');
+    assert.ok(planner.includes(`${p.contracts}/plan.md`), planner);
+    assert.ok(!planner.includes('.claude/skills/shipline-workflow/contracts/'));
+  });
+
+  test('the names renderMachineText rewrites and the system prompt lists follow the agent files Shipline ships', () => {
+    const shipped = shippedAgents();
+    assert.deepEqual(shipped.slice(0, 4), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
+    for (const name of shipped) {
+      assert.equal(renderMachineTextOf(`the ${name} agent, \`${name}\``), `the shipline:${name} agent, \`shipline:${name}\``, name);
+      assert.ok(renderSystemPrompt().includes(`\`shipline:${name}\``), name);
+    }
+    // An agent plan 4 will ship but whose file doesn't exist yet is not rewritten, and is not listed.
+    for (const name of SHIPLINE_AGENTS.filter((n) => !shipped.includes(n))) {
+      assert.equal(renderMachineTextOf(`the ${name} agent, \`${name}\``), `the ${name} agent, \`${name}\``, name);
+      assert.ok(!renderSystemPrompt().includes(`shipline:${name}`), name);
+    }
+  });
+
+  test('the contracts folder is rewritten to the plugin\'s, and `stage.mjs` prints Shipline\'s agents with the plugin prefix and the contract\'s absolute path', () => {
+    const p = materializeMachineSetup({ runtime: process.execPath });
+    assert.equal(renderMachineTextOf('see .claude/skills/shipline-workflow/contracts/qa.md'), `see ${p.contracts}/qa.md`);
+    const env = { ...process.env, SHIPLINE_SESSION: 'flow-m1' };
+    for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDE_ENV_FILE']) delete env[k];
+    const start = spawnSync(p.stage, ['start', '--title', 'Machine flow'], { cwd: repo, env, encoding: 'utf8' });
+    assert.equal(start.status, 0, start.stderr);
+    const plan = spawnSync(p.stage, ['step', 'plan'], { cwd: repo, env, encoding: 'utf8' });
+    assert.equal(plan.status, 0, plan.stderr);
+    assert.ok(plan.stdout.includes(`- Plan: the agent \`shipline:planner\`. Give the agent \`${p.contracts}/plan.md\`: its output must follow it.`), plan.stdout);
+    assert.ok(plan.stdout.includes('- QA, writing the test cases after the plan is approved: the agent `shipline:qa-bug-hunter`.'), plan.stdout);
+  });
+
+  test('a custom step in the machine config.yml, an own agent and a skill: printed as written, the skill only when it exists', () => {
+    const p = materializeMachineSetup({ runtime: process.execPath });
+    const cfg = readFileSync(p.config, 'utf8');
+    const personal = path.join(base, 'personal');
+    mkdirSync(path.join(personal, 'skills', 'house-style'), { recursive: true });
+    writeFileSync(path.join(personal, 'skills', 'house-style', 'SKILL.md'), '---\nname: house-style\n---\n');
+    const steps = 'steps:\n  plan_review: run\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: ask\n      agent: my-design-agent\n  skills:\n    design-review: [house-style, nope]\n';
+    writeFileSync(p.config, cfg.slice(0, cfg.indexOf('\nsteps:') + 1) + steps + cfg.slice(cfg.indexOf('  custom: []\n') + '  custom: []\n'.length));
+    try {
+      const env = { ...process.env, SHIPLINE_SESSION: 'flow-m2', CLAUDE_CONFIG_DIR: personal };
+      for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDE_ENV_FILE']) delete env[k];
+      const start = spawnSync(p.stage, ['start', '--title', 'Machine custom flow'], { cwd: repo, env, encoding: 'utf8' });
+      assert.equal(start.status, 0, start.stderr);
+      assert.match(start.stdout, /\(1 of 7\)/);
+      const plan = spawnSync(p.stage, ['step', 'plan'], { cwd: repo, env, encoding: 'utf8' });
+      assert.match(plan.stdout, /Plan review is on: /);
+      assert.ok(plan.stdout.includes('- Plan review: no agent is installed here for this; do it yourself'), 'plan 4 has not shipped plan-reviewer');
+      const design = spawnSync(p.stage, ['step', 'design-review'], { cwd: repo, env, encoding: 'utf8' });
+      assert.equal(design.status, 0, design.stderr);
+      assert.ok(design.stdout.includes('- Design review: the agent `my-design-agent` (your own agent; if it isn\'t installed here, do the step yourself).'), design.stdout);
+      assert.match(design.stdout, /Skills to use at this step: house-style\n/);
+      assert.ok(design.stdout.includes(`On "Skip it", run \`'${p.stage}' step design-review --skip "Skipped by the developer"\`.`), design.stdout);
+    } finally {
+      writeFileSync(p.config, cfg);
+    }
   });
 });

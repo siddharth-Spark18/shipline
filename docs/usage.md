@@ -7,13 +7,14 @@ How a session runs, the standard path, `stage.mjs`, and the app.
 ## How a session runs
 
 Open Claude Code in the repo and describe the work. Claude follows the `shipline-workflow` skill. There is one path for
-every task, nothing to pick up front, and quick questions don't start a task. The six steps:
+every task, nothing to pick up front, and quick questions don't start a task. By default the path has six steps (a team can
+add its own and turn some off, see [Your own flow](#your-own-flow)):
 
 | Step | What happens | Document |
 | --- | --- | --- |
 | **Understand** | Reads the request. If it names a ticket (a key or a URL) it fetches it with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can, it asks you to paste it. Checks the acceptance criteria and asks open questions in chat. For a bug, reproduces it. | `brief.md` |
 | **Plan** | Reads the relevant code, asks you about every open design choice, then writes the plan: stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task. For a bug it names the root cause; for UI work it adds wireframes. Asks you to approve it, except for a small change. After you approve, QA starts writing the test cases. | `docs/plans/<task>.md` (and `<task>.wireframes.html`) in the repo |
-| **Build** | Implements, with the builder agent. For a bug in a repo with tests it writes a failing test first. Adds or updates tests, and ends with `stage.mjs check` (your configured test, lint and build commands), fixing failures. | results kept with the task |
+| **Build** | Implements, with the builder agent (or the agent you picked for it). For a bug in a repo with tests it writes a failing test first. Adds or updates tests, and ends with `stage.mjs check` (your configured test, lint and build commands), fixing failures. | results kept with the task |
 | **Verify** | QA runs the test cases it wrote and a reviewer reads the diff, at the same time. A failed case or a review finding goes back to Build and the affected cases rerun (three rounds at most, then it asks you). | `verification.md`, `test-cases.md` |
 | **Commit & PR** | Always asks "Ready to commit and raise the PR?", then commits with a clear message and opens the PR. | none |
 | **PR follow-up** | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, merge conflicts); Claude fixes it, asks before pushing as you chose, and replies on the threads. A merged PR finishes the task. | none |
@@ -22,6 +23,19 @@ Each step scales to the size of the task. **A small change** (a typo, a rename, 
 an obvious cause) still goes through the path: Claude states a one-line plan instead of asking for approval and may skip
 steps that don't apply (Verify, which also skips QA and the review), each with a reason. Claude picks the **task type** (`feat`, `fix`, `chore`,
 `docs` or `refactor`): it fills `{type}` in `branch_pattern` and prefixes the commit message. It is not a gate.
+
+**Your own flow.** In the app, **Settings > Workflow > Steps** shows the path as a vertical list. Understand, Plan, Build,
+Verify and Commit & PR are locked ("Always runs") and keep their order; between them you can **Add step** (a name, guidance,
+an optional agent and skills; reorder within a gap by dragging or with Move up and Move down), set **PR follow-up** to run,
+ask or off, and turn on **Plan review** (an independent reviewer reads the plan before you approve it) and **Security
+review** (a security pass over the diff at Verify, next to QA and the code review), each run, ask or off. Every agent-driven
+step can use Shipline's agent or one of your own (`~/.claude/agents`, or a project's `.claude/agents`), and each step has a
+"Skills used here" checklist (your `~/.claude/skills` and your projects'). A custom step's guidance is its own section of
+the rules. Changes go through the same review of changes as the other Workflow tabs and apply to **new** tasks; a task keeps
+the steps it started with, and its panel shows them by name (a custom step is marked "Custom"). With a step set to ask, Claude
+asks "Do the <name> step now?" and "Skip it" skips it. The setting is in the app's `config.yml` (see
+[Configuration](configuration.md#the-flow-of-a-task)): every app chat follows it, and **Commit workflow to repo...** copies
+it so teammates in a terminal get the same flow.
 
 **QA and the test cases.** Right after you approve the plan, the QA agent writes `test-cases.json` (and a readable
 `test-cases.md`) in the task folder from the plan and the acceptance criteria, while the build goes on. A case is a list of
@@ -87,7 +101,8 @@ node .shipline/bin/stage.mjs resume <task folder>      # pick up an unfinished t
 
 `step <id>` refuses to jump past a pending step: the message names the steps in between and shows the `--skip` form.
 Moving back to an earlier step is allowed (it becomes current again; later done steps stay done). `understand` always
-runs and can't be skipped, and neither can `pr` once you have said yes to the commit question.
+runs and can't be skipped, and neither can `pr` once you have said yes to the commit question. The ids are the task's own:
+a custom step has the id made from its name, and `status` shows each step by name with its id.
 
 **Test and checks that write files.** `check` records the result for the code as it is after the commands ran. If a
 command writes files (coverage reports, `tsbuildinfo`, `eslint --fix`), `check` lists them ("the checks changed these

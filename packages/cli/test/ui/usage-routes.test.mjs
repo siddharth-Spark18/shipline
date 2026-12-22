@@ -385,6 +385,7 @@ describe('GET /api/usage/task', () => {
     assert.deepEqual(Object.keys(r.json.steps[0]).sort(), [
       'entryCount',
       'errors',
+      'name',
       'step',
       'totals',
     ]);

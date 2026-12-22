@@ -1,0 +1,198 @@
+// The customizable flow (config.yml `steps:`): validateFlow, resolveFlow and the level-2 section lookup in lib.mjs.
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { defaultFlow, findLevel2Section, findSection, parseYaml, resolveFlow, validateFlow } from '../templates/shipline/bin/lib.mjs';
+
+const AT = '2026-12-01T00:00:00.000Z';
+const ok = (raw, opts) => {
+  const r = validateFlow(raw, opts);
+  assert.deepEqual(r.errors, []);
+  return r.flow;
+};
+const bad = (raw, opts) => {
+  const r = validateFlow(raw, opts);
+  assert.ok(r.errors.length > 0, 'expected errors');
+  assert.deepEqual(r.flow, defaultFlow(), 'an invalid steps: gives the default flow');
+  return r.errors;
+};
+const step = (extra = {}) => ({ id: 'design-review', name: 'Design review', after: 'plan', mode: 'run', ...extra });
+
+describe('validateFlow', () => {
+  test('nothing given: the default flow', () => {
+    assert.deepEqual(ok(undefined), defaultFlow());
+    assert.deepEqual(ok(null), defaultFlow());
+    assert.deepEqual(ok({}), defaultFlow());
+    assert.equal(defaultFlow().plan_review, 'off');
+    assert.equal(defaultFlow().security_review, 'off');
+    assert.equal(defaultFlow().followup, 'run');
+  });
+
+  test('a map of modes, agents, skills and custom steps is normalized', () => {
+    const flow = ok({
+      plan_review: 'ask',
+      security_review: 'run',
+      followup: 'off',
+      agents: { plan: 'shipline:planner', qa: 'qa-bug-hunter', security_review: 'security-reviewer' },
+      skills: { plan: ['api-conventions'], build: ['api-conventions', 'house-style', 'house-style'], 'design-review': ['ds'] },
+      custom: [step({ agent: 'design-agent' })],
+    });
+    assert.equal(flow.plan_review, 'ask');
+    assert.equal(flow.security_review, 'run');
+    assert.equal(flow.followup, 'off');
+    assert.deepEqual(flow.agents, { plan: 'shipline:planner', qa: 'qa-bug-hunter', security_review: 'security-reviewer' });
+    assert.deepEqual(flow.skills.build, ['api-conventions', 'house-style'], 'a repeated skill is listed once');
+    assert.deepEqual(flow.custom, [{ id: 'design-review', name: 'Design review', after: 'plan', mode: 'run', agent: 'design-agent' }]);
+  });
+
+  test('modes: run, ask or off', () => {
+    for (const k of ['plan_review', 'security_review', 'followup']) {
+      assert.equal(bad({ [k]: 'sometimes' })[0].path, `steps.${k}`);
+      for (const m of ['run', 'ask', 'off']) assert.equal(ok({ [k]: m })[k], m);
+    }
+  });
+
+  test('steps must be a map; custom a list of maps', () => {
+    assert.equal(bad('on')[0].path, 'steps');
+    assert.equal(bad(['a'])[0].path, 'steps');
+    assert.equal(bad({ custom: 'x' })[0].path, 'steps.custom');
+    assert.equal(bad({ custom: ['x'] })[0].path, 'steps.custom[0]');
+  });
+
+  test('custom ids: 2 to 32 characters of a-z, 0-9 and -; not reserved; unique', () => {
+    for (const id of ['A', 'a', 'x'.repeat(33), 'has space', 'under_score', undefined, 5]) assert.match(bad({ custom: [step({ id })] })[0].path, /\.id$/, String(id));
+    for (const id of ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer']) {
+      assert.match(bad({ custom: [step({ id, name: `N ${id}` })] })[0].message, /reserved|2 to 32/, id);
+    }
+    const dup = bad({ custom: [step(), step({ name: 'Other name' })] });
+    assert.match(dup[0].message, /used by another custom step/);
+    assert.equal(ok({ custom: [step({ id: 'a1' }), step({ id: 'a2', name: 'Second' })] }).custom.length, 2);
+  });
+
+  test('custom names: 1 to 40 characters, unique case-insensitively among every step name, not a built-in step or the title', () => {
+    assert.match(bad({ custom: [step({ name: '' })] })[0].path, /name$/);
+    assert.match(bad({ custom: [step({ name: 'x'.repeat(41) })] })[0].path, /name$/);
+    for (const name of ['Plan', 'plan', 'COMMIT & PR', 'pr follow-up', 'Understand', 'Shipline rules']) assert.match(bad({ custom: [step({ name })] })[0].message, /already a step name/, name);
+    assert.match(bad({ custom: [step(), step({ id: 'other', name: 'design REVIEW' })] })[0].message, /already a step name/);
+    assert.equal(ok({ custom: [step({ name: 'x'.repeat(40) })] }).custom[0].name.length, 40);
+  });
+
+  test('custom names are checked against the rules.md headings: a level-2 heading is the step\'s own section, a deeper heading or the title is refused', () => {
+    const rules = '# Shipline rules\n\n## Plan\n\n### Design review\n\n- text\n\n## Changelog\n\n- c\n```\n### Fenced\n```\n';
+    assert.match(bad({ custom: [step()] }, { rulesText: rules })[0].message, /not a step section/);
+    assert.equal(ok({ custom: [step({ id: 'changelog', name: 'Changelog' })] }, { rulesText: rules }).custom.length, 1, 'a ## heading with the name is its section');
+    assert.equal(ok({ custom: [step({ id: 'fenced', name: 'Fenced' })] }, { rulesText: rules }).custom.length, 1, 'a heading in a code fence is not a heading');
+    assert.equal(ok({ custom: [step()] }, { rulesText: '# Shipline rules\n\n## Plan\n' }).custom.length, 1);
+    assert.equal(ok({ custom: [step()] }).custom.length, 1, 'without the rules text the check is skipped');
+  });
+
+  test('after: the four gaps before Commit & PR', () => {
+    for (const after of ['understand', 'plan', 'build', 'verify']) assert.equal(ok({ custom: [step({ after })] }).custom[0].after, after);
+    for (const after of ['pr', 'followup', 'nowhere', undefined]) assert.match(bad({ custom: [step({ after })] })[0].path, /after$/, String(after));
+  });
+
+  test('a custom step mode defaults to run; off is accepted; others are refused', () => {
+    assert.equal(ok({ custom: [step({ mode: undefined })] }).custom[0].mode, 'run');
+    assert.equal(ok({ custom: [step({ mode: 'off' })] }).custom[0].mode, 'off');
+    assert.match(bad({ custom: [step({ mode: 'later' })] })[0].path, /mode$/);
+  });
+
+  test('agent values: a plain name, or shipline: and a name Shipline ships; never a path', () => {
+    for (const v of ['qa-bug-hunter', 'My_agent.v2', 'shipline:planner', 'shipline:plan-reviewer', 'shipline:security-reviewer']) assert.equal(ok({ agents: { plan: v } }).agents.plan, v);
+    for (const v of ['../evil', 'a/b', 'shipline:nope', 'shipline:', 'has space', '-lead', 5]) assert.match(bad({ agents: { plan: v } })[0].path, /agents\.plan/, String(v));
+    assert.match(bad({ agents: { qa_bot: 'x' } })[0].message, /not an agent role/);
+    assert.match(bad({ custom: [step({ agent: '../x' })] })[0].path, /agent$/);
+    assert.equal(ok({ custom: [step({ agent: 'shipline:builder' })] }).custom[0].agent, 'shipline:builder');
+  });
+
+  test('skills: a map of a built-in or custom step id to skill names (never paths)', () => {
+    assert.match(bad({ skills: { nowhere: ['a'] } })[0].message, /not a step/);
+    assert.match(bad({ skills: { plan: 'a' } })[0].message, /list of skill names/);
+    for (const n of ['../x', 'a/b', '', 'has space', '.hidden', 'x'.repeat(65)]) assert.match(bad({ skills: { plan: [n] } })[0].path, /skills\.plan\[0\]/, n);
+    assert.deepEqual(ok({ skills: { plan: ['a', 'b.c', 'D_e-f'] } }).skills.plan, ['a', 'b.c', 'D_e-f']);
+    assert.deepEqual(ok({ skills: { 'design-review': ['x'] }, custom: [step()] }).skills['design-review'], ['x']);
+  });
+
+  test('a flow read from yaml validates the same as the object', () => {
+    const text = 'steps:\n  plan_review: ask\n  followup: off\n  agents:\n    qa: qa-bug-hunter\n  skills:\n    build: [api, house]\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: ask\n      agent:\n';
+    const flow = ok(parseYaml(text).steps);
+    assert.equal(flow.plan_review, 'ask');
+    assert.equal(flow.followup, 'off');
+    assert.deepEqual(flow.skills.build, ['api', 'house']);
+    assert.equal(flow.custom[0].mode, 'ask');
+    assert.equal(flow.custom[0].agent, null);
+  });
+});
+
+describe('resolveFlow', () => {
+  const resolve = (steps) => resolveFlow({ steps: validateFlow(steps).flow }, AT);
+  const ids = (r) => r.steps.map((s) => s.id);
+
+  test('the default flow: six built-in steps with names, understand current, both reviews off', () => {
+    const r = resolve(undefined);
+    assert.deepEqual(ids(r), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(r.steps.map((s) => s.name), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.deepEqual(r.steps.map((s) => s.status), ['current', 'pending', 'pending', 'pending', 'pending', 'pending']);
+    assert.ok(r.steps.every((s) => s.mode === 'run' && s.updated === AT && !s.custom));
+    assert.deepEqual(r.passes, { plan_review: { mode: 'off' }, security_review: { mode: 'off' } });
+    assert.deepEqual(r.agents, {});
+  });
+
+  test('a config without a valid flow (a plain config object) gives the default path', () => {
+    assert.deepEqual(ids(resolveFlow({}, AT)), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(ids(resolveFlow({ steps: { custom: 'x' } }, AT)), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+  });
+
+  test('custom steps go after their gap\'s built-in step, in list order within a gap, and carry their fields', () => {
+    const r = resolve({
+      custom: [
+        step({ id: 'b2', name: 'Second', after: 'build' }),
+        step({ id: 'u1', name: 'First', after: 'understand', mode: 'ask', agent: 'my-agent' }),
+        step({ id: 'b1', name: 'Third', after: 'build' }),
+        step({ id: 'v1', name: 'Fourth', after: 'verify' }),
+        step({ id: 'p1', name: 'Fifth', after: 'plan' }),
+      ],
+      skills: { u1: ['s1'], plan: ['s2'] },
+    });
+    assert.deepEqual(ids(r), ['understand', 'u1', 'plan', 'p1', 'build', 'b2', 'b1', 'verify', 'v1', 'pr', 'followup']);
+    const u1 = r.steps.find((s) => s.id === 'u1');
+    assert.deepEqual(u1, { id: 'u1', name: 'First', status: 'pending', updated: AT, custom: true, mode: 'ask', document: null, agent: 'my-agent', skills: ['s1'] });
+    assert.deepEqual(r.steps.find((s) => s.id === 'plan').skills, ['s2']);
+    assert.equal(r.steps.filter((s) => s.status === 'current').length, 1);
+  });
+
+  test('off custom steps and an off PR follow-up are left out; ask is kept; the passes and role agents are saved', () => {
+    const r = resolve({
+      followup: 'off',
+      plan_review: 'run',
+      security_review: 'ask',
+      agents: { plan: 'my-planner', qa: 'shipline:qa-bug-hunter', security_review: 'sec', plan_review: 'shipline:plan-reviewer' },
+      custom: [step({ mode: 'off' }), step({ id: 'asky', name: 'Asky', after: 'verify', mode: 'ask' })],
+    });
+    assert.deepEqual(ids(r), ['understand', 'plan', 'build', 'verify', 'asky', 'pr']);
+    assert.equal(r.steps.find((s) => s.id === 'asky').mode, 'ask');
+    assert.deepEqual(r.passes, { plan_review: { mode: 'run', agent: 'shipline:plan-reviewer' }, security_review: { mode: 'ask', agent: 'sec' } });
+    assert.deepEqual(r.agents, { plan: 'my-planner', qa: 'shipline:qa-bug-hunter' });
+  });
+
+  test('PR follow-up set to ask is a step with mode ask', () => {
+    assert.equal(resolve({ followup: 'ask' }).steps.at(-1).mode, 'ask');
+  });
+});
+
+describe('findLevel2Section', () => {
+  const md = '# Rules\n\n## Plan\n\nplan text\n\n### Plan detail\n\ndeep\n\n## Design review\n\ndesign text\n\n#### Design review\n\nnot it\n\n## Last\n\nend\n';
+
+  test('finds only a level-2 heading, running to the next heading of level 2 or higher', () => {
+    const r = findLevel2Section(md, 'design review');
+    assert.equal(r.found, true);
+    assert.equal(r.text, 'design text\n\n#### Design review\n\nnot it');
+    assert.equal(findLevel2Section(md, 'Plan').text, 'plan text\n\n### Plan detail\n\ndeep');
+    assert.equal(findLevel2Section(md, 'Plan detail').found, false, 'a ### heading is not a step section');
+    assert.equal(findLevel2Section(md, 'Rules').found, false, 'the title is not');
+    assert.equal(findLevel2Section(md, 'Missing').found, false);
+  });
+
+  test('findSection (any level) still finds the deeper heading', () => {
+    assert.equal(findSection(md, 'Plan detail').found, true);
+  });
+});

@@ -760,6 +760,52 @@ function scenarios(ctx) {
     page.evaluate(() =>
       document.querySelectorAll('[data-sonner-toast]').forEach((t) => t.remove()),
     );
+  const isPhone = (page) => page.viewportSize().width < 768;
+  // The side panel remembers its tabs per chat in localStorage: each state starts from a closed panel, so the one before it
+  // doesn't decide what it shows.
+  const freshPanel = (page) =>
+    page.addInitScript(() => {
+      try {
+        for (const k of Object.keys(localStorage))
+          if (k.startsWith('shipline.panel.tabs')) localStorage.removeItem(k);
+      } catch {}
+    });
+  // The side panel's Overview: the Overview tab of the expanded panel, Back on the phone's sheet, or the panel shown from the
+  // header (the compact card on a laptop, the sheet on a phone).
+  const showOverview = async (page) => {
+    const tab = page.getByRole('tab', { name: 'Overview' });
+    if (await tab.isVisible()) return tab.click();
+    const back = page.getByRole('button', { name: 'Back', exact: true });
+    if (await back.isVisible()) return back.click();
+    // A phone's header with a pill ("Plan ready to review: view") pushes Show panel off the screen: the pill opens the
+    // sheet on its item, and Back goes to the Overview.
+    const pill = page.getByRole('button', { name: /: view$/ });
+    if (isPhone(page) && (await pill.isVisible())) {
+      await pill.first().click();
+      return back.click();
+    }
+    const show = page.getByRole('button', { name: 'Show panel' });
+    if (await show.isVisible()) await show.click();
+    await page.getByRole('heading', { name: 'Overview', exact: true }).first().waitFor();
+  };
+  // An Overview row (Changes, Files, Preview, a subagent, a document) opens its tab.
+  const openRow = async (page, name) => {
+    await showOverview(page);
+    await page
+      .locator('aside[aria-label="Task card"], aside[aria-label="Review panel"], [role="dialog"]')
+      .getByRole('button', { name })
+      .first()
+      .click();
+  };
+  // The plan-approval chat, with the fixed plan question waiting (in the composer's dock, or the panel's approval bar).
+  const planChat = async (page, s) => {
+    await freshPanel(page);
+    await go(page, s, `#/chat/${s.chatId}`);
+    await page
+      .getByText('Approve this plan and start building?')
+      .first()
+      .waitFor({ timeout: 15_000 });
+  };
 
   const tickets = (name, extraEnv, ready) => ({
     name: `tickets ${name}`,
@@ -770,13 +816,22 @@ function scenarios(ctx) {
         phone: name === 'ok',
         async run(page, s) {
           await go(page, s, `#/new/${s.repoId}`);
-          await page.waitForSelector(ready, { timeout: 15_000 });
+          // The picker is a popover from the composer's Jira chip.
+          await page
+            .getByRole('button', { name: /Jira/ })
+            .and(page.locator('[aria-haspopup="dialog"]'))
+            .click({ timeout: 15_000 });
+          await page
+            .getByRole('dialog', { name: 'Your Jira tickets' })
+            .getByText(ready)
+            .first()
+            .waitFor({ timeout: 15_000 });
           await settle(page, 300);
         },
       },
     ],
   });
-  S.push(tickets('ok', { FAKE_CLAUDE_FETCH: 'ok' }, 'text=/PROJ-|Jira|ticket/i'));
+  S.push(tickets('ok', { FAKE_CLAUDE_FETCH: 'ok' }, /PROJ-/));
   S.push(
     tickets(
       'empty',
@@ -786,14 +841,14 @@ function scenarios(ctx) {
           tickets: [],
         }),
       },
-      'text=/no open tickets|nothing assigned|No tickets|empty/i',
+      /No open tickets/,
     ),
   );
   S.push(
     tickets(
       'missing',
       { FAKE_CLAUDE_MCP_SERVERS: JSON.stringify([{ name: 'shipline_ui', status: 'connected' }]) },
-      'text=/connect|Atlassian|Jira/i',
+      /Connect Jira/,
     ),
   );
   S.push(
@@ -804,16 +859,10 @@ function scenarios(ctx) {
           { name: 'claude.ai Atlassian', status: 'needs-auth' },
         ]),
       },
-      'text=/sign in|authenticate|needs|Atlassian/i',
+      /sign in again/,
     ),
   );
-  S.push(
-    tickets(
-      'error',
-      { FAKE_CLAUDE_FETCH: 'envelope-error' },
-      'text=/could not|couldn.t|failed|error/i',
-    ),
-  );
+  S.push(tickets('error', { FAKE_CLAUDE_FETCH: 'envelope-error' }, /Couldn.t load your tickets/));
 
   // The pages that need no chat, and the chat with activity groups, the minimap and the composer.
   S.push({
@@ -855,7 +904,10 @@ function scenarios(ctx) {
         name: 'chat: the … menu open',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByRole('button', { name: 'More' }).click();
+          await page
+            .locator('main header')
+            .getByRole('button', { name: 'More', exact: true })
+            .click();
           await page.waitForSelector('[role="menu"]');
         },
       },
@@ -863,7 +915,10 @@ function scenarios(ctx) {
         name: 'chat: End chat dialog',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByRole('button', { name: 'More' }).click();
+          await page
+            .locator('main header')
+            .getByRole('button', { name: 'More', exact: true })
+            .click();
           await page.getByRole('menuitem', { name: 'End chat' }).click();
           await page.waitForSelector('[role="dialog"]');
         },
@@ -949,15 +1004,17 @@ function scenarios(ctx) {
           writeUsageSession(s);
           await go(page, s, '#/usage?range=7d&group=task');
           await page.waitForSelector('text=API-equivalent cost');
-          await page.waitForSelector('text=Daily trend');
+          await page.waitForSelector('text=Cost per day');
         },
       },
       {
-        name: 'usage explorer, by tool with filter chips',
+        name: 'usage explorer, by tool with filter chips, all columns',
         phone: true,
         async run(page, s) {
           writeUsageSession(s);
           await go(page, s, `#/usage?range=all&group=tool&repo=${s.repoId}`);
+          // The rows are a list until "Show all columns" turns them into the table with the tool columns.
+          await page.getByRole('button', { name: 'Show all columns' }).click();
           // A phone shows each row as a collapsed card: open the first to check its tool columns too.
           if (page.viewportSize().width < 768) {
             await page.locator('li button[aria-expanded="false"]').first().click();
@@ -998,7 +1055,7 @@ function scenarios(ctx) {
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
           await page.waitForSelector('text=Nothing went wrong in this chat');
           await page.waitForSelector('text=Review cost so far');
-          await page.getByRole('button', { name: 'More' }).click();
+          await page.getByRole('main').getByRole('button', { name: 'More', exact: true }).click();
           await page.getByRole('menuitem', { name: 'What it can read' }).click();
           await page.waitForSelector('text=Code:');
         },
@@ -1037,8 +1094,7 @@ function scenarios(ctx) {
           writeUsageSession(s);
           writeLiveReview(s);
           await go(page, s, '#/review');
-          await page.waitForSelector('[aria-label="Tasks and chats"]');
-          await page.waitForSelector('text=Reviewed', { state: 'attached' });
+          await page.waitForSelector('[aria-label="Tasks and chats"] a');
         },
       },
       {
@@ -1059,7 +1115,7 @@ function scenarios(ctx) {
           );
           await go(page, s, '#/review');
           await page.waitForSelector('[aria-label="Tasks and chats"]');
-          await page.waitForSelector('text=Problem found');
+          await page.waitForSelector('[aria-label="Tasks and chats"] >> text=Problem');
           await page.waitForSelector('text=Daily cap $');
           await page.waitForSelector('text=Spent today');
           await page.waitForSelector('text=problem found)', { state: 'attached' });
@@ -1261,13 +1317,15 @@ function scenarios(ctx) {
         },
       },
       {
-        name: 'chat: the Agents tab of the side panel',
+        name: "chat: a subagent tab of the side panel (from the Overview's Subagents)",
         phone: true,
         async run(page, s) {
+          await freshPanel(page);
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByRole('button', { name: 'Open the task card' }).click();
-          await page.getByRole('tab', { name: /^Agents/ }).click();
-          await page.waitForSelector('button[aria-expanded]', { timeout: 10_000 });
+          await openRow(page, /^explorer Look around the export code/);
+          await page
+            .getByRole('heading', { name: 'explorer', level: 3 })
+            .waitFor({ timeout: 10_000 });
           await settle(page, 300);
         },
       },
@@ -1389,7 +1447,7 @@ function scenarios(ctx) {
     },
     states: [
       {
-        name: 'task panel: compact Task tab, Claude working',
+        name: 'task panel: compact card (the Overview with the task block), Claude working',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
           await page.waitForSelector('[aria-current="step"]');
@@ -1461,13 +1519,21 @@ function scenarios(ctx) {
     },
     states: [
       {
-        name: 'plan approval: panel opens on plan.md, approval bar',
+        // A laptop: the panel opens on plan.md by itself and the question waits in the composer's dock. A phone: the panel
+        // stays shut and shows a pill; the pill opens plan.md in the sheet, with the approval bar at its foot.
+        name: 'plan approval: panel opens on plan.md (phone: from the pill, with the approval bar)',
         phone: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]', { timeout: 15_000 });
+          await planChat(page, s);
+          if (isPhone(page)) {
+            await page
+              .getByRole('button', { name: /^Plan ready to review/ })
+              .first()
+              .click();
+            await page.waitForSelector('[aria-label="Your approval"]', { timeout: 15_000 });
+          }
           await page.waitForSelector('text=Plan: add a CSV export');
-          if (page.viewportSize().width > 800) {
+          if (!isPhone(page)) {
             const focused = await page.evaluate(
               () => document.activeElement?.closest('[data-review-panel]') !== null,
             );
@@ -1479,23 +1545,22 @@ function scenarios(ctx) {
       {
         name: 'panel: file view and the File / Diff switch (a path in plan.md)',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('button', { name: 'src/index.js' }).first().click();
-          await page.waitForSelector('[role="group"][aria-label="File or diff"]');
-          await page.getByRole('button', { name: 'File', exact: true }).click();
-          await page.waitForSelector('text=exportRows');
+          await planChat(page, s);
+          const panel = page.locator('[data-review-panel]');
+          await panel.getByRole('button', { name: 'src/index.js' }).first().click();
+          await panel.locator('[role="group"][aria-label="File or diff"]').waitFor();
+          await panel.getByRole('button', { name: 'File', exact: true }).click();
+          await panel.getByText('exportRows').first().waitFor();
         },
       },
       {
         name: 'panel: image view',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.evaluate(() => {
-            // plan.md names assets/shot.png in its table; open it through its path button when there is one.
-          });
-          const link = page.getByRole('button', { name: 'assets/shot.png' });
+          await planChat(page, s);
+          // plan.md names assets/shot.png in its text; its path button opens it.
+          const link = page
+            .locator('[data-review-panel]')
+            .getByRole('button', { name: 'assets/shot.png' });
           if (await link.count()) await link.first().click();
           else throw new Error('plan.md has no assets/shot.png link');
           await page.waitForSelector('img[alt="assets/shot.png"]');
@@ -1504,43 +1569,41 @@ function scenarios(ctx) {
       {
         name: 'panel: changes diff, unified and split, stepping with j',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Review panel"]');
-          await page.getByRole('tab', { name: 'Changes' }).click();
-          await page.waitForSelector('[aria-label="Changed files"]');
-          await page.getByRole('button', { name: 'Split' }).click();
-          await page.locator('[aria-label="Changed files"] button').first().focus();
+          await planChat(page, s);
+          await openRow(page, /^Changes/);
+          const panel = page.locator('[data-review-panel]');
+          await panel.locator('[aria-label="Changed files"]').waitFor();
+          await panel.getByRole('button', { name: 'Split', exact: true }).first().click();
+          await panel.locator('[aria-label="Changed files"] button').first().focus();
           await page.keyboard.press('j');
           await page.waitForTimeout(200);
         },
       },
       {
-        name: 'panel: full width',
+        // At full view the chat (and its composer dock) is hidden: the approval is the bar at the panel's foot.
+        name: 'panel: full view, the approval bar at its foot',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Review panel"]');
-          await page.getByRole('button', { name: 'Full width' }).click();
+          await planChat(page, s);
+          await page.getByRole('button', { name: 'Full view' }).click();
+          await page.waitForSelector('[aria-label="Your approval"]');
           await page.waitForTimeout(200);
         },
       },
       {
-        name: 'panel: Documents list, verification.md',
+        name: 'panel: Documents, verification.md open',
         phone: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Documents' }).click();
-          await page.getByRole('button', { name: 'verification.md' }).click();
+          await planChat(page, s);
+          await openRow(page, /^verification\.md/);
           await page.waitForSelector('text=Verification');
         },
       },
       {
-        name: 'panel: expanded wide, Task tab with Needs you',
+        name: 'panel: full view on the Overview, the task block with Needs you',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('button', { name: 'Full width' }).click();
-          await page.getByRole('tab', { name: 'Task' }).click();
+          await planChat(page, s);
+          await page.getByRole('button', { name: 'Full view' }).click();
+          await showOverview(page);
           await page
             .getByText('Needs you', { exact: true })
             .locator('visible=true')
@@ -1550,22 +1613,20 @@ function scenarios(ctx) {
         },
       },
       {
-        name: 'panel: Documents tab (rows with step chips)',
+        name: "panel: the Overview's Documents section (rows with step chips)",
         phone: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Documents' }).click();
+          await planChat(page, s);
+          await showOverview(page);
+          await page.getByRole('region', { name: /^Documents \(/ }).waitFor();
           await page.waitForSelector('text=/updated/');
         },
       },
       {
         name: 'panel: an open document with checklists (verification.md)',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Documents' }).click();
-          await page.getByRole('button', { name: 'verification.md' }).click();
+          await planChat(page, s);
+          await openRow(page, /^verification\.md/);
           await page.waitForSelector('[role="img"][aria-label="Done"]');
         },
       },
@@ -1573,18 +1634,16 @@ function scenarios(ctx) {
         name: 'panel: Preview stopped',
         phone: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Preview' }).click();
+          await planChat(page, s);
+          await openRow(page, /^Preview/);
           await page.getByRole('button', { name: 'Start', exact: true }).waitFor();
         },
       },
       {
         name: 'panel: Preview running and embedded',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Preview' }).click();
+          await planChat(page, s);
+          await openRow(page, /^Preview/);
           await page.getByRole('button', { name: 'Start', exact: true }).click();
           await page.waitForSelector('text=http://localhost:', { timeout: 15_000 });
           await page.getByRole('switch', { name: 'Show preview' }).click();
@@ -1597,9 +1656,8 @@ function scenarios(ctx) {
         name: 'panel: Preview running on the phone (no embed)',
         phoneOnly: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Preview' }).click();
+          await planChat(page, s);
+          await openRow(page, /^Preview/);
           await page.getByRole('button', { name: 'Start', exact: true }).click();
           await page.waitForSelector('text=http://localhost:', { timeout: 15_000 });
           await page.waitForSelector('text=localhost opens only on the computer running Shipline');
@@ -1613,9 +1671,8 @@ function scenarios(ctx) {
             s.fixture,
             `node -e "console.log('compiling'); console.error('boom'); process.exit(3)"`,
           );
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Preview' }).click();
+          await planChat(page, s);
+          await openRow(page, /^Preview/);
           await page.getByRole('button', { name: 'Start', exact: true }).click();
           await page.waitForSelector('text=Exited with code 3', { timeout: 15_000 });
           await settle(page, 200);
@@ -1628,9 +1685,8 @@ function scenarios(ctx) {
       {
         name: 'panel: Preview started by Claude',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Preview' }).click();
+          await planChat(page, s);
+          await openRow(page, /^Preview/);
           await page.getByRole('button', { name: 'Start', exact: true }).waitFor();
           // What the card's Start does: the route marks the server as started on Claude's behalf.
           await page.evaluate(
@@ -1653,10 +1709,8 @@ function scenarios(ctx) {
       {
         name: 'panel: wireframes.html in the sandboxed iframe',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('tab', { name: 'Documents' }).click();
-          await page.getByRole('button', { name: 'wireframes.html' }).click();
+          await planChat(page, s);
+          await openRow(page, /^wireframes\.html/);
           await page.waitForSelector('iframe[sandbox="allow-scripts"]');
           await page.waitForTimeout(400);
         },
@@ -1664,19 +1718,29 @@ function scenarios(ctx) {
       {
         name: 'panel: resize handle focused',
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
+          await planChat(page, s);
           await page.waitForSelector('[role="separator"]:not([aria-label="Resize sidebar"])');
           await page.locator('[role="separator"]:not([aria-label="Resize sidebar"])').focus();
           await page.keyboard.press('ArrowLeft');
         },
       },
       {
-        name: 'compact card (Back from the panel)',
+        // A laptop: Esc takes the expanded panel back to the compact card. A phone: Back takes the sheet to its Overview.
+        name: 'compact card (Esc from the expanded panel; phone: Back to the Overview)',
         phone: true,
         async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]');
-          await page.getByRole('button', { name: 'Back' }).click();
+          await planChat(page, s);
+          if (isPhone(page)) {
+            await page
+              .getByRole('button', { name: /^Plan ready to review/ })
+              .first()
+              .click();
+            await page.getByRole('button', { name: 'Back', exact: true }).click();
+          } else {
+            await page.waitForSelector('[data-review-panel]');
+            await page.keyboard.press('Escape');
+            await page.getByRole('button', { name: 'Expand the panel' }).waitFor();
+          }
           await page.waitForTimeout(250);
         },
       },
@@ -1695,11 +1759,24 @@ function scenarios(ctx) {
     },
     states: [
       {
+        // A laptop: the Changes diff opens by itself beside the question. A phone: the pill opens it with the approval bar.
         name: 'commit approval: the Changes diff in the panel',
         phone: true,
         async run(page, s) {
+          await freshPanel(page);
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.waitForSelector('[aria-label="Your approval"]', { timeout: 15_000 });
+          await page
+            .getByText('Ready to commit and raise the PR?')
+            .first()
+            .waitFor({ timeout: 15_000 });
+          if (isPhone(page)) {
+            await page
+              .getByRole('button', { name: /^Ready to commit/ })
+              .first()
+              .click();
+            await page.waitForSelector('[aria-label="Your approval"]', { timeout: 15_000 });
+          }
+          await page.waitForSelector('[aria-label="Changed files"]', { timeout: 15_000 });
           await settle(page, 300);
         },
       },
@@ -1747,7 +1824,10 @@ function scenarios(ctx) {
         name: 'End chat dialog with "Also remove its worktree?"',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByRole('button', { name: 'More' }).click();
+          await page
+            .locator('main header')
+            .getByRole('button', { name: 'More', exact: true })
+            .click();
           await page.getByRole('menuitem', { name: 'End chat' }).click();
           await page.waitForSelector('text=Also remove its worktree?');
           await page.waitForTimeout(300);
@@ -1770,6 +1850,8 @@ function scenarios(ctx) {
       window.shiplineDesktop = {
         isDesktop: true,
         version: '0.0.0',
+        // Not darwin: the macOS window's see-through sidebar has no colour for axe to check against.
+        platform: 'linux',
         pickFolder: async () => null,
         showWindow() {},
         onOpenDir: () => () => {},
@@ -1777,8 +1859,12 @@ function scenarios(ctx) {
         onNewChat: () => () => {},
         onUpdateAvailable: () => () => {},
         openExternal: async () => {},
+        revealInFinder: async () => true,
+        openAttachment: async () => true,
         getLoginItem: async () => false,
         setLoginItem: async (on) => on,
+        setNativeTheme() {},
+        finishOnboarding() {},
       };
     });
   // The desktop pass at a given width (the phone pass keeps its own).
@@ -1805,7 +1891,8 @@ function scenarios(ctx) {
       ...[
         ['general', 'General'],
         ['accounts', 'Accounts & tools'],
-        ['shipline', 'Shipline rules & config'],
+        ['workflow', 'Workflow'],
+        ['review', 'Live review'],
       ].map(([section, heading]) => ({
         name: `settings, ${heading} (1440px; phone)`,
         phone: true,
@@ -1818,12 +1905,15 @@ function scenarios(ctx) {
         },
       })),
       {
-        name: 'settings, rules.md tab of Shipline rules & config (1440px)',
+        name: 'settings, the Rules tab of Workflow (1440px)',
         async run(page, s) {
           await asDesktopApp(page);
           await widen(page, 1440);
-          await go(page, s, '#/settings/shipline');
-          await page.getByRole('tab', { name: 'rules.md' }).click();
+          await go(page, s, '#/settings/workflow');
+          await page
+            .getByRole('group', { name: 'Workflow file' })
+            .getByRole('button', { name: 'Rules' })
+            .click({ timeout: 15_000 });
           await page.waitForSelector('#machine-rules', { timeout: 15_000 });
           await settle(page, 300);
         },
@@ -1847,15 +1937,13 @@ function scenarios(ctx) {
         },
       },
       {
-        name: 'live review beside the list at 1600px',
+        name: 'live review at 1600px (one column, All reviews in the header)',
         async run(page, s) {
           writeLiveReview(s);
           await widen(page, 1600);
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
-          await page.waitForSelector('[aria-label="All reviews"] [aria-label="Tasks and chats"]', {
-            timeout: 15_000,
-          });
-          await page.waitForSelector('text=Nothing went wrong in this chat');
+          await page.waitForSelector('text=Nothing went wrong in this chat', { timeout: 15_000 });
+          await page.getByRole('link', { name: 'All reviews' }).waitFor();
         },
       },
       {
@@ -1926,12 +2014,13 @@ function scenarios(ctx) {
     },
     states: [
       {
-        name: 'sidebar: Chats (empty, asking and moved chats)',
+        // 4.1.0 groups the sidebar by project: the chats without a folder are the "No folder" group.
+        name: 'sidebar: the No folder group (empty, asking and moved chats)',
         async run(page, s) {
           await asDesktopApp(page);
           await go(page, s, '#/all');
-          await page.getByRole('list', { name: 'Chats without a folder' }).waitFor();
-          await page.getByText('moved to').waitFor();
+          await page.getByRole('button', { name: /^No folder/ }).waitFor();
+          await page.getByRole('button', { name: /Plan a todo app → / }).waitFor();
         },
       },
       {

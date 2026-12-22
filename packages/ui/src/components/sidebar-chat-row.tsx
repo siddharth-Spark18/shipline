@@ -291,7 +291,7 @@ export function ChatGroup({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="group/group flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[11px] font-medium tracking-wide text-sidebar-foreground/60 uppercase outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        className="group/group flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-[11px] font-medium tracking-wide text-sidebar-foreground/70 uppercase outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
         <ChevronDownIcon
           aria-hidden

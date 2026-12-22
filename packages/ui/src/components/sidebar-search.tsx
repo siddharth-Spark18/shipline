@@ -73,7 +73,7 @@ export function SidebarSearch({
       />
       <kbd
         aria-hidden
-        className="pointer-events-none absolute right-2 text-[11px] text-sidebar-foreground/50"
+        className="pointer-events-none absolute right-2 text-[11px] text-sidebar-foreground/70"
       >
         {isMac() ? '⌘K' : 'Ctrl K'}
       </kbd>

@@ -260,7 +260,6 @@ export function UsagePage({ search }: { search: string }) {
               key={r.value}
               type="button"
               aria-pressed={query.range === r.value}
-              aria-label={r.name}
               className={cn(
                 'h-7 rounded-md px-3 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:h-11 max-md:flex-1',
                 query.range === r.value
@@ -270,6 +269,8 @@ export function UsagePage({ search }: { search: string }) {
               onClick={() => go({ ...query, range: r.value })}
             >
               {r.label}
+              {/* The full name after the short label (the name starts with the text on screen). */}
+              {r.name !== r.label && <span className="sr-only">{` (${r.name})`}</span>}
             </button>
           ))}
         </div>

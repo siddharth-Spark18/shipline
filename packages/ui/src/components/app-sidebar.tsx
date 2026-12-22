@@ -306,7 +306,7 @@ export function AppSidebar({
                   {desk && (
                     <span
                       aria-hidden
-                      className="ml-auto text-xs font-normal opacity-70 group-data-[collapsible=icon]:hidden"
+                      className="ml-auto text-xs font-normal opacity-90 group-data-[collapsible=icon]:hidden"
                     >
                       ⌘N
                     </span>

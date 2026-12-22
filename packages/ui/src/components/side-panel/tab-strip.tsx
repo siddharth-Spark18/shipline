@@ -120,7 +120,15 @@ export function TabStrip({
     else if (e.key === 'ArrowLeft') next = Math.max(0, at - 1);
     else if (e.key === 'Home') next = 0;
     else if (e.key === 'End') next = keys.length - 1;
-    else return;
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selected !== OVERVIEW) {
+      // The keyboard way to close a tab: the × buttons are mouse-only (a tablist may hold only tabs).
+      e.preventDefault();
+      onClose(selected);
+      requestAnimationFrame(() =>
+        list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus(),
+      );
+      return;
+    } else return;
     e.preventDefault();
     onSelect(keys[next]);
     requestAnimationFrame(() =>
@@ -186,6 +194,7 @@ export function TabStrip({
                     type="button"
                     role="tab"
                     aria-selected={on}
+                    aria-keyshortcuts="Delete"
                     tabIndex={on ? 0 : -1}
                     className={main}
                     onClick={() => onSelect(key)}
@@ -195,8 +204,8 @@ export function TabStrip({
                   </button>
                   <button
                     type="button"
-                    aria-label={`Close ${title}`}
-                    title="Close"
+                    aria-hidden
+                    title="Close (Delete)"
                     tabIndex={-1}
                     className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                     onClick={() => onClose(key)}
@@ -206,16 +215,6 @@ export function TabStrip({
                 </div>
               );
             })}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7 shrink-0"
-              aria-label="Overview"
-              title="Overview"
-              onClick={() => onSelect(OVERVIEW)}
-            >
-              <PlusIcon />
-            </Button>
           </div>
           {edges.left && (
             <span
@@ -231,6 +230,17 @@ export function TabStrip({
           )}
         </div>
       </div>
+      {/* Outside the tablist, which may hold only tabs. */}
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7 shrink-0"
+        aria-label="Overview"
+        title="Overview"
+        onClick={() => onSelect(OVERVIEW)}
+      >
+        <PlusIcon />
+      </Button>
       {(edges.left || edges.right) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

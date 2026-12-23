@@ -9,7 +9,7 @@ export const PRICES_AS_OF = typeof TABLE.asOf === 'string' ? TABLE.asOf : null;
 const PREFIXES = Object.keys(TABLE.models).sort((a, b) => b.length - a.length);
 
 // What may follow a prefix in a model id: nothing, a date (`-20260101`) or a suffix such as `[1m]`, but not another
-// version number (`claude-opus-5` must not price `claude-opus-5-6`, which has no entry).
+// version number (`claude-opus-5` must not price a later `claude-opus-5-x` that has no entry yet).
 const VERSION_TAIL = /^-\d{1,3}(?!\d)/;
 
 // The entry for a model id: the longest prefix that matches, or null. A model with no entry is "price unknown".

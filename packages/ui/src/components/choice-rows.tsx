@@ -274,7 +274,7 @@ export function OtherRow({
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-card px-3 py-1.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
+        'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-card px-3 py-1.5 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-ring',
         active && ROW_ON,
         big && 'min-h-12',
       )}
@@ -296,7 +296,12 @@ export function OtherRow({
         }}
         placeholder="Type your own answer"
         aria-label={label}
-        className={cn('h-8 min-w-40 flex-1 basis-48', big && 'h-11')}
+        data-field-ring
+        // The row draws the border and the focus ring; the field inside has none of its own.
+        className={cn(
+          'h-8 min-w-40 flex-1 basis-48 border-transparent px-1 shadow-none focus-visible:border-transparent dark:bg-transparent',
+          big && 'h-11',
+        )}
       />
     </div>
   );

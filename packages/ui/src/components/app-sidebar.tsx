@@ -33,7 +33,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { sortChats } from '@/components/chat-row';
-import { FolderlessDeleteDialog } from '@/components/folderless-chats';
+import { FolderlessDeleteDialog, withoutMoved } from '@/components/folderless-chats';
 import {
   ChatGroup,
   SidebarChatRow,
@@ -194,8 +194,10 @@ export function AppSidebar({
       g.rows.push(rowFromChat(c));
       g.newest = Math.max(g.newest, stamp(c.updatedAt));
     }
-    if (folderless && folderless.length > 0) {
-      const rows = [...folderless]
+    // A chat that moved into a project is listed there; its "No folder" entry stays only when that chat isn't listed.
+    const loose = withoutMoved(folderless ?? [], listed);
+    if (loose.length > 0) {
+      const rows = [...loose]
         .sort((a, b) => stamp(b.lastActive ?? b.createdAt) - stamp(a.lastActive ?? a.createdAt))
         .map(rowFromFolderless);
       out.set(NO_FOLDER, {

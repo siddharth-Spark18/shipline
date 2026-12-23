@@ -355,6 +355,43 @@ function CurrentBlock({
   );
 }
 
+/** A step's worker and its skills: the names in a line when there are one or two, else a count that opens the list. */
+function WorkerSkills({ name, skills }: { name: string | null; skills: string[] }) {
+  const [open, setOpen] = useState(false);
+  if (skills.length <= 2) {
+    const list = skills.length > 0 ? skills.join(', ') : null;
+    return (
+      <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+        {list ? [name, list].filter(Boolean).join(': ') : `Agent: ${name}`}
+      </p>
+    );
+  }
+  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <div className="text-xs text-muted-foreground">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-6 items-center gap-1 rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      >
+        {name && <span>{name}:</span>}
+        <span>{skills.length} skills</span>
+        <Chevron className="size-3 shrink-0" aria-hidden />
+      </button>
+      {open && (
+        <ul className="ml-1 flex flex-col gap-0.5 border-l pl-2">
+          {skills.map((s) => (
+            <li key={s} className="[overflow-wrap:anywhere]">
+              {s}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /**
  * Vertical timeline of the task's steps (the six built-in ones and any custom ones it started with), read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
  * with its reason); the current one carries a tinted block with its details. The dot of the current step beats while
@@ -448,20 +485,14 @@ export function StepTimeline({
                 )}
               </div>
               {(s.agent || (s.skills && s.skills.length > 0)) && (
-                <p className="text-xs text-muted-foreground">
-                  {[
-                    s.agent ? `Agent: ${s.agent.replace(/^shipline:/, '')}` : null,
-                    s.skills && s.skills.length ? `Skills: ${s.skills.join(', ')}` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
+                <WorkerSkills
+                  name={s.agent ? s.agent.replace(/^shipline:/, '') : null}
+                  skills={s.skills ?? []}
+                />
               )}
-              {s.workers && s.workers.length > 0 && (
-                <p className="text-xs text-muted-foreground">
-                  {s.workers.map((w) => `${w.name}: ${w.skills.join(', ')}`).join(' · ')}
-                </p>
-              )}
+              {s.workers?.map((w) => (
+                <WorkerSkills key={w.worker} name={w.name} skills={w.skills} />
+              ))}
               {current ? (
                 <CurrentBlock
                   task={task}

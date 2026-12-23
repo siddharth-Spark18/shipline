@@ -1500,13 +1500,21 @@ function scenarios(ctx) {
           custom: true,
           mode: 'ask',
           agent: 'design-agent',
-          skills: ['house-style'],
+          skills: ['house-style', 'api-conventions', 'interview-style', 'release-notes'],
           document: null,
         });
         writeFileSync(file, JSON.stringify(manifest, null, 2));
       }
     },
     states: [
+      {
+        name: 'task panel: a worker with four skills, the list open',
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByRole('button', { name: /4 skills$/ }).first().click();
+          await page.getByText('api-conventions').first().waitFor();
+        },
+      },
       {
         name: 'task panel: compact card (the Overview with the task block), a custom step with its agent and skills, Claude working',
         async run(page, s) {
@@ -2424,6 +2432,14 @@ function scenarios(ctx) {
         createdAt: new Date().toISOString(),
         movedTo: { repoId: s.repoId, root: s.fixture, chatId: randomUUID(), at: new Date().toISOString() },
       });
+      // One whose chat in the project is listed: it shows there only.
+      const moved = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Moved for good' });
+      list.chats.push({
+        id: randomUUID(),
+        title: 'Moved for good',
+        createdAt: new Date().toISOString(),
+        movedTo: { repoId: s.repoId, root: s.fixture, chatId: moved.id, at: new Date().toISOString() },
+      });
       writeFileSync(file, JSON.stringify(list, null, 2));
     },
     states: [
@@ -2435,6 +2451,9 @@ function scenarios(ctx) {
           await go(page, s, '#/all');
           await page.getByRole('button', { name: /^No folder/ }).waitFor();
           await page.getByRole('button', { name: /Plan a todo app → / }).waitFor();
+          await page.getByRole('button', { name: /^(?:\S+ )*Moved for good/ }).first().waitFor();
+          if ((await page.getByRole('button', { name: /Moved for good → / }).count()) > 0)
+            throw new Error('a moved chat that is listed in its project also shows under No folder');
         },
       },
       {

@@ -16,6 +16,12 @@ export const folderlessTitle = (c: FolderlessChat) => c.title || 'New chat';
 /** Where a row leads: a chat that moved opens in its project, the others in their own page. */
 export const folderlessTarget = (c: FolderlessChat) => c.movedTo?.chatId ?? c.id;
 
+/** The chats without a folder, minus the ones that moved into a project whose chat is in `listed` (it is shown there). */
+export function withoutMoved(chats: FolderlessChat[], listed: { id: string }[]): FolderlessChat[] {
+  const ids = new Set(listed.map((c) => c.id));
+  return chats.filter((c) => !c.movedTo || !ids.has(c.movedTo.chatId));
+}
+
 /**
  * The confirmation before a chat without a folder is deleted (its private folder and Claude's session file go with it). The
  * sidebar's "No folder" group (app-sidebar.tsx) and the phone's list both use it.

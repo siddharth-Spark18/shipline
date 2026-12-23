@@ -17,6 +17,9 @@
 - Changed: Settings uses the width of the window: cards side by side, the guardrails as a table, and an outline beside the rules that jumps to a heading. Every page starts at the same left edge, so nothing moves when you switch. Usage shows cost, tokens and requests as three tiles.
 - Changed: each chat in the sidebar shows how long ago it was active, and the side panel leaves out Subagents and Background tasks when there are none.
 - Fixed: in a very narrow or zoomed-in window the Mac's window buttons no longer cover the page.
+- Fixed: tasks and chats that used Opus 5.6 or Sonnet 5.6 show their cost instead of a dash.
+- Fixed: a chat that moved into a project is no longer listed a second time under No folder.
+- Fixed: the task panel shows "N skills" for a worker with more than two, and opens the list when you click it. The "Other" row of a question has one focus ring, not two.
 - Fixed: leaving Settings with unsaved changes asks first, whichever way you leave: the sidebar, search, a shortcut or Back.
 - Fixed: the side panel's Changes show everything the branch changed compared with its base (the open pull request's base, else the default branch), committed and uncommitted together, not only the uncommitted files. A switch, All changes and Uncommitted, narrows the list; the Changes row counts the whole branch, and the commit question opens All changes. On the base branch only the uncommitted changes show, as before.
 - Fixed: an open chat or usage page no longer keeps the app busy. Every usage refresh told the page to refetch, and the refetch refreshed again, which used about a full CPU core for as long as the page was open.

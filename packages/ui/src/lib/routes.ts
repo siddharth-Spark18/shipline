@@ -3,7 +3,8 @@
  *   #/chat/<chatId>     a chat (the server maps the id to its project)
  *   #/new               the new-chat screen (`#/new/<repoId>` presets its project). In the desktop app a bare `#/new` is the
  *                       screen with No folder; the browser UI presets the last-used project
- *   #/all               All projects
+ *   #/all[?tab=projects|needs&project=<repoId>]   All projects, on its Board (default), Projects or Needs you tab; `project`
+ *                       filters the Board. An unknown tab opens Board; an unknown project is checked against the list (app code)
  *   #/chats             the phone's Chats tab (the flat chat list)
  *   #/onboarding        the desktop app's first-run flow (full window)
  *   #/settings          the desktop app's Settings, at the section last used (General the first time)
@@ -49,10 +50,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const PROJECT_SUBS = ['commands', 'allowed', 'terminal'] as const;
 export type ProjectSub = (typeof PROJECT_SUBS)[number];
 
+/** The tabs of All projects, as they are in the hash (`tab=projects`, `tab=needs`; the Board is the bare address). */
+export const ALL_TABS = ['board', 'projects', 'needs'] as const;
+export type AllTab = (typeof ALL_TABS)[number];
+
 export type Route =
   | { kind: 'chat'; chatId: string }
   | { kind: 'new'; repoId: string | null }
-  | { kind: 'all' }
+  | { kind: 'all'; tab: AllTab; project: string | null }
   /** The phone's Chats tab (the chat list). */
   | { kind: 'chats' }
   /** The desktop app's first-run flow. */
@@ -90,6 +95,14 @@ export const ALL_HASH = '#/all';
 export const NEW_HASH = '#/new';
 export const USAGE_HASH = '#/usage';
 export const REVIEW_HASH = '#/review';
+/** All projects on a tab, with the Board's project filter: `#/all?tab=needs`, `#/all?project=<id>`. */
+export function allHash(tab: AllTab = 'board', project: string | null = null): string {
+  const q = new URLSearchParams();
+  if (tab !== 'board') q.set('tab', tab);
+  if (project) q.set('project', project);
+  const s = q.toString();
+  return s ? `${ALL_HASH}?${s}` : ALL_HASH;
+}
 /** The removed Health page's address: it redirects to Usage (see app.tsx). */
 export const OLD_HEALTH_HASH = '#/health';
 export const CHATS_HASH = '#/chats';
@@ -168,7 +181,12 @@ const decode = (v: string | undefined): string | null => {
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#/, '');
   let m: RegExpExecArray | null;
-  if (h === '/all') return { kind: 'all' };
+  if (h === '/all' || h.startsWith('/all?')) {
+    const q = new URLSearchParams(h.slice('/all?'.length));
+    // Values are matched against the known tabs; anything else is the Board. The project id is matched by the page.
+    const tab = ALL_TABS.find((t) => t === q.get('tab')) ?? 'board';
+    return { kind: 'all', tab, project: q.get('project') || null };
+  }
   if (h === '/usage' || h.startsWith('/usage?'))
     return { kind: 'usage', search: h.slice('/usage'.length + 1) };
   let u = /^\/usage\/task\/([^/?]+)\/([^/?]+)/.exec(h);

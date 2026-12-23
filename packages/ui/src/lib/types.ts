@@ -154,6 +154,8 @@ export interface Overview {
     chatId: string;
     title: string;
     reason: WaitingReason;
+    /** The unfinished task the chat is on (the main project's id); null without one. Missing from an older server. */
+    task?: { repoId: string; slug: string; stepName: string } | null;
   }[];
   /** One card per project: the Project fields plus its health dot. */
   projects: (Project & {
@@ -171,7 +173,11 @@ export interface Overview {
     title: string;
     type: string | null;
     branch: string | null;
-    steps: { id: string; name: string; status: StepStatus }[];
+    /** The ticket key; missing from an older server. */
+    ticket?: string | null;
+    /** The most recently active chat bound to the task; missing from an older server. */
+    chatId?: string | null;
+    steps: { id: string; name: string; status: StepStatus; custom?: boolean }[];
   }[];
   /** Projects whose health dot isn't green. */
   attention: number;
@@ -1610,6 +1616,9 @@ export type ReviewModel = 'haiku' | 'sonnet' | 'opus';
 export type ReviewTarget =
   { kind: 'task'; repoId: string; slug: string } | { kind: 'chat'; repoId: string; chatId: string };
 
+/** A review row's status: a task is running, open, finished or abandoned; a chat is running or ended. */
+export type LiveReviewStatus = 'running' | 'open' | 'finished' | 'abandoned' | 'ended';
+
 /** GET /api/live-review?repoId=&slug= (or &chatId=) */
 export interface LiveReviewData {
   /** `task~<repoId>~<slug>` or `chat~<repoId>~<chatId>`: the key of its SSE events. */
@@ -1623,8 +1632,14 @@ export interface LiveReviewData {
     /** The current step's name from the task; falls back to the id. */
     stepName?: string | null;
     running: boolean;
+    /** The same values as the list's; missing from an older server. */
+    status?: LiveReviewStatus;
+    /** A task's steps in order, custom ones included; [] for a chat. Missing from an older server. */
+    steps?: { id: string; name: string; status: StepStatus; custom?: boolean }[];
     chatId: string | null;
   };
+  /** The last Auto review's verdict (the opening of the page marks a problem seen); null when none ran. */
+  auto?: LiveReviewAuto | null;
   /** What the reviewer may read, one line each. */
   readable: { label: string; path: string }[];
   /** The target's usage totals; null when the index has nothing yet. */
@@ -1651,9 +1666,11 @@ export interface LiveReviewListItem {
   chatId?: string;
   title: string;
   /** A task: running, open, finished or abandoned. A chat: running or ended. */
-  status: 'running' | 'open' | 'finished' | 'abandoned' | 'ended';
+  status: LiveReviewStatus;
   /** A task's current step id; null for a chat and for a finished or abandoned task. */
   step: string | null;
+  /** That step's name (a custom step has one of its own). */
+  stepName?: string | null;
   /** ISO time; null when nothing is known. */
   lastActivity: string | null;
   usage: { tokens: number; costUsd: number | null } | null;

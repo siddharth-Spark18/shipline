@@ -394,6 +394,29 @@ function stepNameOf(entry) {
   return cur && typeof cur.name === 'string' && cur.name ? cur.name : null;
 }
 
+// The status word the list and the details page share: a task is running, abandoned, finished or open; a chat is
+// running or ended. One helper, so the two can't differ.
+function reviewStatus({ kind, running, abandoned, complete }) {
+  if (kind === 'chat') return running ? 'running' : 'ended';
+  if (running) return 'running';
+  if (abandoned) return 'abandoned';
+  return complete ? 'finished' : 'open';
+}
+
+// A task's steps as the details page's timeline reads them, custom ones included; [] without steps.
+function stepsOf(entry) {
+  const steps =
+    entry && entry.manifest && Array.isArray(entry.manifest.steps) ? entry.manifest.steps : [];
+  return steps
+    .filter((s) => s && typeof s.id === 'string')
+    .map((s) => ({
+      id: s.id,
+      name: typeof s.name === 'string' && s.name ? s.name : s.id,
+      status: typeof s.status === 'string' ? s.status : 'pending',
+      ...(s.custom === true ? { custom: true } : {}),
+    }));
+}
+
 // What a Shipline run is, one line per step, for the system prompt.
 const STEP_LINES = [
   'understand: read the request and the code, ask what is unclear',
@@ -576,6 +599,7 @@ export function createLiveReview(app, opts = {}) {
       const latest = [...withTask].sort((a, b) =>
         String(b.last_active || '').localeCompare(String(a.last_active || '')),
       )[0];
+      const running = withTask.some((c) => chatRunning(repo, c));
       return {
         target,
         key,
@@ -590,7 +614,14 @@ export function createLiveReview(app, opts = {}) {
         // The current step's name (a custom step has one of its own); the page falls back to the id.
         stepName: stepNameOf(entry),
         stepLog: task ? task.stepLog : [],
-        running: withTask.some((c) => chatRunning(repo, c)),
+        running,
+        status: reviewStatus({
+          kind: 'task',
+          running,
+          abandoned: task ? task.abandoned : Boolean(entry.manifest.abandoned),
+          complete: task ? task.complete : Boolean(entry.manifest.complete),
+        }),
+        steps: stepsOf(entry),
         chatId: latest ? latest.id : null,
         sessions,
         chatIds: new Set(withTask.map((c) => c.id)),
@@ -600,6 +631,7 @@ export function createLiveReview(app, opts = {}) {
     }
     const chat = chats.find((c) => c.id === target.chatId);
     if (!chat) throw new HttpError(404, 'unknown-chat', 'No such chat');
+    const chatIsRunning = chatRunning(repo, chat);
     return {
       target,
       key,
@@ -609,7 +641,9 @@ export function createLiveReview(app, opts = {}) {
       title: chat.title || `Chat ${short(chat.id)}`,
       step: null,
       stepLog: [],
-      running: chatRunning(repo, chat),
+      running: chatIsRunning,
+      status: reviewStatus({ kind: 'chat', running: chatIsRunning }),
+      steps: [],
       chatId: chat.id,
       sessions: new Set([chat.id]),
       chatIds: new Set([chat.id]),
@@ -654,8 +688,11 @@ export function createLiveReview(app, opts = {}) {
         step: r.step,
         ...(r.stepName ? { stepName: r.stepName } : {}),
         running: r.running,
+        status: r.status,
+        steps: r.steps,
         chatId: r.chatId,
       },
+      auto: record && record.auto ? record.auto : null,
       readable: readableFor(r).readable,
       usage: summary && summary.totals.requests > 0 ? summary.totals : null,
       review: {
@@ -740,14 +777,14 @@ export function createLiveReview(app, opts = {}) {
           project: repo.name,
           slug: task.slug,
           title: task.title || task.slug,
-          status: running
-            ? 'running'
-            : task.abandoned
-              ? 'abandoned'
-              : task.complete
-                ? 'finished'
-                : 'open',
+          status: reviewStatus({
+            kind: 'task',
+            running,
+            abandoned: task.abandoned,
+            complete: task.complete,
+          }),
           step: entry && !task.abandoned && !task.complete ? entry.next || null : null,
+          stepName: entry && !task.abandoned && !task.complete ? stepNameOf(entry) : null,
           lastActivity,
           usage: usageOf(taskUse, `${repo.repoId}~${task.slug}`),
           review: reviewOf(key),
@@ -764,7 +801,7 @@ export function createLiveReview(app, opts = {}) {
           project: repo.name,
           chatId: chat.id,
           title: chat.title || `Chat ${short(chat.id)}`,
-          status: chatRunning(repo, chat) ? 'running' : 'ended',
+          status: reviewStatus({ kind: 'chat', running: chatRunning(repo, chat) }),
           step: null,
           lastActivity: chat.last_active || chat.created || null,
           usage: usageOf(sessionUse, `${repo.repoId}~${chat.id}`),

@@ -114,8 +114,12 @@ export function QuestionCard({
   // Keys go to the card; the decision dock gives it focus when it appears (see DecisionDock).
   // Switching tabs can unmount the focused option; keep the keys working.
   useEffect(() => {
-    const el = document.activeElement;
-    if (!el || el === document.body) box.current?.focus({ preventScroll: true });
+    // Checked a frame later: the old tab's content is still in the page when this effect runs.
+    const frame = requestAnimationFrame(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) box.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [tab]);
 
   /** Enter (or a field's Enter): on to the next tab, or send when this is the last one and everything is answered. */
@@ -205,7 +209,10 @@ export function QuestionCard({
       : null;
     return (
       <fieldset className="flex min-w-0 flex-col gap-2">
-        <legend className="mb-1 text-sm font-medium">{q.question}</legend>
+        <legend className="text-sm font-semibold">{q.question}</legend>
+        <p className="mb-1 text-xs text-muted-foreground">
+          {q.multiSelect ? 'Choose all that apply.' : 'Choose one.'}
+        </p>
         <PreviewLayout preview={previewText}>
           {q.multiSelect ? (
             <ChoiceChecks
@@ -228,6 +235,7 @@ export function QuestionCard({
               onChoose={(label) => pick(q, label)}
               onActive={setActiveOption}
               numberKeys={false}
+              radio
               big={mobile}
             />
           )}
@@ -237,6 +245,7 @@ export function QuestionCard({
           onChange={(v) => set(q, { other: v, labels: v.trim() ? [] : s.labels })}
           onSubmit={advance}
           label={`Other answer for: ${q.question}`}
+          radio={!q.multiSelect}
           big={mobile}
         />
       </fieldset>
@@ -320,6 +329,17 @@ export function QuestionCard({
   // One row: the primary action (Next on a question tab, Send on the Submit tab or a single question), then Skip.
   const buttons = (
     <>
+      {multi && tab > 0 && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className={btn}
+          disabled={pending}
+          onClick={() => goto(tab - 1)}
+        >
+          Previous
+        </Button>
+      )}
       {!multi || onSubmitTab ? (
         sendButton
       ) : (

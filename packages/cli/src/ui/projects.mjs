@@ -1111,11 +1111,46 @@ export function createProjects(app) {
           title: v.title,
           type: v.type,
           branch: v.branch,
-          steps: v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status })),
+          ticket: v.key ?? null,
+          steps: v.steps.map((s) => ({
+            id: s.id,
+            name: s.name,
+            status: s.status,
+            ...(s.custom ? { custom: true } : {}),
+          })),
         };
       });
     } catch {
       return [];
+    }
+  }
+
+  // The most recently active chat bound to a task: `chats` are the project's sessions (one store shared by its
+  // worktrees), so a worktree chat counts and a chat of a removed worktree does not. Null when none.
+  function latestChatOf(chats, known, dir) {
+    let best = null;
+    for (const c of chats) {
+      if (c.task_dir !== dir) continue;
+      if (c.worktree_id && !known.has(c.worktree_id)) continue;
+      const at = String(c.last_active || c.created || '');
+      if (!best || at > best.at) best = { id: c.id, at };
+    }
+    return best ? best.id : null;
+  }
+
+  // The unfinished task a waiting chat is on, as { repoId, slug, stepName }, from the chat's current task_dir.
+  // `repoId` is the main project's. Null for a chat without a task, a finished, abandoned or missing task.
+  function waitingTaskOf(root, mainId, chat) {
+    if (!chat || !chat.task_dir) return null;
+    try {
+      const t = readTask(root, chat.task_dir);
+      if (!t || t.legacy || t.manifest.complete || t.manifest.abandoned) return null;
+      const v = makeTaskView({ repo: { root } })(t);
+      const cur = v.steps.find((s) => s.status === 'current');
+      if (!cur) return null;
+      return { repoId: mainId, slug: v.slug, stepName: cur.name };
+    } catch {
+      return null;
     }
   }
 
@@ -1361,14 +1396,15 @@ export function createProjects(app) {
       const ctx = contexts.get(w.id);
       const main = w.worktreeOf && all.find((m) => m.id === w.worktreeOf);
       if (!main || !ctx || ctx.mode !== 'repo') continue;
-      const titles = new Map(listChats(w.root).map((c) => [c.id, c.title]));
+      const chatsOf = new Map(listChats(w.root).map((c) => [c.id, c]));
       for (const x of ctx.waitingInfo().items)
         needsYou.push({
           repoId: w.id,
           repoName: main.name,
           chatId: x.chatId,
-          title: titles.get(x.chatId) ?? 'Chat',
+          title: chatsOf.get(x.chatId)?.title ?? 'Chat',
           reason: x.reason,
+          task: waitingTaskOf(w.root, main.id, chatsOf.get(x.chatId)),
         });
     }
     for (const p of list0) {
@@ -1383,27 +1419,36 @@ export function createProjects(app) {
       };
       projects.push(card);
       if (p.state === 'install' || p.state === 'missing') continue;
-      const titles = new Map();
+      let chats = [];
       try {
-        for (const c of listChats(p.root)) titles.set(c.id, c.title);
+        chats = listChats(p.root);
       } catch {
         // No chats.
       }
+      const chatsOf = new Map(chats.map((c) => [c.id, c]));
       if (ctx && ctx.mode === 'repo') {
         for (const w of ctx.waitingInfo().items) {
           needsYou.push({
             repoId: p.id,
             repoName: p.name,
             chatId: w.chatId,
-            title: titles.get(w.chatId) ?? 'Chat',
+            title: chatsOf.get(w.chatId)?.title ?? 'Chat',
             reason: w.reason,
+            task: waitingTaskOf(p.root, p.id, chatsOf.get(w.chatId)),
           });
         }
       }
       if (p.state === 'ok') {
         const open = await openTasksOf({ root: p.root }, ctx);
+        const known = new Set(all.map((e) => e.id));
         card.unfinished = open.length;
-        for (const t of open) tasks.push({ repoId: p.id, repoName: p.name, ...t });
+        for (const t of open)
+          tasks.push({
+            repoId: p.id,
+            repoName: p.name,
+            ...t,
+            chatId: latestChatOf(chats, known, t.dir),
+          });
       }
     }
     return {

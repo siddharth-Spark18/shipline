@@ -42,6 +42,7 @@ import {
   useCollapsedGroups,
   type ChatRowData,
 } from '@/components/sidebar-chat-row';
+import { useNow } from '@/lib/time';
 import { SidebarSearch, matchesSearch } from '@/components/sidebar-search';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -172,6 +173,8 @@ export function AppSidebar({
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
   const [collapsed, toggleGroup] = useCollapsedGroups();
+  // One timer for every row's age.
+  const now = useNow();
   const [renaming, setRenaming] = useState<ChatRowData | null>(null);
   const [deleting, setDeleting] = useState<ChatRowData | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
@@ -418,6 +421,7 @@ export function AppSidebar({
                     active={
                       active === 'chat' && (r.id === selectedChatId || r.target === selectedChatId)
                     }
+                    now={now}
                     onOpen={() => openRow(r)}
                     onRename={r.movedTo ? undefined : () => setRenaming(r)}
                     onDelete={

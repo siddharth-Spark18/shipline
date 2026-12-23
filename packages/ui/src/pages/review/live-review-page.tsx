@@ -1,7 +1,22 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '@/lib/cn';
-import { ArrowLeftIcon, ListTreeIcon, MoreHorizontalIcon, SquareIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  CircleCheckIcon,
+  MessageSquareIcon,
+  MoreHorizontalIcon,
+  SquareIcon,
+} from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,13 +41,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
@@ -41,15 +49,14 @@ import { ApiError } from '@/lib/api';
 import { queryKeys } from '@/lib/events';
 import {
   useLiveReview,
-  useMediaQuery,
   useSendLiveReview,
   useStartOverLiveReview,
   useStopLiveReview,
 } from '@/lib/queries';
-import { pageDetail } from '@/lib/layout';
+import { chatText, pageDetail } from '@/lib/layout';
 import { REVIEW_HASH, USAGE_HASH, chatHash } from '@/lib/routes';
-import { fmtCost } from '@/lib/usage';
-import type { LiveReviewData, ReviewModel, ReviewTarget } from '@/lib/types';
+import { fmtCost, fmtWhen } from '@/lib/usage';
+import type { LiveReviewData, LiveReviewStatus, ReviewModel, ReviewTarget } from '@/lib/types';
 import { COMPOSER_FIELD_CLASS, ComposerShell, SendButton } from '@/pages/chat/composer';
 import { MessageList } from '@/pages/chat/message-list';
 import { buildItems } from '@/pages/chat/timeline';
@@ -66,7 +73,31 @@ const MODELS: { value: ReviewModel; label: string }[] = [
   { value: 'opus', label: 'Opus' },
 ];
 
-const DRAWER_KEY = 'shipline.liveReview.whatHappenedOpen';
+const STATUS_LABEL: Record<LiveReviewStatus, string> = {
+  running: 'Running',
+  open: 'Open',
+  finished: 'Finished',
+  abandoned: 'Abandoned',
+  ended: 'Ended',
+};
+
+/** What happened's width from the page's own container: 400px from 1000px, 320px from 740px, else the two tabs. */
+const sideWidthFor = (w: number): 400 | 320 | null => (w >= 1000 ? 400 : w >= 740 ? 320 : null);
+
+/** The width of an element, kept up to date as it resizes (measured before the first paint). */
+function useElementWidth<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
 
 const STARTERS = ['What happened so far?', 'What went wrong?', 'Where did the tokens go?'];
 
@@ -171,6 +202,7 @@ function Frame({ title, children }: { title: string; children: ReactNode }) {
 
 function Review({ data, local }: { data: LiveReviewData; local: string }) {
   const { target, header, readable } = data;
+  const auto = data.auto ?? null;
   const key = data.key;
   const state = useLiveReviewState(key);
   const send = useSendLiveReview(target);
@@ -181,27 +213,12 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   const [text, setText] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [readOpen, setReadOpen] = useState(false);
-  const wide = useMediaQuery('(min-width: 1024px)');
-  // The starting tab below `lg`: the conversation when there is one, otherwise what happened. The composer text and the tab
+  const [rootRef, rootWidth] = useElementWidth<HTMLDivElement>();
+  const sideWidth = sideWidthFor(rootWidth);
+  const wide = sideWidth !== null;
+  // The starting tab below 740px: the conversation when there is one, otherwise what happened. The composer text and the tab
   // live here, so switching tabs keeps what was typed.
   const [tab, setTab] = useState<'what' | 'ask'>(() => (state.entries.length > 0 ? 'ask' : 'what'));
-  // Wide layout: "What happened" is a drawer over the right side; Ask Claude fills the page. Open or closed is
-  // remembered on this device for the next review.
-  const [drawer, setDrawerState] = useState(() => {
-    try {
-      return localStorage.getItem(DRAWER_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
-  const setDrawer = (open: boolean) => {
-    setDrawerState(open);
-    try {
-      localStorage.setItem(DRAWER_KEY, open ? '1' : '0');
-    } catch {
-      // Private mode: not remembered.
-    }
-  };
   const [focusTick, setFocusTick] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -243,7 +260,6 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   const fill = (question: string) => {
     setText((t) => (t.trim() ? `${t.replace(/\s+$/, '')}\n${question}` : question));
     setTab('ask');
-    setDrawer(false);
     setFocusTick((n) => n + 1);
   };
   useEffect(() => {
@@ -289,67 +305,107 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
     );
 
   const composer = (
-    <div className="flex shrink-0 flex-col gap-2 border-t p-3">
-      {unavailable && (
-        <Alert variant="destructive">
-          <AlertDescription>Claude Code isn&apos;t available.</AlertDescription>
-        </Alert>
-      )}
-      <ComposerShell
-        field={
-          <Textarea
-            ref={box}
-            aria-label="Ask a question about this review"
-            placeholder="Ask about what happened…"
-            rows={2}
-            className={cn(COMPOSER_FIELD_CLASS, 'max-h-40 min-h-12 overflow-y-auto')}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKey}
-          />
-        }
-        chips={
-          <>
-            <Select value={picked} onValueChange={(v) => setModel(v as ReviewModel)}>
-              <SelectTrigger size="sm" className="max-md:h-11" aria-label="Model">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MODELS.map((m) => (
-                  <SelectItem key={m.value} value={m.value}>
-                    {m.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {cost && <span className="text-xs text-muted-foreground tabular-nums">{cost}</span>}
-            <span className="flex-1" />
-          </>
-        }
-        action={
-          <>
-            {busy && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="max-md:h-11"
-                disabled={stop.isPending}
-                onClick={() => stop.mutate()}
-              >
-                <SquareIcon /> Stop
-              </Button>
-            )}
-            <SendButton
-              label="Send"
-              mobile={isMobile}
-              disabled={busy || send.isPending || !text.trim()}
-              onClick={() => ask(text)}
+    <div className="shrink-0 border-t p-3">
+      <div className={cn('mx-auto flex w-full flex-col gap-2', chatText)}>
+        {unavailable && (
+          <Alert variant="destructive">
+            <AlertDescription>Claude Code isn&apos;t available.</AlertDescription>
+          </Alert>
+        )}
+        <ComposerShell
+          field={
+            <Textarea
+              ref={box}
+              aria-label="Ask a question about this review"
+              placeholder="Ask about what happened…"
+              rows={2}
+              className={cn(COMPOSER_FIELD_CLASS, 'max-h-40 min-h-12 overflow-y-auto')}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKey}
             />
-          </>
-        }
-      />
+          }
+          chips={
+            <>
+              <Select value={picked} onValueChange={(v) => setModel(v as ReviewModel)}>
+                <SelectTrigger size="sm" className="max-md:h-11" aria-label="Model">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MODELS.map((m) => (
+                    <SelectItem key={m.value} value={m.value}>
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {cost && <span className="text-xs text-muted-foreground tabular-nums">{cost}</span>}
+              <span className="flex-1" />
+            </>
+          }
+          action={
+            <>
+              {busy && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="max-md:h-11"
+                  disabled={stop.isPending}
+                  onClick={() => stop.mutate()}
+                >
+                  <SquareIcon /> Stop
+                </Button>
+              )}
+              <SendButton
+                label="Send"
+                mobile={isMobile}
+                disabled={busy || send.isPending || !text.trim()}
+                onClick={() => ask(text)}
+              />
+            </>
+          }
+        />
+      </div>
     </div>
   );
+
+  const verdict = auto ? (
+    <div className={cn('mx-auto w-full shrink-0 px-3 pt-3', chatText)}>
+      <section
+        aria-label="Auto review"
+        className={cn(
+          'flex flex-col gap-1 rounded-lg border bg-card p-3 text-sm',
+          auto.verdict === 'problem' && 'border-l-2 border-l-warning',
+        )}
+      >
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="flex items-center gap-1.5 font-medium">
+            {auto.verdict === 'problem' ? (
+              <AlertTriangleIcon className="size-4 text-warning" aria-hidden />
+            ) : (
+              <CircleCheckIcon className="size-4 text-stage-done" aria-hidden />
+            )}
+            {auto.verdict === 'problem' ? 'Problem found' : 'OK'}
+          </h2>
+          <span className="ml-auto text-xs text-muted-foreground">
+            Auto review, {fmtWhen(auto.at)}
+          </span>
+        </div>
+        {auto.summary && <p className="break-words">{auto.summary}</p>}
+        {auto.verdict === 'problem' && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="w-fit max-md:h-11"
+            onClick={() => fill('What went wrong?')}
+          >
+            <MessageSquareIcon /> Ask what went wrong
+          </Button>
+        )}
+      </section>
+    </div>
+  ) : null;
 
   const happened = (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
@@ -358,84 +414,96 @@ function Review({ data, local }: { data: LiveReviewData; local: string }) {
   );
   const asking = (
     <>
+      {verdict}
       {conversation}
       {composer}
     </>
   );
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2">
-        <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
-          <a href={REVIEW_HASH}>
-            <ArrowLeftIcon /> All reviews
-          </a>
-        </Button>
-        <h1 className="min-w-0 break-words text-base font-semibold">{header.title}</h1>
-        <Badge variant="secondary">{header.kind === 'task' ? 'Task' : 'Chat'}</Badge>
-        {header.step && <Badge variant="outline">{header.stepName || stepName(header.step)}</Badge>}
-        {header.running && <Badge>Running</Badge>}
-        <span className="text-xs text-muted-foreground">{header.project}</span>
-        <span className="ml-auto" />
-        {wide && (
-          <Button
-            size="sm"
-            variant={drawer ? 'secondary' : 'ghost'}
-            aria-expanded={drawer}
-            onClick={() => setDrawer(!drawer)}
-          >
-            <ListTreeIcon /> What happened
+    <div ref={rootRef} className="flex min-h-0 w-full flex-1 flex-col">
+      {/* One row while both sides are shown (a long title is cut); below that the title and badges wrap beside the actions. */}
+      <div className="flex shrink-0 items-start gap-x-2 border-b px-3 py-2">
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 items-center gap-x-2 gap-y-1 *:shrink-0',
+            !wide && 'flex-wrap',
+          )}
+        >
+          <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
+            <a href={REVIEW_HASH}>
+              <ArrowLeftIcon /> All reviews
+            </a>
           </Button>
-        )}
-        <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
-          <a href={header.chatId ? chatHash(header.chatId) : USAGE_HASH}>
-            {header.chatId ? 'Open chat' : 'Usage'}
-          </a>
-        </Button>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="More"
-              title="More"
-              className="max-md:size-11"
-            >
-              <MoreHorizontalIcon />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem disabled={busy} onSelect={() => setConfirmOpen(true)}>
-              Start over
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setReadOpen(true)}>What it can read</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          <h1
+            title={header.title}
+            className={cn(
+              'min-w-0 text-base font-semibold',
+              wide ? 'shrink! truncate' : 'max-w-full break-words',
+            )}
+          >
+            {header.title}
+          </h1>
+          <Badge variant="secondary">{header.kind === 'task' ? 'Task' : 'Chat'}</Badge>
+          {header.step && (
+            <Badge variant="outline">{header.stepName || stepName(header.step)}</Badge>
+          )}
+          {(header.status ?? (header.running ? 'running' : null)) && (
+            <Badge variant={header.running ? 'default' : 'secondary'}>
+              {STATUS_LABEL[header.status ?? 'running']}
+            </Badge>
+          )}
+          <span className="text-xs text-muted-foreground">{header.project}</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button asChild size="sm" variant="ghost" className="w-fit max-md:h-11">
+            <a href={header.chatId ? chatHash(header.chatId) : USAGE_HASH}>
+              {header.chatId ? 'Open chat' : 'Usage'}
+            </a>
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="More"
+                title="More"
+                className="max-md:size-11"
+              >
+                <MoreHorizontalIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem disabled={busy} onSelect={() => setConfirmOpen(true)}>
+                Start over
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setReadOpen(true)}>
+                What it can read
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
 
       {wide ? (
-        <>
+        <div className="flex min-h-0 flex-1">
           <section aria-labelledby="review-ask" className="flex min-h-0 min-w-0 flex-1 flex-col">
             <h2 id="review-ask" className="sr-only">
               Ask Claude
             </h2>
             {asking}
           </section>
-          <Sheet open={drawer} onOpenChange={setDrawer}>
-            <SheetContent
-              side="right"
-              className="flex w-[min(560px,92vw)] flex-col gap-0 p-0 sm:max-w-none"
-            >
-              <SheetHeader className="shrink-0 border-b">
-                <SheetTitle>What happened</SheetTitle>
-                <SheetDescription className="sr-only">
-                  Tokens, cost, agents, tools and steps of this {header.kind}.
-                </SheetDescription>
-              </SheetHeader>
-              <div className="flex min-h-0 flex-1 flex-col">{happened}</div>
-            </SheetContent>
-          </Sheet>
-        </>
+          <aside
+            aria-labelledby="review-happened"
+            style={{ width: sideWidth }}
+            className="flex min-h-0 shrink-0 flex-col border-l"
+          >
+            <h2 id="review-happened" className="shrink-0 border-b px-4 py-3 text-sm font-semibold">
+              What happened
+            </h2>
+            {happened}
+          </aside>
+        </div>
       ) : (
         <Tabs
           value={tab}

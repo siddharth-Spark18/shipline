@@ -4,9 +4,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 
 /**
- * The compact choice rows both the permission card and the question card use (replacing the tall filled buttons):
- * a number key hint on the left, the label with a muted one-line description, and the rule text (`Bash(npm test)`) on
- * the right in mono. Hover and the selected row are highlighted.
+ * The bordered choice rows both the permission card and the question card use: each option is a full-width row you can
+ * click anywhere, with a number key hint on the left, an optional radio (or, for several answers, a checkbox), the label
+ * with a muted description, and the rule text (`Bash(npm test)`) on the right in mono. Hover and the selected row are
+ * highlighted (the selected row also has a filled radio dot or a ticked box, so the state is never colour alone).
  */
 export interface ChoiceOption {
   value: string;
@@ -23,7 +24,23 @@ export interface ChoiceOption {
 }
 
 const ROW =
-  'flex w-full min-h-8 items-start gap-3 rounded-md px-2.5 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent/70 focus-visible:bg-accent disabled:opacity-50 motion-reduce:transition-none';
+  'flex w-full min-h-10 items-start gap-3 rounded-lg border bg-card px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent/70 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 motion-reduce:transition-none';
+const ROW_ON = 'border-primary bg-accent';
+
+/** The radio circle of a row: decorative (the row itself is the radio), a filled dot when chosen. */
+function RadioMark({ on }: { on: boolean }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        'mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border',
+        on ? 'border-primary' : 'border-input',
+      )}
+    >
+      {on && <span className="size-2 rounded-full bg-primary" />}
+    </span>
+  );
+}
 
 function Hint({ n }: { n: number }) {
   return (
@@ -84,6 +101,7 @@ export function ChoiceRows({
   onActive,
   label,
   numberKeys = true,
+  radio = false,
   big = false,
   className,
 }: {
@@ -96,6 +114,8 @@ export function ChoiceRows({
   label: string;
   /** Pressing 1-9 chooses (off where the parent card already handles the digits). */
   numberKeys?: boolean;
+  /** Show a radio circle in each row (a question); off where choosing acts at once (the permission prompt). */
+  radio?: boolean;
   /** Larger rows for a phone. */
   big?: boolean;
   className?: string;
@@ -143,7 +163,7 @@ export function ChoiceRows({
       aria-label={label}
       onKeyDown={onKeyDown}
       onMouseLeave={() => onActive?.(null)}
-      className={cn('flex flex-col gap-0.5', className)}
+      className={cn('flex flex-col gap-2', className)}
     >
       {options.map((o, i) => (
         <button
@@ -159,7 +179,7 @@ export function ChoiceRows({
           className={cn(
             ROW,
             big && 'min-h-12 items-center py-2 text-base',
-            o.value === value && 'bg-accent',
+            o.value === value && ROW_ON,
           )}
           onFocus={() => {
             setAt(i);
@@ -169,6 +189,7 @@ export function ChoiceRows({
           onClick={() => onChoose(o.value)}
         >
           {(o.hint ?? i + 1) < 10 && <Hint n={o.hint ?? i + 1} />}
+          {radio && <RadioMark on={o.value === value} />}
           <RowText option={o} />
         </button>
       ))}
@@ -196,7 +217,7 @@ export function ChoiceChecks({
 }) {
   const base = useId();
   return (
-    <div role="group" aria-label={label} className={cn('flex flex-col gap-0.5', className)}>
+    <div role="group" aria-label={label} className={cn('flex flex-col gap-2', className)}>
       {options.map((o, i) => {
         const id = `${base}-${i}`;
         return (
@@ -207,7 +228,7 @@ export function ChoiceChecks({
               ROW,
               'cursor-pointer',
               big && 'min-h-12 items-center py-2 text-base',
-              values.includes(o.value) && 'bg-accent/60',
+              values.includes(o.value) && ROW_ON,
             )}
           >
             <Checkbox
@@ -235,6 +256,7 @@ export function OtherRow({
   onSubmit,
   label,
   number,
+  radio = false,
   big = false,
 }: {
   value: string;
@@ -244,18 +266,24 @@ export function OtherRow({
   label: string;
   /** The row's place in the list (shows its key hint, with a plain number key picking nothing: it is a field). */
   number?: number;
+  /** Show the radio circle (a single-answer question), filled while the field has text. */
+  radio?: boolean;
   big?: boolean;
 }) {
   const active = value.trim() !== '';
   return (
     <div
       className={cn(
-        'flex items-center gap-3 rounded-md px-2.5 py-1',
-        active && 'bg-accent',
+        'flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border bg-card px-3 py-1.5 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
+        active && ROW_ON,
         big && 'min-h-12',
       )}
     >
       {number !== undefined && number < 10 && <Hint n={number} />}
+      {radio && <RadioMark on={active} />}
+      <span aria-hidden className="text-sm font-medium">
+        Other
+      </span>
       <Input
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -266,9 +294,9 @@ export function OtherRow({
             if (active) onSubmit();
           }
         }}
-        placeholder="Other (type your own answer)"
+        placeholder="Type your own answer"
         aria-label={label}
-        className={cn('h-8 flex-1', big && 'h-11')}
+        className={cn('h-8 min-w-40 flex-1 basis-48', big && 'h-11')}
       />
     </div>
   );

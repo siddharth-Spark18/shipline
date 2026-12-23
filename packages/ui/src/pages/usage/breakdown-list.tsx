@@ -39,16 +39,6 @@ export function BreakdownList({
               <span className="text-body truncate font-medium">{r.label}</span>
               {r.context && <span className="text-meta truncate">{r.context}</span>}
             </span>
-            <span
-              className="hidden h-1.5 w-32 shrink-0 overflow-hidden rounded-full bg-muted sm:block"
-              role="img"
-              aria-label={`${Math.round(pct * 100)}% of the ${byCost ? 'cost' : 'tokens'}`}
-            >
-              <span
-                className="block h-full rounded-full bg-primary"
-                style={{ width: `${Math.max(pct * 100, pct > 0 ? 2 : 0)}%` }}
-              />
-            </span>
             <span className="text-body w-16 shrink-0 text-right font-medium tabular-nums">
               {fmtCost(r.totals.costUsd)}
             </span>
@@ -58,11 +48,21 @@ export function BreakdownList({
           </>
         );
         return (
-          <li key={r.key} className="flex items-center gap-1 border-b last:border-b-0">
+          <li
+            key={r.key}
+            className="relative flex items-center gap-1 overflow-hidden border-b last:border-b-0"
+          >
+            {/* The row's share of the cost (of the tokens when nothing is priced) as a tint behind it; the numbers stay written out. */}
+            <span
+              role="img"
+              aria-label={`${Math.round(pct * 100)}% of the ${byCost ? 'cost' : 'tokens'}`}
+              className="pointer-events-none absolute inset-y-0 left-0 bg-primary/10"
+              style={{ width: `${Math.max(pct * 100, pct > 0 ? 2 : 0)}%` }}
+            />
             {r.drill ? (
               <button
                 type="button"
-                className="flex min-h-12 min-w-0 flex-1 items-center gap-4 rounded-lg px-3 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-14"
+                className="relative flex min-h-12 min-w-0 flex-1 items-center gap-4 rounded-lg px-3 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-14"
                 onClick={() => onDrill(r)}
               >
                 {body}
@@ -71,7 +71,7 @@ export function BreakdownList({
                 </span>
               </button>
             ) : (
-              <div className="flex min-h-12 min-w-0 flex-1 items-center gap-4 px-3 py-2">
+              <div className="relative flex min-h-12 min-w-0 flex-1 items-center gap-4 px-3 py-2">
                 {body}
               </div>
             )}

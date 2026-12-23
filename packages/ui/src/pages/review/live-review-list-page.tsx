@@ -1,5 +1,11 @@
 import { useMemo, useState } from 'react';
-import { InboxIcon } from 'lucide-react';
+import {
+  AlertTriangleIcon,
+  CircleCheckIcon,
+  GitBranchIcon,
+  InboxIcon,
+  MessageSquareIcon,
+} from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { EmptyState } from '@/components/empty-state';
 import { Page, PageHeader } from '@/components/page';
@@ -16,10 +22,11 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { isDesktop } from '@/lib/desktop';
+import { BUILTIN_STEPS } from '@/lib/flow';
 import { useLiveReviewList, useLiveReviewSettings, useProjects } from '@/lib/queries';
 import { reviewChatHash, reviewListHash, reviewTaskHash } from '@/lib/routes';
 import type { LiveReviewListItem } from '@/lib/types';
-import { fmtCost, fmtWhen } from '@/lib/usage';
+import { fmtCost, fmtTokens, fmtWhen } from '@/lib/usage';
 import { AutoControls } from '@/pages/review/live-review-settings';
 import { Segmented } from '@/pages/settings/settings-row';
 
@@ -99,8 +106,6 @@ export function LiveReviewListPage({ search }: { search: string }) {
         title="Live review"
         description="Ask Claude what happened in any task or chat. Pick one to open its review."
       />
-      {/* The app has these in Settings > Live review; the CLI's browser UI has no Settings page. */}
-      {!inApp && settings.data && <AutoControls settings={settings.data} />}
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
           label="Show"
@@ -135,6 +140,12 @@ export function LiveReviewListPage({ search }: { search: string }) {
           aria-label="Search tasks and chats"
           className="w-full max-w-sm max-md:h-11"
         />
+        {/* The app has the mode in Settings > Live review; the CLI's browser UI has no Settings page. It shares the filters' line. */}
+        {!inApp && settings.data && (
+          <div className="md:ml-auto">
+            <AutoControls settings={settings.data} />
+          </div>
+        )}
       </div>
 
       {list.error ? (
@@ -180,7 +191,7 @@ export function LiveReviewListPage({ search }: { search: string }) {
           Nothing matches.
         </p>
       ) : (
-        <ul className="flex flex-col" aria-label="Tasks and chats">
+        <ul className="flex flex-col gap-2" aria-label="Tasks and chats">
           {shown.map((i) => (
             <li key={`${i.kind}~${i.repoId}~${i.kind === 'task' ? i.slug : i.chatId}`}>
               <Row item={i} />
@@ -192,39 +203,100 @@ export function LiveReviewListPage({ search }: { search: string }) {
   );
 }
 
-/** The review's state in a row: "Problem" (amber, the summary for screen readers and the tooltip), "OK" (green) or nothing. */
-function ReviewState({ auto }: { auto: LiveReviewListItem['auto'] }) {
+const STATUS_LABEL: Record<LiveReviewListItem['status'], string> = {
+  running: 'Running',
+  open: 'Open',
+  finished: 'Finished',
+  abandoned: 'Abandoned',
+  ended: 'Ended',
+};
+
+/** A task's current step as its name (a built-in id has one; any other id is shown as it is). */
+const stepName = (id: string | null) =>
+  id ? (BUILTIN_STEPS.find((s) => s.id === id)?.name ?? id) : null;
+
+/** The verdict as a chip: icon and words, so it is never colour alone ("Problem found" or "OK"); nothing without a review. */
+function VerdictChip({ auto }: { auto: LiveReviewListItem['auto'] }) {
   if (!auto) return null;
-  if (auto.verdict === 'ok') return <span className="text-stage-done text-xs font-medium">OK</span>;
+  if (auto.verdict === 'ok') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium text-stage-done">
+        <CircleCheckIcon className="size-3" aria-hidden />
+        OK
+      </span>
+    );
+  }
   return (
-    <span className="text-xs font-medium text-warning" title={auto.summary ?? undefined}>
-      Problem
-      {auto.summary && <span className="sr-only">{`: ${auto.summary}`}</span>}
+    <span className="inline-flex items-center gap-1 rounded-full border border-warning px-2 py-0.5 text-xs font-medium text-warning">
+      <AlertTriangleIcon className="size-3" aria-hidden />
+      Problem found
     </span>
   );
 }
 
-/** One compact row (about 36px): the title, the project, the time, the review state and the cost. */
+/**
+ * One row, two lines: the title; then the project, Task or Chat with its step, the status and the date. A problem adds its
+ * summary (text) on a line of its own. The verdict, cost and tokens are on the right. The cost is the task's or chat's own.
+ */
 function Row({ item }: { item: LiveReviewListItem }) {
   const when = fmtWhen(item.lastActivity);
-  const unseenProblem = item.auto?.verdict === 'problem' && item.auto.unseen;
+  const problem = item.auto?.verdict === 'problem' ? item.auto : null;
+  const step = item.stepName || stepName(item.step);
   return (
     <a
       href={hrefOf(item)}
-      className="flex min-h-9 items-center gap-3 rounded-lg px-2 py-1.5 text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring max-md:min-h-11"
+      className={cn(
+        'flex min-h-11 items-center gap-3 rounded-lg border bg-card px-3 py-2 text-sm hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+        problem && 'border-l-2 border-l-warning',
+      )}
     >
-      <span className={cn('min-w-0 flex-1 truncate', unseenProblem ? 'font-bold' : 'font-medium')}>
-        {item.title}
+      <span
+        aria-hidden
+        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground max-sm:hidden"
+      >
+        {item.kind === 'task' ? (
+          <GitBranchIcon className="size-4" />
+        ) : (
+          <MessageSquareIcon className="size-4" />
+        )}
       </span>
-      <Badge variant="outline" className="max-w-32 shrink-0 truncate max-sm:hidden">
-        {item.project}
-      </Badge>
-      {when && <span className="text-meta shrink-0 tabular-nums max-md:hidden">{when}</span>}
-      <span className="w-14 shrink-0 text-right">
-        <ReviewState auto={item.auto} />
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span
+          className={cn('truncate', problem?.unseen ? 'font-bold' : 'font-medium')}
+          title={item.title}
+        >
+          {item.title}
+        </span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <Badge variant="outline" className="max-w-32 shrink-0 truncate">
+            {item.project}
+          </Badge>
+          <span>
+            {item.kind === 'task' ? 'Task' : 'Chat'}
+            {step ? ` · ${step}` : ''}
+          </span>
+          <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+            {STATUS_LABEL[item.status]}
+          </Badge>
+          {when && <span className="tabular-nums">{when}</span>}
+        </span>
+        {problem?.summary && (
+          <span className="flex min-w-0 items-start gap-1.5 text-xs">
+            <AlertTriangleIcon className="mt-0.5 size-3 shrink-0" aria-hidden />
+            <span className="min-w-0 break-words">{problem.summary}</span>
+          </span>
+        )}
       </span>
-      <span className="text-meta w-14 shrink-0 text-right tabular-nums max-sm:hidden">
-        {item.usage ? fmtCost(item.usage.costUsd) : ''}
+      <span className="flex shrink-0 flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
+        <VerdictChip auto={item.auto} />
+        {item.usage && (
+          <span className="flex items-baseline gap-2 tabular-nums">
+            <span className="font-medium">{fmtCost(item.usage.costUsd)}</span>
+            <span className="text-meta text-xs max-sm:hidden">
+              {fmtTokens(item.usage.tokens)} tokens
+            </span>
+          </span>
+        )}
       </span>
     </a>
   );

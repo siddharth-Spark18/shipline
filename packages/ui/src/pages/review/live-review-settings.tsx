@@ -132,7 +132,7 @@ export function LiveReviewSettingsSection({ settings }: { settings: LiveReviewSe
   const { save, cap, setCap, capError, commitCap } = useCapDraft(settings);
   const auto = settings.mode === 'auto';
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex max-w-3xl flex-col gap-4">
       <SettingsGroup>
         <SettingsRow
           label="Mode"

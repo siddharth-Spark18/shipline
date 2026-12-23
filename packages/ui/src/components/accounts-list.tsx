@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronDownIcon,
+  CircleAlertIcon,
+  CircleCheckIcon,
   CopyIcon,
   DownloadIcon,
   EllipsisIcon,
@@ -10,6 +12,7 @@ import {
   LoaderCircleIcon,
   SparklesIcon,
   TicketIcon,
+  TriangleAlertIcon,
   XIcon,
   type LucideIcon,
 } from 'lucide-react';
@@ -28,7 +31,6 @@ import { api } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { useAccountAction, useAccounts, useAccountsJob } from '@/lib/queries';
-import { SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
 import type { AccountAction, AccountTool, AccountsEvent, AccountsStatus } from '@/lib/types';
 
 /** One row of the list: what it says about the tool, and what can be done to it. */
@@ -232,10 +234,17 @@ function Row({
     blocked && runningTool ? `Waiting for ${TOOL_NAMES[runningTool]} to finish` : undefined;
   const status = row.ok ? 'ok' : failed || row.failing ? 'failed' : 'action';
   const statusText = running && job && job.phase === 'running' ? job.message : row.line;
+  const chip = running
+    ? { text: 'Working', icon: LoaderCircleIcon, tone: 'text-muted-foreground', spin: true }
+    : status === 'ok'
+      ? { text: 'Ready', icon: CircleCheckIcon, tone: 'text-stage-done', spin: false }
+      : status === 'failed'
+        ? { text: 'Failed', icon: CircleAlertIcon, tone: 'text-destructive', spin: false }
+        : { text: 'Needs action', icon: TriangleAlertIcon, tone: 'text-warning', spin: false };
+  const ChipIcon = chip.icon;
   return (
-    <SettingsRow
-      as="li"
-      leading={
+    <li className="flex flex-col gap-3 px-4 py-3 text-sm @[760px]:rounded-xl @[760px]:bg-muted/50 @[760px]:p-4">
+      <div className="flex items-center gap-3">
         <span
           className={cn(
             'flex size-8 shrink-0 items-center justify-center rounded-md',
@@ -244,126 +253,115 @@ function Row({
         >
           <Icon className="size-4" aria-hidden />
         </span>
-      }
-      label={
-        <>
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 font-medium">
           {row.name}
           {row.optional && (
             <span className="text-xs font-normal text-muted-foreground">Optional</span>
           )}
-        </>
-      }
-      description={
-        <>
-          <span className="flex items-center gap-1.5">
-            <span
-              aria-hidden
-              className={cn(
-                'size-2 shrink-0 rounded-full',
-                status === 'ok' && 'bg-stage-done',
-                status === 'action' && 'bg-notice-reminder',
-                status === 'failed' && 'bg-notice-blocked',
-              )}
-            />
-            <span className="sr-only">
-              {status === 'ok' ? 'Ready: ' : status === 'failed' ? 'Failed: ' : 'Needs action: '}
-            </span>
-            {statusText}
+        </span>
+        {/* The state is a word and an icon, never only a colour. */}
+        <span
+          className={cn(
+            'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium',
+            chip.tone,
+          )}
+        >
+          <ChipIcon className={cn('size-3', chip.spin && 'animate-spin')} aria-hidden />
+          {chip.text}
+        </span>
+      </div>
+      <div className="flex flex-col gap-0.5 text-xs text-pretty text-muted-foreground">
+        <span>{statusText}</span>
+        {waitingFor && <span>{waitingFor}</span>}
+      </div>
+      {showCode && job && (
+        <div className="flex flex-col gap-2 rounded-md bg-muted p-3">
+          <span className="text-xs text-muted-foreground">
+            Enter this code on GitHub to finish signing in:
           </span>
-          {waitingFor && <span className="mt-0.5 block">{waitingFor}</span>}
-        </>
-      }
-      control={
-        running ? (
-          <>
-            <LoaderCircleIcon className="size-4 animate-spin text-muted-foreground" aria-hidden />
-            <span className="sr-only">Working</span>
-            <Button size="sm" variant="outline" onClick={onCancel}>
-              <XIcon aria-hidden />
-              Cancel
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className="font-mono text-2xl font-semibold tracking-widest"
+              aria-label={`Code ${job.code}`}
+            >
+              {job.code}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void copy(job.code ?? '', 'the code')}
+            >
+              <CopyIcon aria-hidden />
+              Copy
             </Button>
-          </>
-        ) : (
-          <>
-            {row.primary && (
-              <Button
-                size="sm"
-                disabled={blocked || pending}
-                title={waitingFor}
-                onClick={() => onRun(row.tool, row.primary!.action)}
-              >
-                {row.primary.label === 'Install' && <DownloadIcon aria-hidden />}
-                {row.primary.label}
+            <Button size="sm" onClick={() => openUrl(job.url ?? 'https://github.com/login/device')}>
+              Open GitHub
+            </Button>
+          </div>
+        </div>
+      )}
+      {running && job && job.phase === 'running' && job.url && !showCode && (
+        <div>
+          <Button size="sm" variant="outline" onClick={() => openUrl(job.url!)}>
+            Open the sign-in page again
+          </Button>
+        </div>
+      )}
+      {!running && failed && (
+        <FailureDetails event={failed} onRetry={() => onRun(failed.tool, failed.action)} />
+      )}
+      {(running || row.primary || row.menu.length > 0) && (
+        <div className="mt-auto flex items-center gap-2">
+          {running ? (
+            <>
+              <Button size="sm" variant="outline" onClick={onCancel}>
+                <XIcon aria-hidden />
+                Cancel
               </Button>
-            )}
-            {row.menu.length > 0 && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    aria-label={`More for ${row.name}`}
-                    disabled={blocked || pending}
-                  >
-                    <EllipsisIcon aria-hidden />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {row.menu.map((m) => (
-                    <DropdownMenuItem key={m.action} onSelect={() => onRun(row.tool, m.action)}>
-                      {m.label}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
-          </>
-        )
-      }
-      below={
-        <>
-          {showCode && job && (
-            <div className="flex flex-col gap-2 rounded-md bg-muted p-3">
               <span className="text-xs text-muted-foreground">
-                Enter this code on GitHub to finish signing in:
+                Progress stays in this card. The other cards wait.
               </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className="font-mono text-2xl font-semibold tracking-widest"
-                  aria-label={`Code ${job.code}`}
-                >
-                  {job.code}
-                </span>
+            </>
+          ) : (
+            <>
+              {row.primary && (
                 <Button
                   size="sm"
-                  variant="outline"
-                  onClick={() => void copy(job.code ?? '', 'the code')}
+                  disabled={blocked || pending}
+                  title={waitingFor}
+                  onClick={() => onRun(row.tool, row.primary!.action)}
                 >
-                  <CopyIcon aria-hidden />
-                  Copy
+                  {row.primary.label === 'Install' && <DownloadIcon aria-hidden />}
+                  {row.primary.label}
                 </Button>
-                <Button
-                  size="sm"
-                  onClick={() => openUrl(job.url ?? 'https://github.com/login/device')}
-                >
-                  Open GitHub
-                </Button>
-              </div>
-            </div>
+              )}
+              {row.menu.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="ml-auto"
+                      aria-label={`More for ${row.name}`}
+                      disabled={blocked || pending}
+                    >
+                      <EllipsisIcon aria-hidden />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {row.menu.map((m) => (
+                      <DropdownMenuItem key={m.action} onSelect={() => onRun(row.tool, m.action)}>
+                        {m.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </>
           )}
-          {running && job && job.phase === 'running' && job.url && !showCode && (
-            <div>
-              <Button size="sm" variant="outline" onClick={() => openUrl(job.url!)}>
-                Open the sign-in page again
-              </Button>
-            </div>
-          )}
-          {!running && failed && (
-            <FailureDetails event={failed} onRetry={() => onRun(failed.tool, failed.action)} />
-          )}
-        </>
-      }
-    />
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -418,18 +416,21 @@ export function AccountsList({ tools }: { tools?: AccountTool[] }) {
     action.mutate({ tool, action: a });
   };
   return (
-    <SettingsGroup as="ul">
-      {rows.map((row) => (
-        <Row
-          key={row.tool}
-          row={row}
-          job={job && job.tool === row.tool ? job : null}
-          runningTool={runningTool}
-          pending={action.isPending}
-          onRun={onRun}
-          onCancel={() => cancel.mutate()}
-        />
-      ))}
-    </SettingsGroup>
+    // One column (a tinted list) in a narrow container, a two-column grid of cards from 760px of width.
+    <div className="@container">
+      <ul className="grid divide-y divide-border/60 overflow-hidden rounded-xl bg-muted/50 text-card-foreground @[760px]:grid-cols-2 @[760px]:gap-3 @[760px]:divide-y-0 @[760px]:overflow-visible @[760px]:bg-transparent">
+        {rows.map((row) => (
+          <Row
+            key={row.tool}
+            row={row}
+            job={job && job.tool === row.tool ? job : null}
+            runningTool={runningTool}
+            pending={action.isPending}
+            onRun={onRun}
+            onCancel={() => cancel.mutate()}
+          />
+        ))}
+      </ul>
+    </div>
   );
 }

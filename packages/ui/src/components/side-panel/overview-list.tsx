@@ -164,19 +164,23 @@ function Row({
   );
 }
 
-/** A headed section: "Subagents 3", "2 running" on the right, its rows (the first five, then "Show all n"). */
+/** A headed section "Subagents 3", "2 running" on the right, its rows (the first five, then "Show all n"). */
 function Section({
   title,
   count,
   running = 0,
+  hideEmpty = false,
   children,
 }: {
   title: string;
   count: number;
   running?: number;
+  /** Leave the section out at zero. */
+  hideEmpty?: boolean;
   children: (limit: number) => ReactNode;
 }) {
   const [all, setAll] = useState(false);
+  if (hideEmpty && count === 0) return null;
   return (
     <section aria-label={`${title} (${count})`} className="flex flex-col">
       <h3 className="flex items-center gap-2 px-2 pt-2 pb-1 text-xs font-semibold">
@@ -290,7 +294,7 @@ export function OverviewList({
         </div>
       )}
 
-      <Section title="Subagents" count={agents.length} running={runningAgents}>
+      <Section title="Subagents" count={agents.length} running={runningAgents} hideEmpty>
         {(limit) =>
           ordered.slice(0, limit).map((a) => {
             const elapsed = agentElapsed(a, now);
@@ -319,7 +323,12 @@ export function OverviewList({
       </Section>
 
       {!folderless && (
-        <Section title="Background tasks" count={background.length} running={runningTasks}>
+        <Section
+          title="Background tasks"
+          count={background.length}
+          running={runningTasks}
+          hideEmpty
+        >
           {(limit) =>
             background.slice(0, limit).map((t) => {
               const elapsed = backgroundElapsed(t, now);

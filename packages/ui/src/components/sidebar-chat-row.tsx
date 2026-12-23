@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { relativeTime } from '@/lib/time';
 import type { ChatListItem, FolderlessChat, WaitingReason } from '@/lib/types';
 
 /**
@@ -147,12 +148,15 @@ export function StatusDot({
 export function SidebarChatRow({
   row,
   active,
+  now,
   onOpen,
   onRename,
   onDelete,
 }: {
   row: ChatRowData;
   active: boolean;
+  /** The time the ages are counted to; the sidebar refreshes it once a minute. */
+  now: number;
   onOpen: () => void;
   /** Opens the rename dialog; absent where the chat can't be renamed (a chat that moved to a project). */
   onRename?: () => void;
@@ -160,12 +164,14 @@ export function SidebarChatRow({
   onDelete?: () => void;
 }) {
   const menu = Boolean(onRename || onDelete);
+  const age = relativeTime(row.updatedAt, now);
+  const fullDate = row.updatedAt ? new Date(row.updatedAt).toLocaleString() : undefined;
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         className="h-[34px] gap-2 py-0 data-active:bg-(color:--sidebar-active) data-active:text-(color:--sidebar-active-foreground)"
         isActive={active}
-        title={row.title}
+        title={fullDate ? `${row.title}\n${fullDate}` : row.title}
         onClick={onOpen}
       >
         <StatusDot state={row.state} waiting={row.waiting} onSidebar />
@@ -203,6 +209,18 @@ export function SidebarChatRow({
         {row.movedTo && (
           <span className="shrink-0 text-[11px] opacity-70" title={`Moved to ${row.movedTo}`}>
             → {row.movedTo}
+          </span>
+        )}
+        {age && (
+          <span
+            className={cn(
+              'shrink-0 text-[11px] tabular-nums opacity-80',
+              // The age sits where the ⋯ button appears, and gives way to it.
+              menu &&
+                'md:-mr-6 md:group-focus-within/menu-item:opacity-0 md:group-hover/menu-item:opacity-0 md:group-has-[[aria-expanded=true]]/menu-item:opacity-0',
+            )}
+          >
+            {age}
           </span>
         )}
       </SidebarMenuButton>

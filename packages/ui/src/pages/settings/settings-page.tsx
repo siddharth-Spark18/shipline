@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -26,7 +26,7 @@ import {
 import { toast } from 'sonner';
 import { AccountsList } from '@/components/accounts-list';
 import { DiffView } from '@/components/diff-view';
-import { PageHeader } from '@/components/page';
+import { Page, PageHeader } from '@/components/page';
 import { SaveBar } from '@/components/save-bar';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -48,11 +48,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
 import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
 import { pageDetail } from '@/lib/layout';
 import { queryKeys } from '@/lib/events';
+import { setLeaveGuard } from '@/lib/leave-guard';
 import { enableNotifications, useNotifyState } from '@/lib/notifications';
 import { isLocalBrowser, useLiveReviewSettings, usePreferences } from '@/lib/queries';
 import {
@@ -60,6 +60,7 @@ import {
   SETTINGS_HASH,
   SETTINGS_SECTIONS,
   chatHash,
+  parseHash,
   rememberSettingsProject,
   settingsProjectHash,
   settingsSectionHash,
@@ -88,11 +89,12 @@ import { ConfigForm } from '@/pages/setup/config-form';
 import { GuardrailsSection } from '@/pages/setup/guardrails-section';
 import { AboutDiagnostics } from '@/pages/setup/maintenance-page';
 import { PhoneAccess } from '@/pages/setup/phone-access';
+import { RulesEditor } from '@/pages/settings/rules-outline';
 import { Segmented, SettingsGroup, SettingsRow } from '@/pages/settings/settings-row';
 import { StepsEditor } from '@/pages/settings/steps-editor';
 import { isError, previewHasErrors } from '@/pages/setup/save-dialog';
 
-/** One section of Settings: its title and description (the page heading), then its groups, in the one 560px column. */
+/** One section of Settings: its title and description (the page heading), then its groups, in one page width. */
 function Section({
   title,
   description,
@@ -198,7 +200,7 @@ function NewChatsGroup() {
         <SettingsRow
           label="Effort"
           description="How hard Claude thinks; higher is slower and uses more of your plan"
-          control={
+          below={
             <Segmented<EffortLevel>
               label="Effort"
               value={defaults.effort}
@@ -207,6 +209,7 @@ function NewChatsGroup() {
                 disabled: !supported.includes(o.value),
               }))}
               onChange={(v) => save.mutate({ effort: v })}
+              className="max-w-full flex-wrap"
             />
           }
         />
@@ -577,12 +580,7 @@ function RulesAndConfig({
             The rules for each step of the standard path. Claude follows them in every repo you open
             here.
           </p>
-          <Textarea
-            id="machine-rules"
-            className="min-h-[50vh] bg-background font-mono text-xs"
-            value={rules}
-            onChange={(e) => setRules(e.target.value)}
-          />
+          <RulesEditor id="machine-rules" value={rules} onChange={setRules} />
         </div>
       )}
       {saveSlot &&
@@ -773,7 +771,7 @@ const navLinkClass = (selected: boolean) =>
 
 /**
  * The desktop app's Settings (Cmd+,): a list of sections on the left (a strip on top in a narrow window) and the open section
- * on the right, one 560px column scrolling on its own. The app-wide sections come first, then the Project group (only while
+ * on the right, one 1040px-wide page scrolling on its own. The app-wide sections come first, then the Project group (only while
  * there are projects): the settings of one project, picked on the right. The view is in the address (`#/settings/accounts`, `#/settings/project/<id>/allowed`); a bare
  * `#/settings` opens the view last used.
  */
@@ -819,7 +817,7 @@ export default function SettingsPage({
       ? { kind: 'section', id: sectionProp }
       : last;
   const [dirty, setDirty] = useState(false);
-  // The Workflow tab that is open: Steps and the library are drawn wider than the one 560px column.
+  // The Workflow tab that is open: Steps and the library are drawn wider than the settings width.
   const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('config');
   const [asking, setAsking] = useState<string | null>(null);
   const [startingChat, setStartingChat] = useState(false);
@@ -843,6 +841,23 @@ export default function SettingsPage({
     if (dirty) setAsking(hash);
     else navigate(hash);
   };
+  // The same question when Settings is left another way (the app's sidebar, the search, a shortcut, Back). Another address of
+  // the same view (a Workflow tab, a checkpoint) keeps the edits, so it needs no question.
+  const discarding = useRef(false);
+  useEffect(() => {
+    if (!dirty) return;
+    return setLeaveGuard((next) => {
+      if (discarding.current) return true;
+      const r = parseHash(next);
+      if (r.kind === 'settings') {
+        const nextKey = r.project ? `project/${r.project.sub}` : (r.section ?? viewKey);
+        const sameProject = !r.project || !r.project.repoId || r.project.repoId === projectId;
+        if (nextKey === viewKey && sameProject) return true;
+      }
+      setAsking(next);
+      return false;
+    });
+  }, [dirty, viewKey, projectId]);
   const projectHash = (sub: ProjectSub) =>
     projectId ? settingsProjectHash(projectId, sub) : `${SETTINGS_HASH}/project//${sub}`;
 
@@ -924,27 +939,26 @@ export default function SettingsPage({
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          <div
-            className={cn(
-              'mx-auto w-full flex-1 px-6 py-6',
-              wide ? pageDetail : 'max-w-[calc(560px+3rem)]',
-            )}
-          >
+          {/* One page width for every settings page (1040px); the pages lay out their own columns by container query. */}
+          <Page width="settings" className={cn('@container flex-1', wide && pageDetail)}>
             {section === 'general' && (
               <Section title="General" description="How Shipline looks and behaves on this Mac.">
                 <div className="flex flex-col gap-6">
                   <AppearanceCard />
-                  <section className="flex flex-col gap-2" aria-labelledby="behaviour-heading">
-                    <h3 id="behaviour-heading" className="text-section-title">
-                      Behaviour
-                    </h3>
-                    <SettingsGroup>
-                      <Notifications />
-                      <OpenAtLogin />
-                      <AppVersion />
-                    </SettingsGroup>
-                  </section>
-                  <NewChatsGroup />
+                  {/* Behaviour and New chats side by side from 760px of content width, else one column. */}
+                  <div className="grid items-start gap-6 @[760px]:grid-cols-2">
+                    <section className="flex flex-col gap-2" aria-labelledby="behaviour-heading">
+                      <h3 id="behaviour-heading" className="text-section-title">
+                        Behaviour
+                      </h3>
+                      <SettingsGroup>
+                        <Notifications />
+                        <OpenAtLogin />
+                        <AppVersion />
+                      </SettingsGroup>
+                    </section>
+                    <NewChatsGroup />
+                  </div>
                 </div>
               </Section>
             )}
@@ -1029,7 +1043,7 @@ export default function SettingsPage({
                 renderState={renderState}
               />
             )}
-          </div>
+          </Page>
           <div ref={setSaveSlot} className="sticky bottom-0 z-10 empty:hidden" />
         </div>
       </div>
@@ -1051,7 +1065,10 @@ export default function SettingsPage({
               onClick={() => {
                 const next = asking;
                 setAsking(null);
-                if (next) navigate(next);
+                if (!next) return;
+                discarding.current = true;
+                navigate(next);
+                discarding.current = false;
               }}
             >
               Discard

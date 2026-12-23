@@ -195,12 +195,12 @@ export function ConfigForm({
       {sharedFields && (
         <>
           {/* Two independent groups: side by side when the form is wide. */}
-          <div className="grid items-start gap-4 @[900px]:grid-cols-2">
+          <div className="grid items-start gap-4 @[760px]:grid-cols-2">
             <FormCard
               title="Tasks and tickets"
               description="How branches are named and when a task counts as stale."
             >
-              <div className="grid gap-4 sm:grid-cols-2 @[900px]:grid-cols-1">
+              <div className="grid gap-4 sm:grid-cols-2 @[760px]:grid-cols-1">
                 <TextField
                   id="cfg-branch-pattern"
                   label="Branch pattern"

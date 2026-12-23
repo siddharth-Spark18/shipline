@@ -568,15 +568,16 @@ async function writeAgentsSession(s) {
 }
 
 /**
- * A stored Live review of the chat s.chatId: the record and the review session's own JSONL (a question, an answer with a Read
- * call and its result, and the final text), where Claude Code would have written them. `auto` is the record's Auto verdict.
+ * A stored Live review of the chat s.chatId (or of the task `task`: { repoId, slug }): the record and the review session's own
+ * JSONL (a question, an answer with a Read call and its result, and the final text), where Claude Code would have written them.
+ * `auto` is the record's Auto verdict.
  */
-function writeLiveReview(s, auto = null) {
+function writeLiveReview(s, auto = null, task = null) {
   const claudeConfig = path.join(path.dirname(s.home), 'claude-config');
   const dir = path.join(claudeConfig, 'projects', 'a11y-live-review');
   mkdirSync(dir, { recursive: true });
-  const sessionId = '5a11ed00-0000-4000-8000-000000000001';
-  const key = `chat~${s.repoId}~${s.chatId}`;
+  const sessionId = task ? randomUUID() : '5a11ed00-0000-4000-8000-000000000001';
+  const key = task ? `task~${task.repoId}~${task.slug}` : `chat~${s.repoId}~${s.chatId}`;
   const at = new Date(Date.now() - 60_000).toISOString();
   const line = (o) =>
     JSON.stringify({
@@ -647,7 +648,7 @@ function writeLiveReview(s, auto = null) {
     JSON.stringify({
       version: 1,
       key,
-      target: { kind: 'chat', repoId: s.repoId, chatId: s.chatId },
+      target: task ? { kind: 'task', ...task } : { kind: 'chat', repoId: s.repoId, chatId: s.chatId },
       sessionId,
       model: 'haiku',
       created: now,
@@ -925,7 +926,7 @@ function scenarios(ctx) {
         phone: true,
         async run(page, s) {
           await go(page, s, '#/all');
-          await page.waitForSelector('main');
+          await page.getByRole('tab', { name: /^Board/, selected: true }).waitFor();
         },
       },
       {
@@ -1038,9 +1039,8 @@ function scenarios(ctx) {
         phone: true,
         async run(page, s) {
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
-          // Below `lg` the page opens on "What happened" when there is no conversation yet.
-          if (page.viewportSize().width < 1024)
-            await page.getByRole('tab', { name: 'Ask Claude' }).click();
+          // The tabs layout (a phone) opens on "What happened" when there is no conversation yet.
+          if (isPhone(page)) await page.getByRole('tab', { name: 'Ask Claude' }).click();
           await page.waitForSelector('text=What happened so far?');
           await page.waitForSelector('[aria-label="Ask a question about this review"]');
         },
@@ -1073,10 +1073,9 @@ function scenarios(ctx) {
         async run(page, s) {
           writeUsageSession(s, s.chatId);
           await go(page, s, `#/review/chat/${s.repoId}/${s.chatId}`);
-          if (page.viewportSize().width < 1024)
-            await page.getByRole('tab', { name: 'What happened' }).click();
-          // Wide: "What happened" is a drawer, opened from the review header.
-          else await page.getByRole('button', { name: 'What happened', exact: true }).click();
+          // Wide: "What happened" is always on the right. A phone has it in a tab.
+          if (isPhone(page)) await page.getByRole('tab', { name: 'What happened' }).click();
+          else await page.getByRole('complementary', { name: 'What happened' }).waitFor();
           await page.getByRole('button', { name: /The whole session/ }).click();
           await page.waitForSelector('[aria-label="Loading the transcript"]', {
             state: 'detached',
@@ -1132,7 +1131,7 @@ function scenarios(ctx) {
         phone: true,
         async run(page, s) {
           await go(page, s, `#/setup/${s.repoId}/guardrails`);
-          await page.waitForSelector('text=Rails');
+          await page.getByRole('table', { name: 'Rails' }).waitFor();
         },
       },
       {
@@ -1400,11 +1399,56 @@ function scenarios(ctx) {
       },
     ),
   );
+  // Several questions: answering the first (a row) goes on to the second, which has Previous; the last tab lists the answers.
+  const secondQuestion = async (page, s) => {
+    await go(page, s, `#/chat/${s.chatId}`);
+    await page.getByRole('radio', { name: /^CSV/ }).click({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Previous' }).waitFor();
+    await page.getByRole('checkbox', { name: /^name/ }).click();
+  };
   S.push(
     promptScenario(
       'relay-ask',
       'question prompt (single and multi-select tabs)',
       '[data-question-card]',
+      {
+        more: [
+          {
+            name: 'chat: several questions, the second with Previous and a ticked checkbox',
+            phone: true,
+            run: secondQuestion,
+          },
+          {
+            name: 'chat: several questions, the Submit tab',
+            phone: true,
+            async run(page, s) {
+              await secondQuestion(page, s);
+              await page.getByRole('button', { name: 'Next' }).click();
+              await page.getByText('Review your answers').waitFor();
+            },
+          },
+        ],
+      },
+    ),
+  );
+  // One question, one answer (a stream of this script's own): bordered rows with a radio, no tabs.
+  S.push(
+    promptScenario(
+      '../../../../../scripts/a11y-fixture/streams/question-one',
+      'one question (radio rows, a recommended one)',
+      '[data-question-card]',
+      {
+        more: [
+          {
+            name: 'chat: one question, Other typed',
+            phone: true,
+            async run(page, s) {
+              await go(page, s, `#/chat/${s.chatId}`);
+              await page.getByLabel(/^Other answer for: Where should/).fill('In the menu bar');
+            },
+          },
+        ],
+      },
     ),
   );
   S.push(
@@ -1884,10 +1928,14 @@ function scenarios(ctx) {
   );
   chmodSync(ghScript, 0o755);
   const onBranch = (s) => {
+    let made = true;
     try {
       git(s.fixture, 'rev-parse', '--verify', '-q', branchName);
-      git(s.fixture, 'checkout', '-q', branchName);
     } catch {
+      made = false;
+    }
+    if (made) git(s.fixture, 'checkout', '-q', branchName);
+    else {
       git(s.fixture, 'checkout', '-q', '-b', branchName);
       mkdirSync(path.join(s.fixture, 'docs'), { recursive: true });
       writeFileSync(
@@ -2298,7 +2346,7 @@ function scenarios(ctx) {
         async run(page, s) {
           await widen(page, 1920);
           await go(page, s, '#/all');
-          await page.waitForSelector('text=Projects');
+          await page.getByRole('tab', { name: /^Board/ }).waitFor();
           await settle(page, 300);
         },
       },
@@ -2831,6 +2879,500 @@ function scenarios(ctx) {
       },
     ]),
   );
+
+  // The layout round (4.2.0 plan 6): All projects with its tabs, the Live review details of a task, the settings pages. The desktop
+  // app's server with its own projects next to the fixture: acme-shop (tasks at every checkpoint, chats that wait), docs-site (a
+  // task and a waiting chat without one), old-tools (Shipline 4.0 committed) and lost-site (its folder is gone).
+  const layoutDir = path.join(path.dirname(fixture), 'layout');
+  const scriptFile = path.join(path.dirname(fixture), 'fake-claude-script');
+  const STEP_NAMES = [
+    ['understand', 'Understand'],
+    ['plan', 'Plan'],
+    ['build', 'Build'],
+    ['release-note', 'Release note'],
+    ['verify', 'Verify'],
+    ['pr', 'Commit & PR'],
+    ['followup', 'PR follow-up'],
+  ];
+  const makeProject = (name, files = {}) => {
+    const dir = path.join(layoutDir, name);
+    if (existsSync(dir)) return dir;
+    mkdirSync(dir, { recursive: true });
+    for (const [f, text] of Object.entries({ 'README.md': `# ${name}\n`, ...files })) {
+      mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+      writeFileSync(path.join(dir, f), text);
+    }
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'config', 'user.name', 'A11y Fixture');
+    git(dir, 'config', 'user.email', 'a11y@example.com');
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'initial');
+    return dir;
+  };
+  // A project's folder in the scratch store (made by the server when the project is opened or its first chat starts).
+  const storeFolder = (s, name) => {
+    const base = path.join(s.home, 'projects');
+    const found = readdirSync(base).find((n) => n.includes(`layout-${name}`));
+    if (!found) throw new Error(`no store folder for ${name}`);
+    return path.join(base, found);
+  };
+  /** An unfinished task at checkpoint `at` (custom checkpoints only when `custom`). Returns its folder. */
+  const writeTask = (store, slug, { title, at, type = 'feat', key = null, custom = false, sessions = [], log = [] }) => {
+    const dir = path.join(store, 'tasks', slug);
+    mkdirSync(dir, { recursive: true });
+    const steps = STEP_NAMES.filter(([id]) => custom || id !== 'release-note');
+    const cur = steps.findIndex(([id]) => id === at);
+    const stamp = new Date().toISOString();
+    writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        version: 3,
+        task: { slug, title, key, type, branch: `${type}/${slug}`, created: stamp, updated: stamp, base_commit: null, docs: null },
+        complete: false,
+        steps: steps.map(([id, name], i) => ({
+          id,
+          name,
+          status: i < cur ? 'done' : i === cur ? 'current' : 'pending',
+          updated: stamp,
+          ...(id === 'release-note' ? { custom: true } : {}),
+        })),
+        answers: {},
+        sessions,
+        step_log: log,
+      }),
+    );
+    return dir;
+  };
+  const editChats = (store, fn) => {
+    const file = path.join(store, 'ui', 'sessions.json');
+    const list = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(fn(list), null, 2));
+  };
+  const REVIEW_CHAT = '5a11ed00-0000-4000-8000-0000000000b1';
+  /** The review task's session: requests and tool calls under four steps (one the task no longer lists), two failed in Build. */
+  const writeStepUsage = (s, cwd) => {
+    const dir = path.join(path.dirname(s.home), 'claude-config', 'projects', 'a11y-layout');
+    mkdirSync(dir, { recursive: true });
+    const t0 = Date.now() - 60 * 60_000;
+    const iso = (min) => new Date(t0 + min * 60_000).toISOString();
+    const lines = [];
+    let n = 0;
+    const call = (min, name, input, result, isError = false) => {
+      n++;
+      const base = { cwd, sessionId: REVIEW_CHAT, timestamp: iso(min) };
+      lines.push(
+        JSON.stringify({
+          ...base,
+          type: 'assistant',
+          uuid: `layout-a${n}`,
+          requestId: `layout-req-${n}`,
+          message: {
+            id: `layout-msg-${n}`,
+            role: 'assistant',
+            model: 'claude-sonnet-5-5',
+            usage: {
+              input_tokens: 900 * n,
+              output_tokens: 300,
+              cache_read_input_tokens: 9000,
+              cache_creation: { ephemeral_5m_input_tokens: 800, ephemeral_1h_input_tokens: 0 },
+            },
+            content: [
+              { type: 'text', text: `Working on it (${n}).` },
+              { type: 'tool_use', id: `layout-tool-${n}`, name, input },
+            ],
+          },
+        }),
+        JSON.stringify({
+          ...base,
+          type: 'user',
+          uuid: `layout-r${n}`,
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: `layout-tool-${n}`, content: result, is_error: isError }],
+          },
+        }),
+      );
+    };
+    call(1, 'Read', { file_path: 'README.md' }, '# acme-shop');
+    call(11, 'Grep', { pattern: 'export' }, 'src/index.js:1');
+    call(16, 'Read', { file_path: 'docs/design.md' }, 'The design.');
+    call(21, 'Edit', { file_path: 'src/format.js', old_string: 'a', new_string: 'b' }, 'Edited.');
+    call(22, 'Bash', { command: 'npm test' }, 'SyntaxError: Unexpected token', true);
+    call(23, 'Bash', { command: 'npm test -- --reporter=a-very-long-reporter-name-that-must-wrap' }, 'SyntaxError: Unexpected token', true);
+    writeFileSync(path.join(dir, `${REVIEW_CHAT}.jsonl`), lines.join('\n') + '\n');
+    const at = (step, min, event = 'step') => ({ step, at: iso(min), session: REVIEW_CHAT, cwd, event });
+    return [at('understand', 0, 'start'), at('plan', 10), at('design-check', 15), at('build', 20)];
+  };
+  const prepareLayout = async (s, api) => {
+    await api('POST', '/api/preferences', { onboardingCompleted: true });
+    const open = async (dir) => (await api('POST', '/api/projects/open', { dir, mode: 'machine' })).repoId;
+    const shop = makeProject('acme-shop', { 'src/index.js': 'export const rows = [];\n' });
+    s.shopId = await open(shop);
+    s.docsId = await open(makeProject('docs-site'));
+    await open(
+      makeProject('old-tools', {
+        '.shipline/config.yml': 'version: 1\ncommands:\n  test: ""\n  lint: ""\n  build: ""\n  dev: ""\n',
+        '.shipline/bin/VERSION': `${JSON.stringify({ package: '4.0.0', interface: 3 })}\n`,
+      }),
+    );
+    const lost = makeProject('lost-site');
+    await open(lost);
+    rmSync(lost, { recursive: true, force: true });
+
+    // The chats that wait: two of one task (the second runs in a worktree), one of another project without a task.
+    const waiting = async () => (await api('GET', '/api/overview')).needsYou;
+    const start = async (repoId, script, message) => {
+      writeFileSync(scriptFile, script);
+      const { id } = await api('POST', `/api/repos/${repoId}/chats`, { message, inCheckout: true });
+      await api.waitFor(async () => (await waiting()).some((w) => w.chatId === id));
+      return id;
+    };
+    const ONE = '../../../../../scripts/a11y-fixture/streams/question-one';
+    s.questionChat = await start(s.shopId, ONE, 'Dark mode for the settings page');
+    s.permissionChat = await start(s.shopId, 'permission-turn', 'Check the dark mode colours');
+    s.freeChat = await start(s.docsId, 'relay-ask', 'Which export format do the docs need?');
+
+    const store = storeFolder(s, 'acme-shop');
+    const log = writeStepUsage(s, shop);
+    const task = (slug, o) => writeTask(store, slug, o);
+    task('csv-export', { title: 'Add a CSV export', at: 'understand', key: 'SHOP-142' });
+    const dark = task('dark-mode', { title: 'Dark mode for the settings page', at: 'plan', key: 'SHOP-151' });
+    task('orders-page', { title: 'Paginate the orders list', at: 'plan', key: 'SHOP-322' });
+    s.reviewSlug = 'webhooks';
+    const review = task('webhooks', {
+      title: 'Retry failed webhook deliveries',
+      at: 'build',
+      key: 'SHOP-309',
+      custom: true,
+      sessions: [REVIEW_CHAT],
+      log,
+    });
+    task('build-image', { title: 'Bump the build image', at: 'release-note', type: 'chore', custom: true });
+    task('long-title', {
+      title: 'Make the very large order export stream to the browser without_running_out_of_memory_or_freezing_the_whole_page for anyone',
+      at: 'verify',
+      type: 'fix',
+      key: 'SHOPPLATFORMINTEGRATIONS-100301',
+    });
+    task('rate-limit', { title: 'Add rate limiting to the API', at: 'pr', key: 'SHOP-297' });
+    task('toolbar', { title: 'Add the export button to the toolbar', at: 'followup', key: 'SHOP-136' });
+    writeTask(storeFolder(s, 'docs-site'), 'install-guide', { title: 'Update the install guide', at: 'plan', type: 'docs' });
+    const stamp = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    editChats(store, (list) => [
+      ...list
+        .filter((c) => c.id !== REVIEW_CHAT)
+        .map((c) =>
+          [s.questionChat, s.permissionChat].includes(c.id) ? { ...c, task_dir: dark, task_dirs: [dark] } : c,
+        ),
+      {
+        id: REVIEW_CHAT,
+        title: 'Retry failed webhook deliveries',
+        created: stamp,
+        last_active: stamp,
+        task_dir: review,
+        task_dirs: [review],
+        status: 'ended',
+      },
+    ]);
+    s.reviewChat = REVIEW_CHAT;
+    await api.waitFor(async () => (await waiting()).filter((w) => w.task).length === 2);
+  };
+  const openAll = async (page, s, query = '', width = 1440) => {
+    await asDesktopApp(page);
+    await widen(page, width);
+    await go(page, s, `#/all${query}`);
+    await page.getByRole('tab', { name: /^Board/ }).waitFor({ timeout: 15_000 });
+  };
+  // The overview with parts of it taken out, for the empty states.
+  const withOverview = (page, change) =>
+    page.route('**/api/overview', async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), ...change } });
+    });
+  const PROBLEM = {
+    at: new Date().toISOString(),
+    verdict: 'problem',
+    summary: 'The export test was never run: both test calls failed on a syntax error in src/format.js.',
+    unseen: true,
+  };
+  const openReview = async (page, s, { auto = null, width = 1440, asked = true } = {}) => {
+    const task = { repoId: s.shopId, slug: s.reviewSlug };
+    rmSync(path.join(s.home, 'live-review', `task~${task.repoId}~${task.slug}.json`), { force: true });
+    if (asked || auto) writeLiveReview(s, auto, task);
+    await asDesktopApp(page);
+    await widen(page, width);
+    await go(page, s, `#/review/task/${task.repoId}/${task.slug}`);
+    await page.getByRole('link', { name: 'All reviews' }).waitFor();
+  };
+  const timelineStep = (page, name) =>
+    page.getByRole('region', { name: 'Steps' }).getByRole('button', { name: new RegExp(`^${name}`) });
+  // Phone access as it is with Tailscale running, one paired phone and a pairing open (nothing is asked of the real Tailscale).
+  const phoneOn = async (page) => {
+    await page.route('**/api/remote', (route) =>
+      route.fulfill({
+        json: {
+          enabled: true,
+          url: 'https://my-mac.tail1234.ts.net:8443',
+          httpsPort: 8443,
+          tailscale: { state: 'ok', message: '' },
+          devices: [
+            { id: 'd1', name: "A phone", pairedAt: '2026-12-01T09:00:00.000Z', lastSeenAt: '2026-12-20T09:00:00.000Z', current: false },
+          ],
+          pairing: { cancelled: false },
+        },
+      }),
+    );
+    await page.route('**/api/remote/pair', (route) =>
+      route.fulfill({
+        json: {
+          url: 'https://my-mac.tail1234.ts.net:8443/pair?c=a11y-fixture-code',
+          shortCode: 'K7QF-2MXD',
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        },
+      }),
+    );
+  };
+  const openSettings = async (page, s, address, width = 1440) => {
+    await asDesktopApp(page);
+    await widen(page, width);
+    await go(page, s, `#/settings/${address(s)}`);
+    await page.getByRole('navigation', { name: 'Settings sections' }).waitFor({ timeout: 15_000 });
+  };
+  const workflowTab = (page, name) =>
+    page.getByRole('group', { name: 'Workflow file' }).getByRole('button', { name }).click({ timeout: 15_000 });
+  const RULES_TEXT = `# Rules\n\nRead these first.\n\n## Understand\n\n${'Ask one question at a time and wait for the answer before the next one. '.repeat(12)}\n\n## Build\n\n\`\`\`sh\n## not a heading, a comment in a script\nnpm test\n\`\`\`\n\n${'Keep the change small.\n'.repeat(30)}\n## Verify\n\nRun the checks.\n${'\n- one more check'.repeat(40)}\n`;
+  S.push({
+    name: 'layout',
+    desktop: true,
+    env: { FAKE_CLAUDE_SCRIPT_FILE: scriptFile, FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    prepare: prepareLayout,
+    states: [
+      ...[1440, 1024].map((width) => ({
+        name: `all projects, Board (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await openAll(page, s, '', width);
+          await page.getByRole('region', { name: /^Build/ }).getByText('At Release note, after Build').waitFor();
+          await page.getByText('2 chats waiting').waitFor();
+        },
+      })),
+      {
+        name: 'all projects, Board filtered to one project (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await openAll(page, s, `?project=${s.docsId}`);
+          await page.getByRole('button', { name: 'Update the install guide' }).waitFor();
+          if (await page.getByRole('main').getByRole('button', { name: 'Add a CSV export' }).count())
+            throw new Error('the filter shows a task of another project');
+        },
+      },
+      {
+        name: 'all projects, Board, the project filter open (1440px)',
+        async run(page, s) {
+          await openAll(page, s);
+          await page.getByRole('combobox', { name: 'Project' }).click();
+          await page.getByRole('option', { name: 'docs-site' }).waitFor();
+        },
+      },
+      ...[1440, 1024].map((width) => ({
+        name: `all projects, Projects, with problems on cards (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await openAll(page, s, '?tab=projects', width);
+          await page.getByText('The folder is gone').waitFor();
+        },
+      })),
+      ...[1440, 1024].map((width) => ({
+        name: `all projects, Needs you (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await openAll(page, s, '?tab=needs', width);
+          await page.getByText('Chat only, no task').waitFor();
+        },
+      })),
+      {
+        name: 'all projects, no tasks (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await withOverview(page, { tasks: [], needsYou: [] });
+          await openAll(page, s);
+          await page.getByText('No tasks in progress.').waitFor();
+        },
+      },
+      {
+        name: 'all projects, nothing waits (1440px)',
+        async run(page, s) {
+          await withOverview(page, { needsYou: [] });
+          await openAll(page, s, '?tab=needs');
+          await page.getByText('Nothing is waiting for you.').waitFor();
+        },
+      },
+      {
+        name: 'all projects, no projects (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await withOverview(page, { projects: [], tasks: [], needsYou: [] });
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, '#/all');
+          await page.getByText('No projects yet').first().waitFor();
+          if (await page.getByRole('tab').count()) throw new Error('tabs without a project');
+        },
+      },
+      ...[1440, 1024].map((width) => ({
+        name: `live review of a task, a problem found, Build open (${width}px${width === 1440 ? '; phone, What happened' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await openReview(page, s, { auto: PROBLEM, width });
+          if (isPhone(page)) await page.getByRole('tab', { name: 'What happened' }).click();
+          await timelineStep(page, 'Build').and(page.locator('[aria-expanded="true"]')).waitFor({ timeout: 15_000 });
+          await page.waitForSelector('[aria-label="Loading the transcript"]', { state: 'detached' });
+          // Usage of a step the task no longer lists, under the only name it has: its id.
+          await timelineStep(page, 'Design check').waitFor();
+        },
+      })),
+      {
+        name: 'live review of a task, a problem found, Ask Claude',
+        phoneOnly: true,
+        async run(page, s) {
+          await openReview(page, s, { auto: PROBLEM });
+          await page.getByRole('tab', { name: 'Ask Claude' }).click();
+          await page.getByRole('button', { name: 'Ask what went wrong' }).waitFor();
+        },
+      },
+      {
+        name: 'live review of a task, OK (1440px)',
+        async run(page, s) {
+          await openReview(page, s, { auto: { ...PROBLEM, verdict: 'ok', summary: 'The checks ran and passed.', unseen: false } });
+          await page.getByRole('region', { name: 'Auto review' }).waitFor();
+        },
+      },
+      {
+        name: 'live review of a task, no review yet, Plan and Token details open (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await openReview(page, s, { asked: false });
+          await timelineStep(page, 'Plan').click({ timeout: 15_000 });
+          await timelineStep(page, 'Release note').click();
+          await page.getByText('Nothing recorded for this step yet.').waitFor();
+          await page.getByRole('button', { name: /^Token details/ }).click();
+          await page.getByText('Model requests').waitFor();
+          if (await page.getByRole('region', { name: 'Auto review' }).count()) throw new Error('a verdict without a review');
+        },
+      },
+      {
+        name: 'live review of a task, What happened failed to load (1440px)',
+        async run(page, s) {
+          await page.route('**/api/usage/task?**', (route) =>
+            route.fulfill({ status: 500, json: { error: { code: 'internal', message: 'The usage index could not be read.' } } }),
+          );
+          await openReview(page, s);
+          await page.getByRole('complementary', { name: 'What happened' }).getByRole('button', { name: 'Retry' }).waitFor({ timeout: 20_000 });
+          await page.getByRole('textbox', { name: 'Ask a question about this review' }).waitFor();
+        },
+      },
+      {
+        name: 'live review of a chat without a task (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          writeUsageSession({ ...s, fixture: path.join(layoutDir, 'docs-site') }, s.freeChat);
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, `#/review/chat/${s.docsId}/${s.freeChat}`);
+          if (isPhone(page)) await page.getByRole('tab', { name: 'What happened' }).click();
+          await page.getByRole('button', { name: /The whole session/ }).waitFor({ timeout: 15_000 });
+        },
+      },
+      ...[1440, 1024].map((width) => ({
+        name: `live review list, a problem and one without (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          writeLiveReview(s, PROBLEM, { repoId: s.shopId, slug: s.reviewSlug });
+          writeLiveReview(s, { ...PROBLEM, verdict: 'ok', summary: '', unseen: false }, { repoId: s.shopId, slug: 'rate-limit' });
+          await asDesktopApp(page);
+          await widen(page, width);
+          await go(page, s, '#/review?show=all');
+          await page.getByRole('list', { name: 'Tasks and chats' }).getByText('Problem found').first().waitFor({ timeout: 15_000 });
+        },
+      })),
+      ...[
+        ['General', () => 'general', (p) => p.getByRole('heading', { name: 'Behaviour' })],
+        ['Accounts & tools', () => 'accounts', (p) => p.getByText('Ready', { exact: true }).first()],
+        ['Tasks & plans', () => 'workflow', (p) => p.getByLabel('Plans folder')],
+        ['Guardrails', () => 'workflow/guardrails', (p) => p.getByRole('table', { name: 'Rails' })],
+        ['Live review', () => 'review', (p) => p.getByRole('heading', { name: 'Live review', level: 2 })],
+        ['About & diagnostics', () => 'about', (p) => p.getByText(/^Server log/)],
+        ['Phone access, off', () => 'phone', (p) => p.getByRole('switch', { name: 'Phone access' })],
+        ['Project commands', (s) => `project/${s.shopId}/commands`, (p) => p.getByLabel('Dev server')],
+        ['Allowed commands', (s) => `project/${s.shopId}/allowed`, (p) => p.getByRole('heading', { name: /Allowed commands/ }).first()],
+        ['Terminal access', (s) => `project/${s.shopId}/terminal`, (p) => p.getByRole('heading', { name: /Terminal access/ }).first()],
+      ].flatMap(([label, address, ready]) =>
+        [1440, 1024].map((width) => ({
+          name: `settings page ${label} (${width}px${width === 1440 ? '; phone' : ''})`,
+          phone: width === 1440,
+          async run(page, s) {
+            await openSettings(page, s, address, width);
+            await ready(page).waitFor({ timeout: 15_000 });
+            await settle(page, 400);
+          },
+        })),
+      ),
+      ...[1440, 1024].map((width) => ({
+        name: `settings page Rules with the outline (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await openSettings(page, s, () => 'workflow', width);
+          await workflowTab(page, 'Rules');
+          await page.getByLabel('Rules', { exact: true }).fill(RULES_TEXT);
+          const outline = page.getByRole('navigation', { name: 'On this page' });
+          if ((await outline.getByRole('button').count()) !== 3) throw new Error('the outline should have 3 headings');
+          await outline.getByRole('button', { name: 'Verify' }).click();
+        },
+      })),
+      ...[1440, 1024].map((width) => ({
+        name: `settings page Phone access, on, pairing (${width}px${width === 1440 ? '; phone' : ''})`,
+        phone: width === 1440,
+        async run(page, s) {
+          await phoneOn(page);
+          await openSettings(page, s, () => 'phone', width);
+          await page.getByRole('button', { name: 'Pair a phone' }).click({ timeout: 15_000 });
+          await page.getByText('K7QF-2MXD').waitFor();
+        },
+      })),
+      {
+        name: 'settings, Discard changes? when leaving through the sidebar (1440px)',
+        async run(page, s) {
+          // A page that does not scroll: axe reports a scrolling region behind a modal dialog as unreachable by keyboard.
+          await openSettings(page, s, () => `project/${s.shopId}/commands`);
+          await page.getByLabel('Dev server').fill('npm run dev', { timeout: 15_000 });
+          await page.waitForSelector('[aria-label="Unsaved changes"]');
+          await page.getByRole('button', { name: /^All projects/ }).first().click();
+          await page.getByRole('dialog', { name: 'Discard changes?' }).waitFor();
+        },
+      },
+      {
+        name: 'usage, tiles and By task with bars (1440px; phone)',
+        phone: true,
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1440);
+          await go(page, s, '#/usage?range=7d&group=task');
+          await page.getByRole('region', { name: 'Totals' }).waitFor({ timeout: 15_000 });
+          await page.getByText('Retry failed webhook deliveries').first().waitFor();
+        },
+      },
+      {
+        name: 'usage, tiles (1024px)',
+        async run(page, s) {
+          await asDesktopApp(page);
+          await widen(page, 1024);
+          await go(page, s, '#/usage?range=7d&group=task');
+          await page.getByRole('region', { name: 'Totals' }).waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
 
   return S.map((sc) => ({ ...sc, settle, go, dismissToasts }));
 }

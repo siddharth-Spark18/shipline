@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { DownloadIcon, InfoIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -134,22 +134,59 @@ function ChangeChip({ report }: { report: UsageReport }) {
   );
 }
 
-/** The headline: the API-equivalent cost large, Tokens and Requests beside it, the change under the cost, the details line. */
+/** What the Requests tile says its count covers: "today", "in 7 days", "across all time". */
+const periodText = (range: UsageRange): string => {
+  const name = RANGE_OPTIONS.find((o) => o.value === range)?.name ?? '';
+  return range === 'today' ? 'today' : range === 'all' ? 'across all time' : `in ${name}`;
+};
+
+function Tile({
+  label,
+  labelExtra,
+  value,
+  sub,
+  extra,
+  note,
+}: {
+  label: string;
+  labelExtra?: ReactNode;
+  value: string;
+  sub?: ReactNode;
+  extra?: ReactNode;
+  note?: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 rounded-xl border bg-card p-4">
+      <dt className="flex items-center gap-1.5 text-meta">
+        {label}
+        {labelExtra}
+      </dt>
+      <dd className="text-[32px] leading-10 font-semibold tabular-nums">{value}</dd>
+      {sub && <dd className="text-meta tabular-nums">{sub}</dd>}
+      {extra && <dd className="mt-auto pt-1">{extra}</dd>}
+      {note && <dd className="text-meta">{note}</dd>}
+    </div>
+  );
+}
+
+/** The headline as three tiles: the API-equivalent cost (with the change under it), Tokens and Requests. */
 function Headline({ report }: { report: UsageReport }) {
   const t = report.totals;
   const note = unknownNote(t);
+  const detailBox =
+    'rounded-md border bg-background px-3 py-1.5 text-xs text-muted-foreground tabular-nums';
   return (
-    <section aria-label="Totals" className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-end gap-x-10 gap-y-3">
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-1.5 text-meta">
-            API-equivalent cost
+    <section aria-label="Totals">
+      <dl className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        <Tile
+          label="API-equivalent cost"
+          labelExtra={
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   aria-label="What API-equivalent cost means"
-                  className="inline-flex size-5 items-center justify-center rounded-full outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex size-5 items-center justify-center rounded-full outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring max-md:size-11"
                 >
                   <InfoIcon className="size-3.5" aria-hidden />
                 </button>
@@ -159,26 +196,31 @@ function Headline({ report }: { report: UsageReport }) {
                 {report.pricesAsOf ? ` Prices as of ${report.pricesAsOf}.` : ''}
               </TooltipContent>
             </Tooltip>
-          </div>
-          <p className="text-[32px] leading-10 font-semibold tabular-nums">{fmtCost(t.costUsd)}</p>
-          <ChangeChip report={report} />
-        </div>
-        <dl className="flex gap-8 pb-1">
-          <div className="flex flex-col">
-            <dt className="text-meta">Tokens</dt>
-            <dd className="text-section-title tabular-nums">{fmtTokens(totalTokens(t))}</dd>
-          </div>
-          <div className="flex flex-col">
-            <dt className="text-meta">Requests</dt>
-            <dd className="text-section-title tabular-nums">{t.requests}</dd>
-          </div>
-        </dl>
-      </div>
-      <p className="text-meta tabular-nums">
-        {fmtTokens(t.input)} in · {fmtTokens(t.output)} out · {fmtTokens(t.cacheRead)} cache read ·{' '}
-        {fmtTokens(t.cacheWrite5m + t.cacheWrite1h)} cache write
-      </p>
-      {note && <p className="text-meta">Cost {note}.</p>}
+          }
+          value={fmtCost(t.costUsd)}
+          sub={<ChangeChip report={report} />}
+          note={note ? `Cost ${note}.` : undefined}
+        />
+        <Tile
+          label="Tokens"
+          value={fmtTokens(totalTokens(t))}
+          sub={`across ${t.requests} ${t.requests === 1 ? 'request' : 'requests'}`}
+          extra={
+            <p className={detailBox}>
+              {fmtTokens(t.input)} in · {fmtTokens(t.output)} out · {fmtTokens(t.cacheRead)} cache
+              read · {fmtTokens(t.cacheWrite5m + t.cacheWrite1h)} cache write
+            </p>
+          }
+        />
+        <Tile
+          label="Requests"
+          value={String(t.requests)}
+          sub={periodText(report.range)}
+          extra={
+            report.pricesAsOf ? <p className={detailBox}>Prices as of {report.pricesAsOf}</p> : null
+          }
+        />
+      </dl>
     </section>
   );
 }

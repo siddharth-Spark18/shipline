@@ -167,10 +167,13 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
   waits for you. There is no project switcher: projects are reached through All projects, the project dropdown on New
   chat and the one on Settings, and the chat header names the chat's project (click it to open that project's Settings).
   **Remove from list** (on a project card) only forgets the project; the folder and its task data stay.
-- **All projects** (`#/all`): *Needs you* (chats waiting on a permission prompt or a question, or that
-  stopped with an error you haven't opened), one card per project (worktrees grouped under their repo, with branch,
-  state, waiting count, unfinished tasks and a health dot, and **New chat here**, **Settings**, **Update workflow...** for a repo with Shipline committed, and **Remove from list**),
-  the unfinished tasks per project, and a one-line health summary. It never opens a repo, so it stays fast with many.
+- **All projects** (`#/all`) has three tabs. **Board** shows every unfinished task as a card under the checkpoint it has
+  reached; your own checkpoints are named on the card. A task that waits for you is marked and comes first. A card opens the
+  chat that waits, else the task's latest chat, else a new chat. With more than one project the board can be filtered to one.
+  **Projects** has one card per project (worktrees grouped under their repo), with **New chat**, **Settings**, **Update
+  workflow...** for a repo with Shipline committed, and **Remove from list**. **Needs you** lists every chat that waits on a
+  question, an approval or a permission, or that stopped with an error you haven't opened. The page never opens a repo, so it
+  stays fast with many.
 - **Settings > About & diagnostics** (machine-wide) holds what the old Health page had. *Worktrees*: each chat worktree with its
   branch, path, disk use, the chat's state and whether it is safe to remove, with **Remove** (refused while its chat
   runs). *Projects*: every registered repo with **Remove from list**. *This machine*: the app and server versions,
@@ -224,10 +227,10 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
 - **Live review.** Every task, and every chat that has no task, has a **Live review** page: a **Live review** link in the
   task panel and in the chat's top bar (a chat that runs a task links to the task's review). On it you talk with Claude about
   what happened: start from "What happened so far?", "What went wrong?" or "Where did the tokens go?", or ask anything, and
-  follow up. On a wide screen the page has two panes: **What happened** on the left (totals and failed calls, the top agents
-  and tools, and every step with its transcript, refreshed every 30 s while the task runs; **Ask about this** on a step puts
-  a question about it in the composer without sending it) and **Ask Claude** on the right. Below 1024 px (a phone) they are
-  two tabs, and the page opens on **Ask Claude** when there is already a conversation. Each question runs your own `claude -p` (Haiku by default, or Sonnet or Opus) that can only **read**: the
+  follow up. The conversation is on the left, under the verdict of the last Auto review when there is one. **What happened** is on
+  the right: the totals and a timeline of the task's steps, refreshed every 30 s while the task runs. Open a step for its
+  transcript; **Ask about this** puts a question about it in the composer without sending it. The top agents and tools are under
+  **Token details**. In a narrow window or on a phone the two sides are tabs, and the page opens on **Ask Claude** when there is already a conversation. Each question runs your own `claude -p` (Haiku by default, or Sonnet or Opus) that can only **read**: the
   Read, Grep and Glob tools, no edits, no shell, no MCP servers, no web. It reads the task's and chat's session transcripts and
   their subagent transcripts (the session's project folder under `~/.claude/projects/`, which also holds other sessions of the
   same repo), the task folder (manifest and step log) and the code, so an answer can point at the step, the time and the
@@ -244,7 +247,7 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
   uses Haiku, is read-only like any question, and appears in the conversation as an "[Auto review]" question. Checkpoints that
   arrive while that review is busy are merged into one run. The **Daily cap** (default $2, API-equivalent, from $0.10 to
   $100) stops Auto runs for the rest of the day once reached; they start again after local midnight, and your own questions
-  are never blocked. The list marks each row **Problem found** (its summary as a tooltip, the title in bold until you open it)
+  are never blocked. The list marks each row **Problem found** (with its summary, and the title in bold until you open it)
   or **Auto: OK**, and the sidebar's Live review item (the Review tab on a phone) shows a dot while a problem is unseen;
   opening the review clears it. Not covered: continuous watching of running tasks, checkpoints that happened while the app
   wasn't running or Auto was off (switching Auto on does not review the past), projects the app hasn't loaded, and queued

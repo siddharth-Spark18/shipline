@@ -196,9 +196,42 @@ describe('GET /api/live-review: what the reviewer may read', () => {
   test('a chat with no task: its own session, the repo root as the code, and its usage totals', async () => {
     const d = await getReview(chatQ(CHAT_SOLO));
     assert.equal(d.key, keyChat(CHAT_SOLO));
-    assert.deepEqual(d.header, { kind: 'chat', title: 'Fix the login bug', project: d.header.project, step: null, running: false, chatId: CHAT_SOLO });
+    assert.deepEqual(d.header, { kind: 'chat', title: 'Fix the login bug', project: d.header.project, step: null, running: false, status: 'ended', steps: [], chatId: CHAT_SOLO });
+    assert.equal(d.auto, null);
     assert.deepEqual(d.readable.map((r) => r.label), ['Readable transcript', `Session ${CHAT_SOLO.slice(0, 8)} (main chat)`, `Code: ${env.root}`]);
     assert.ok(d.usage && d.usage.requests > 0);
+  });
+
+  test("the header's status is the list's, for each kind of task, and the steps include a custom one", async () => {
+    const step = (id, status, extra = {}) => ({ id, name: id, status, ...extra });
+    env.task('st-done', { complete: true });
+    env.task('st-left', { abandoned: true });
+    env.task('st-open', { steps: [step('build', 'current'), step('design-review', 'pending', { name: 'Design review', custom: true })] });
+    const rows = (await api(ui, 'GET', '/api/live-review/list')).json.items;
+    for (const [slug, status] of [['st-done', 'finished'], ['st-left', 'abandoned'], ['st-open', 'open']]) {
+      const d = await getReview(taskQ(slug));
+      assert.equal(d.header.status, status, slug);
+      const row = rows.find((r) => r.slug === slug);
+      assert.equal(row?.status, status, `${slug} in the list`);
+      assert.equal(row.stepName, slug === 'st-open' ? 'build' : null);
+      if (slug === 'st-open') {
+        assert.deepEqual(d.header.steps, [
+          { id: 'build', name: 'build', status: 'current' },
+          { id: 'design-review', name: 'Design review', status: 'pending', custom: true },
+        ]);
+      }
+    }
+  });
+
+  test('the automatic review comes with the page, already marked as seen', async () => {
+    env.task('st-auto', { complete: true });
+    const key = keyTask('st-auto');
+    mkdirSync(path.dirname(recordFile(key)), { recursive: true });
+    writeFileSync(recordFile(key), JSON.stringify({ version: 1, key, sessionId: SESSIONS.clean, model: 'haiku', auto: { at: '2026-12-01T10:00:00.000Z', verdict: 'problem', summary: 'The export test was never run.', unseen: true } }));
+    const d = await getReview(taskQ('st-auto'));
+    assert.equal(d.auto.verdict, 'problem');
+    assert.equal(d.auto.summary, 'The export test was never run.');
+    assert.equal(d.auto.unseen, false);
   });
 
   test('400 for a bad target, 404 for an unknown one', async () => {

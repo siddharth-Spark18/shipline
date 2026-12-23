@@ -2,15 +2,15 @@ import type { ReactNode } from 'react';
 import { cn } from '@/lib/cn';
 
 /**
- * One page width rule for every page: narrow (760px) for forms and New chat, wide (1100px) for lists and dashboards. Centred,
- * with 24px side padding.
+ * One page width rule for every page: narrow (760px) for forms and New chat, wide (1100px) for lists and dashboards, settings (1040px) for the
+ * Settings pages. Centred, with 24px side padding.
  */
 export function Page({
   width,
   className,
   children,
 }: {
-  width: 'narrow' | 'wide';
+  width: 'narrow' | 'wide' | 'settings';
   className?: string;
   children: ReactNode;
 }) {
@@ -18,7 +18,9 @@ export function Page({
     <div
       className={cn(
         'mx-auto w-full px-6 py-6',
-        width === 'narrow' ? 'max-w-[calc(760px+3rem)]' : 'max-w-[calc(1100px+3rem)]',
+        width === 'narrow' && 'max-w-[calc(760px+3rem)]',
+        width === 'wide' && 'max-w-[calc(1100px+3rem)]',
+        width === 'settings' && 'max-w-[calc(1040px+3rem)]',
         className,
       )}
     >

@@ -669,6 +669,7 @@ describe('the session page and its transcript', () => {
         }),
       );
     writeFileSync(env.install('clean', id), lines.join('\n') + '\n');
+    await createUsageIndex().refresh(); // a GET right after another one doesn't scan
     const r = await api(
       ui,
       'GET',
@@ -683,6 +684,7 @@ describe('the session page and its transcript', () => {
   test('a session whose file Claude Code deleted keeps its numbers and shows a note instead of a transcript', async () => {
     const id = SESSIONS.clean;
     const file = env.install('clean', id, { shiftToNow: true });
+    await createUsageIndex().refresh(); // a GET right after another one doesn't scan
     assert.equal(
       (await api(ui, 'GET', `/api/usage/session?repoId=${env.repoId}&sessionId=${id}`)).json.totals
         .requests,

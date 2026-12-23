@@ -566,7 +566,7 @@ export function subagentFiles(rec) {
   );
 }
 
-// opts: onChange(progress) after each file (throttled) and at the end; now() for tests.
+// opts: onChange(progress) after each file (throttled) and at the end, only when a file was read; now() for tests.
 export function createUsageIndex(opts = {}) {
   let inflight = null;
   let progress = null; // { done, total } while a refresh runs
@@ -661,7 +661,8 @@ export function createUsageIndex(opts = {}) {
     } catch {
       // The marker is cosmetic.
     }
-    if (opts.onChange) opts.onChange(null);
+    // Nothing new, nothing said: a client refetches on this event, and its request refreshes the index again.
+    if (opts.onChange && work.length) opts.onChange(null);
     return { files: work.length };
   }
 

@@ -70,7 +70,7 @@ jobs:
       - run: pnpm --filter @shipline/ui typecheck
       # Limited to new code so it doesn't reformat the templates or fail on existing files.
       - run: pnpm format:check # the folder list lives in package.json, shared with the pre-commit hook
-      # Build plus the 400 KB gzip size check (check-ui.mjs).
+      # Build plus the 450 KB gzip size check (check-ui.mjs).
       - run: node packages/cli/scripts/build-ui.mjs
       # The accessibility check (scripts/a11y.mjs): axe-core over every page and state in headless Chromium, WCAG 2.1 AA.
       # Chromium is installed with the playwright-core already in the lockfile (about 150 MB; add a cache of

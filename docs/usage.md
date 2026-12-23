@@ -24,15 +24,24 @@ an obvious cause) still goes through the path: Claude states a one-line plan ins
 steps that don't apply (Verify, which also skips QA and the review), each with a reason. Claude picks the **task type** (`feat`, `fix`, `chore`,
 `docs` or `refactor`): it fills `{type}` in `branch_pattern` and prefixes the commit message. It is not a gate.
 
-**Your own flow.** In the app, **Settings > Workflow > Steps** shows the path as a vertical list. Understand, Plan, Build,
-Verify and Commit & PR are locked ("Always runs") and keep their order; between them you can **Add step** (a name, guidance,
-an optional agent and skills; reorder within a gap by dragging or with Move up and Move down), set **PR follow-up** to run,
-ask or off, pick the **model** of each agent (Opus, Sonnet, Haiku or the family your chat runs on; Shipline's default for each is
+**Your own flow.** In the app, **Settings > Workflow > Steps** shows the path as checkpoints, each with who does it. Select one
+to see its workers, their skills and their models. Understand, Plan, Build, Verify and Commit & PR always run and keep their
+order; between them you can add a **custom checkpoint** (it needs an agent, a skill or instructions; reorder within a gap with
+Move up and Move down), set **PR follow-up** to run, ask or off, pick the **model** of each agent (Opus, Sonnet, Haiku or the family your chat runs on; Shipline's default for each is
 shown first, and for your own agent the first choice leaves it to the agent's file), and turn on **Plan review** (an independent reviewer reads the plan before you approve it) and **Security
-review** (a security pass over the diff at Verify, next to QA and the code review), each run, ask or off. Every agent-driven
-step can use Shipline's agent or one of your own (`~/.claude/agents`, or a project's `.claude/agents`), and each step has a
-"Skills used here" checklist (your `~/.claude/skills` and your projects'). A custom step's guidance is its own section of
-the rules. Changes go through the same review of changes as the other Workflow tabs and apply to **new** tasks; a task keeps
+review** (a security pass over the diff at Verify, next to QA and the code review), each run, ask or off. **Change** picks
+who does the work: Shipline's agent, one of your own (`~/.claude/agents`, or a project's `.claude/agents`) or, at Plan and
+Build, Claude itself in the chat. **Add skill** gives a skill (your `~/.claude/skills`, or a project's) to that worker, who
+reads it before starting. Plan has two workers, Claude for the interview and the Planner for the plan, each with its own
+skills. An agent that can't read files can't use skills. A custom checkpoint's instructions are its own section of the rules.
+
+**Your agents and skills.** **Settings > Agents & skills** lists them with where each is used. **New skill** and **New
+agent** take a short description and let Claude (Sonnet) write a draft you edit before saving, or you write it yourself. The
+draft uses your description only: no project files are read. You can edit and delete your own, and duplicate Shipline's agents
+as your own. Delete moves the file to the Trash and takes it out of the checkpoints that used it. Both pages are in the app on
+your Mac; a paired phone doesn't show them.
+
+Changes in Steps go through the same review of changes as the other Workflow tabs and apply to **new** tasks; a task keeps
 the steps it started with, and its panel shows them by name (a custom step is marked "Custom"). With a step set to ask, Claude
 asks "Do the <name> step now?" and "Skip it" skips it. The setting is in the app's `config.yml` (see
 [Configuration](configuration.md#the-flow-of-a-task)): every app chat follows it, and **Commit workflow to repo...** copies

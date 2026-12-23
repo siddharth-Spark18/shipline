@@ -3,7 +3,7 @@
 // terminal toggle. Node 22+.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -14,6 +14,8 @@ import {
   PLUGIN_ID,
   addMachineRepo,
   applyTerminal,
+  chatSettings,
+  clearChatSettings,
   findMachineRepo,
   machinePaths,
   materializeMachineSetup,
@@ -21,6 +23,7 @@ import {
   readMachineData,
   readMachineRepos,
   refreshMachineData,
+  removeChatSettings,
   removeMachineRepo,
   renderMachineText as renderMachineTextOf,
   renderSettings,
@@ -528,10 +531,247 @@ describe('the machine setup: the customizable flow', { skip }, () => {
       const design = spawnSync(p.stage, ['step', 'design-review'], { cwd: repo, env, encoding: 'utf8' });
       assert.equal(design.status, 0, design.stderr);
       assert.ok(design.stdout.includes('- Design review: the agent `my-design-agent` (your own agent; don\'t pass a `model`; if it isn\'t installed here, do the step yourself).'), design.stdout);
-      assert.match(design.stdout, /Skills to use at this step: house-style\n/);
+      assert.ok(design.stdout.includes(`Put this in the agent's prompt: before you start, read these skill files and follow them: \`${path.join(personal, 'skills', 'house-style', 'SKILL.md')}\`. Shipline's contract`), design.stdout);
+      assert.ok(!design.stdout.includes('nope'), design.stdout);
       assert.ok(design.stdout.includes(`On "Skip it", run \`'${p.stage}' step design-review --skip "Skipped by the developer"\`.`), design.stdout);
     } finally {
       writeFileSync(p.config, cfg);
     }
+  });
+});
+
+describe('the machine setup: the read rules of a chat (chatSettings)', { skip }, () => {
+  let base;
+  let repo;
+  let personal; // the CLAUDE_CONFIG_DIR of these tests, never the real ~/.claude
+  let p;
+  let shippedConfig;
+  let n = 0;
+  const savedEnv = {};
+
+  before(() => {
+    base = tmpDir('shipline-chat-settings-');
+    personal = path.join(base, 'personal');
+    const env = {
+      GIT_CONFIG_GLOBAL: path.join(base, 'gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      XDG_CONFIG_HOME: path.join(base, 'xdg'),
+      SHIPLINE_HOME: path.join(base, 'Application Support', 'Shipline'),
+      CLAUDE_CONFIG_DIR: personal,
+      HOME: path.join(base, 'home'),
+    };
+    for (const [k, v] of Object.entries(env)) {
+      savedEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    writeFileSync(path.join(base, 'gitconfig'), '');
+    for (const d of [process.env.SHIPLINE_HOME, process.env.HOME, personal]) mkdirSync(d, { recursive: true });
+    repo = path.join(base, 'a repo');
+    mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'user.name', 'T');
+    git(repo, 'config', 'user.email', 't@example.com');
+    writeFileSync(path.join(repo, 'a.txt'), 'a\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'init');
+    p = materializeMachineSetup({ runtime: process.execPath });
+    shippedConfig = readFileSync(p.config, 'utf8');
+    for (const name of ['house-style', 'other', 'never-chosen']) skill(path.join(personal, 'skills', name));
+  });
+  after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    removeDir(base);
+  });
+
+  function skill(folder) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'SKILL.md'), '---\nname: x\n---\n');
+    return folder;
+  }
+  const folderOf = (name) => path.join(personal, 'skills', name);
+  const ruleOf = (folder) => `Read(/${folder}/**)`;
+  const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
+  // Runs fn with `steps.skills` of the machine config set to { build: names }.
+  function withSkills(names, fn) {
+    const start = shippedConfig.indexOf('\nsteps:') + 1;
+    const end = shippedConfig.indexOf('  custom: []\n') + '  custom: []\n'.length;
+    writeFileSync(p.config, `${shippedConfig.slice(0, start)}steps:\n  skills:\n    build: [${names.join(', ')}]\n${shippedConfig.slice(end)}`);
+    try {
+      return fn();
+    } finally {
+      writeFileSync(p.config, shippedConfig);
+    }
+  }
+  // The rules chatSettings adds to the machine's own allow list, or null when it writes no file.
+  function rulesFor(names, opts) {
+    return withSkills(names, () => {
+      const id = `chat-${++n}`;
+      const file = chatSettings(repo, id, opts);
+      if (file === null) {
+        assert.equal(existsSync(path.join(p.chatSettings, `${id}.json`)), false);
+        return null;
+      }
+      const own = read(p.settings).permissions?.allow || [];
+      const { allow } = read(file).permissions;
+      assert.deepEqual(allow.slice(0, own.length), own);
+      return allow.slice(own.length);
+    });
+  }
+  const stageRun = (session, ...args) => {
+    const env = { ...process.env, SHIPLINE_SESSION: session };
+    for (const k of ['CLAUDE_PROJECT_DIR', 'CLAUDE_ENV_FILE']) delete env[k];
+    const r = spawnSync(p.stage, args, { cwd: repo, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r;
+  };
+  // The manifest file of the task called `slug`, wherever the store keeps this repo.
+  const manifestFile = (slug) => {
+    const projects = path.join(process.env.SHIPLINE_HOME, 'projects');
+    return readdirSync(projects).map((d) => path.join(projects, d, 'tasks', slug, 'manifest.json')).find((f) => existsSync(f));
+  };
+
+  test('no skills chosen: null and no file, so the chat starts as before', () => {
+    assert.equal(chatSettings(repo, 'chat-none'), null);
+    assert.equal(existsSync(p.chatSettings), false);
+  });
+
+  test('a plain skill: the machine settings plus one Read rule for its folder, and nothing broader', () => {
+    withSkills(['house-style'], () => {
+      const file = chatSettings(repo, 'chat-plain');
+      assert.equal(file, path.join(p.chatSettings, 'chat-plain.json'));
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      const machine = read(p.settings);
+      const own = machine.permissions?.allow || [];
+      assert.ok(machine.hooks);
+      assert.deepEqual(read(file), { ...machine, permissions: { ...machine.permissions, allow: [...own, ruleOf(folderOf('house-style'))] } });
+      assert.ok(!readFileSync(file, 'utf8').includes('never-chosen'), "a skill that wasn't chosen has no rule");
+    });
+  });
+
+  test('a linked skill gets a second rule, for its real folder', () => {
+    const real = skill(path.join(base, 'dotfiles', 'linked'));
+    symlinkSync(real, folderOf('linked'));
+    assert.deepEqual(rulesFor(['linked']), [ruleOf(folderOf('linked')), ruleOf(real)]);
+  });
+
+  test("a skill that isn't personal (a repo's, or missing) needs no rule", () => {
+    skill(path.join(repo, '.claude', 'skills', 'repo-skill'));
+    mkdirSync(folderOf('empty'));
+    assert.equal(rulesFor(['repo-skill', 'missing', 'empty']), null);
+    assert.deepEqual(rulesFor(['repo-skill', 'other']), [ruleOf(folderOf('other'))]);
+  });
+
+  test('with the terminal toggle on the file holds only the rules; a worktree (full) always gets the whole settings', () => {
+    applyTerminal(repo, true);
+    try {
+      assert.equal(readMachineData(repo).terminal, true);
+      withSkills(['house-style'], () => {
+        const rules = { permissions: { allow: [ruleOf(folderOf('house-style'))] } };
+        assert.deepEqual(read(chatSettings(repo, 'chat-toggle')), rules);
+        const full = read(chatSettings(repo, 'chat-worktree', { full: true }));
+        assert.deepEqual(full.hooks, read(p.settings).hooks);
+        assert.ok(full.permissions.allow.includes(rules.permissions.allow[0]));
+      });
+      assert.equal(rulesFor([]), null);
+    } finally {
+      applyTerminal(repo, false);
+    }
+  });
+
+  test('a skill only an unfinished task names is covered, until the task is finished', () => {
+    withSkills(['other'], () => stageRun('cs-1', 'start', '--title', 'Rules task'));
+    assert.deepEqual(rulesFor([]), [ruleOf(folderOf('other'))], 'no longer in the settings');
+    assert.deepEqual(rulesFor(['house-style', 'other']), [ruleOf(folderOf('house-style')), ruleOf(folderOf('other'))], 'each once');
+    stageRun('cs-1', 'finish');
+    assert.equal(rulesFor([]), null);
+  });
+
+  test("an older task's step skills are covered too; a ../ name, a path or a non-string in a manifest gets no rule", () => {
+    stageRun('cs-2', 'start', '--title', 'Hand edited');
+    const file = manifestFile('hand-edited');
+    const m = read(file);
+    skill(path.join(personal, 'secret'));
+    const evil = ['../secret', '..', '.', '/etc', 'house-style/../never-chosen', '', 5, null, { a: 1 }];
+    writeFileSync(file, JSON.stringify({ ...m, skills: { build: evil, plan: 'house-style' } }));
+    assert.equal(rulesFor([]), null);
+    delete m.skills;
+    m.steps[1].skills = ['other', '../secret'];
+    writeFileSync(file, JSON.stringify(m));
+    assert.deepEqual(rulesFor([]), [ruleOf(folderOf('other'))]);
+    stageRun('cs-2', 'finish');
+  });
+
+  test('no rule when the folder or its real path holds a character that means something in a rule', () => {
+    for (const [i, c] of ['*', '?', '[', ']', '(', ')', '{', '}', '!'].entries()) {
+      const real = skill(path.join(base, `odd${c}dir`, `s${i}`));
+      symlinkSync(real, folderOf(`odd-${i}`));
+      assert.equal(rulesFor([`odd-${i}`]), null, c);
+    }
+    assert.deepEqual(rulesFor(['odd-0', 'other']), [ruleOf(folderOf('other'))], 'the others keep theirs');
+    const odd = path.join(base, 'personal (work)');
+    skill(path.join(odd, 'skills', 'house-style'));
+    process.env.CLAUDE_CONFIG_DIR = odd;
+    try {
+      assert.equal(rulesFor(['house-style']), null, 'the skills folder itself');
+    } finally {
+      process.env.CLAUDE_CONFIG_DIR = personal;
+    }
+  });
+
+  test('no rule for a skill linked to the home folder, or to a parent of it', () => {
+    const home = process.env.HOME;
+    for (const [name, target] of [['homey', home], ['parent', base]]) {
+      writeFileSync(path.join(target, 'SKILL.md'), 'x');
+      symlinkSync(target, folderOf(name));
+      assert.equal(rulesFor([name]), null, name);
+    }
+    const inside = skill(path.join(home, 'my-skill'));
+    symlinkSync(inside, folderOf('inside'));
+    assert.deepEqual(rulesFor(['inside']), [ruleOf(folderOf('inside')), ruleOf(inside)], 'a folder inside the home folder is fine');
+  });
+
+  test('the home folder is recognised when HOME is itself a link', () => {
+    const saved = process.env.HOME;
+    const real = path.join(base, 'volume', 'home');
+    skill(real);
+    symlinkSync(real, path.join(base, 'home-link'));
+    symlinkSync(real, folderOf('homey-link'));
+    process.env.HOME = path.join(base, 'home-link');
+    try {
+      assert.equal(rulesFor(['homey-link']), null);
+    } finally {
+      process.env.HOME = saved;
+    }
+  });
+
+  test('a chat id that is not a plain id writes nothing; a file that cannot be written gives null', () => {
+    withSkills(['house-style'], () => {
+      for (const id of ['../x', 'a/b', '', '.hidden', undefined, 5]) assert.equal(chatSettings(repo, id), null, String(id));
+      clearChatSettings();
+      writeFileSync(p.chatSettings, 'a file where the folder goes');
+      try {
+        assert.equal(chatSettings(repo, 'chat-blocked'), null);
+      } finally {
+        rmSync(p.chatSettings);
+      }
+    });
+  });
+
+  test("removeChatSettings removes one chat's file; the app's start removes the leftovers", () => {
+    withSkills(['house-style'], () => {
+      const a = chatSettings(repo, 'chat-a');
+      const b = chatSettings(repo, 'chat-b');
+      removeChatSettings('chat-a');
+      removeChatSettings('chat-a');
+      removeChatSettings('../settings');
+      assert.equal(existsSync(a), false);
+      assert.equal(existsSync(b), true);
+      assert.ok(existsSync(p.settings), 'a path as the id removes nothing');
+      materializeMachineSetup({ runtime: process.execPath });
+      assert.equal(existsSync(b), false);
+    });
   });
 });

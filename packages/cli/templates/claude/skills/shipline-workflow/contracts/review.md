@@ -1,6 +1,8 @@
 # Contract: the code review
 
-What the Shipline flow needs from the code reviewer (Shipline's reviewer, or your own agent). Work in a fresh context. The main conversation gives you only the task folder path, the plan path and the base branch; it passes no summary of its own work, and you don't ask for one.
+What the Shipline flow needs from the code reviewer (Shipline's reviewer, or your own agent). Work in a fresh context. The main conversation gives you only the task folder path, the plan path and the base branch, and the skill files `stage.mjs` names; it passes no summary of its own work, and you don't ask for one.
+
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
 
 Read `plan.md`, `brief.md`, the case definitions in `test-cases.json` (what will be tested; ignore any results, QA is running at the same time), the diff of the branch (`git diff $(git merge-base <base-branch> HEAD)`) **and the untracked files** (`git status --porcelain --untracked-files=all`: nothing is committed before Commit & PR), the security rules (`.claude/skills/shipline-workflow/security/core.md` and the `stack-*.md` files the session-start context names), and the repo rules in `.claude/skills/shipline-workflow/rules.md`.
 

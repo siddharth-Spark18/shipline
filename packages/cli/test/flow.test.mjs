@@ -2,7 +2,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  AGENT_ROLES, MODEL_DEFAULTS, MODEL_KEYS, RESERVED_STEP_IDS, defaultFlow, effectiveModel, findLevel2Section, findSection, parseYaml, resolveFlow, validateFlow,
+  AGENT_ROLES, CHAT_ROLES, MODEL_DEFAULTS, MODEL_KEYS, RESERVED_STEP_IDS, SKILL_WORKERS, defaultFlow, effectiveModel, findLevel2Section, findSection, parseYaml, resolveFlow, validateFlow,
 } from '../templates/shipline/bin/lib.mjs';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -106,8 +106,8 @@ describe('validateFlow', () => {
     assert.equal(ok({ custom: [step({ agent: 'shipline:builder' })] }).custom[0].agent, 'shipline:builder');
   });
 
-  test('skills: a map of a built-in or custom step id to skill names (never paths)', () => {
-    assert.match(bad({ skills: { nowhere: ['a'] } })[0].message, /not a step/);
+  test('skills: a map of a worker or custom step id to skill names (never paths)', () => {
+    assert.match(bad({ skills: { nowhere: ['a'] } })[0].message, /not a worker or a step/);
     assert.match(bad({ skills: { plan: 'a' } })[0].message, /list of skill names/);
     for (const n of ['../x', 'a/b', '', 'has space', '.hidden', 'x'.repeat(65)]) assert.match(bad({ skills: { plan: [n] } })[0].path, /skills\.plan\[0\]/, n);
     assert.deepEqual(ok({ skills: { plan: ['a', 'b.c', 'D_e-f'] } }).skills.plan, ['a', 'b.c', 'D_e-f']);
@@ -158,7 +158,8 @@ describe('resolveFlow', () => {
     assert.deepEqual(ids(r), ['understand', 'u1', 'plan', 'p1', 'build', 'b2', 'b1', 'verify', 'v1', 'pr', 'followup']);
     const u1 = r.steps.find((s) => s.id === 'u1');
     assert.deepEqual(u1, { id: 'u1', name: 'First', status: 'pending', updated: AT, custom: true, mode: 'ask', document: null, agent: 'my-agent', skills: ['s1'] });
-    assert.deepEqual(r.steps.find((s) => s.id === 'plan').skills, ['s2']);
+    assert.equal('skills' in r.steps.find((s) => s.id === 'plan'), false, 'a built-in step has its skills in the skills map only');
+    assert.deepEqual(r.skills, { plan: ['s2'], u1: ['s1'] });
     assert.equal(r.steps.filter((s) => s.status === 'current').length, 1);
   });
 
@@ -248,6 +249,59 @@ describe('agents, models and the four new roles (4.2.0 plan 4)', () => {
     assert.equal(effectiveModel('build', undefined, { build: 'sonnet' }, { noDefault: true }), 'sonnet', 'an explicit choice is passed for an edited agent');
     assert.equal(effectiveModel('build', undefined, {}, { noDefault: true }), null, 'a team\'s edited agent: no default');
     for (const key of MODEL_KEYS) assert.equal(effectiveModel(key, undefined, undefined), MODEL_DEFAULTS[key], key);
+  });
+});
+
+describe('workers and their skills (4.2.0 plan 5)', () => {
+  const resolve = (steps) => resolveFlow({ steps: validateFlow(steps).flow }, AT);
+
+  test('every worker key takes skills; research is refused with the reason', () => {
+    assert.deepEqual([...SKILL_WORKERS].sort(), ['build', 'debug', 'docs', 'followup', 'plan', 'plan_review', 'planner', 'pr', 'qa', 'reviewer', 'security_review', 'understand', 'wireframes']);
+    for (const key of SKILL_WORKERS) {
+      assert.deepEqual(ok({ skills: { [key]: ['a'] } }).skills[key], ['a'], key);
+      assert.deepEqual(resolve({ skills: { [key]: ['a'] } }).skills, { [key]: ['a'] }, `${key} gets it and no other worker does`);
+    }
+    const [e] = bad({ skills: { research: ['a'] } });
+    assert.equal(e.path, 'steps.skills.research');
+    assert.equal(e.message, "The researcher can't open files");
+  });
+
+  test('planner is a worker key, so a custom step can\'t have it as its id', () => {
+    assert.ok(RESERVED_STEP_IDS.includes('planner'));
+    assert.match(bad({ custom: [step({ id: 'planner', name: 'My planner' })] })[0].message, /reserved/);
+  });
+
+  test('the old key verify is read: its skills go to qa and reviewer, each only when it has none of its own', () => {
+    assert.deepEqual(resolve({ skills: { verify: ['old'] } }).skills, { qa: ['old'], reviewer: ['old'] });
+    assert.deepEqual(resolve({ skills: { verify: ['old'], qa: ['mine'] } }).skills, { qa: ['mine'], reviewer: ['old'] });
+    assert.deepEqual(resolve({ skills: { verify: ['old'], qa: ['a'], reviewer: ['b'] } }).skills, { qa: ['a'], reviewer: ['b'] });
+  });
+
+  test('chat (Claude does it) is an agent of plan and build only; a custom step leaves its agent out instead', () => {
+    assert.deepEqual(CHAT_ROLES, ['plan', 'build']);
+    for (const role of AGENT_ROLES) {
+      if (CHAT_ROLES.includes(role)) {
+        assert.equal(ok({ agents: { [role]: 'chat' } }).agents[role], 'chat');
+        assert.deepEqual(resolve({ agents: { [role]: 'chat' } }).agents, { [role]: 'chat' });
+      } else {
+        const [e] = bad({ agents: { [role]: 'chat' } });
+        assert.equal(e.path, `steps.agents.${role}`);
+        assert.match(e.message, /only plan and build can be done by Claude/);
+      }
+    }
+    assert.match(bad({ custom: [step({ agent: 'chat' })] })[0].path, /agent$/);
+  });
+
+  test('a custom step with no agent and no skills is not an error (only the Steps form refuses it)', () => {
+    assert.equal(ok({ custom: [step()] }).custom[0].agent, null);
+  });
+
+  test('resolveFlow: skills by worker, a custom step keeps its own on its entry too, and a default flow has an empty map', () => {
+    assert.deepEqual(resolve(undefined).skills, {});
+    assert.deepEqual(resolveFlow({}, AT).skills, {});
+    const r = resolve({ skills: { plan: ['i'], planner: ['p'], build: ['b'], 'design-review': ['d'] }, custom: [step()] });
+    assert.deepEqual(r.skills, { plan: ['i'], planner: ['p'], build: ['b'], 'design-review': ['d'] });
+    assert.deepEqual(r.steps.filter((s) => s.skills).map((s) => [s.id, s.skills]), [['design-review', ['d']]]);
   });
 });
 

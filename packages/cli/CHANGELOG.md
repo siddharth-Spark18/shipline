@@ -40,13 +40,20 @@ point to the app, and the standard path, QA and the planning and security rules 
 - Added: a customizable flow, `steps:` in `config.yml`. PR follow-up and two optional reviews (a plan review before approval,
   a security review at Verify) are `run`, `ask` or `off`; you add custom steps between the built-in ones (a name, guidance in
   its own `## <name>` section of `rules.md`, an optional agent, skills, a mode); each agent-driven step can use Shipline's agent
-  (`shipline:<name>`) or your own (`~/.claude/agents`, the repo's `.claude/agents`); each step lists the skills Claude should
-  use. `stage.mjs start` copies the resolved flow into the task's manifest (names, modes, agents, skills, the review passes),
+  (`shipline:<name>`) or your own (`~/.claude/agents`, the repo's `.claude/agents`); each worker of a step has its own
+  skills (next entry). `stage.mjs start` copies the resolved flow into the task's manifest (names, modes, agents, skills, the review passes),
   so a task keeps the flow it started with; "n of N", `status`, the hook context lines and the usage page show the task's
   steps by name. The built-in steps keep their order, and Understand, Plan, Build, Verify and Commit & PR always run. The
   agents' format rules moved to `skills/shipline-workflow/contracts/`, so `stage.mjs` hands the same contract to your own
   agent. An invalid `steps:` makes `stage.mjs start` use the default flow and print the errors. An older committed
   `stage.mjs` ignores `steps:`.
+- Added: `steps.skills` is keyed by worker (`understand`, `plan` for Claude's interview, `planner`, `build`, `qa`, `reviewer`,
+  `plan_review`, `security_review`, `debug`, `docs`, `wireframes`, `pr`, `followup`, or a custom step's id). `stage.mjs` prints the
+  `SKILL.md` paths on the line of the agent that does the work, or for Claude when it does the work itself; the contracts win over
+  a skill. A personal skill wins over a repo's with the same name; an agent without the Read tool gets none. The manifest
+  keeps them in `skills`.
+- Added: `steps.agents.plan` and `steps.agents.build` can be `chat`: Claude does the work in the chat, with the chat's model.
+- Changed: the builder no longer commits or opens the pull request; the main conversation does, after you say yes.
 - Changed: the manifest's steps carry their `name` and `mode` (a version 3 manifest written without them gets them when
   read); `stage.mjs finish` with PR follow-up off ends the task at Commit & PR.
 - Changed: `rules.md` has six sections. An unedited one is replaced by the new one; an edited one is merged (your text, then

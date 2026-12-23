@@ -789,9 +789,17 @@ export const STEP_IDS = STEPS.map((s) => s.id);
 export const STEP_MODES = ['run', 'ask', 'off'];
 export const FLOW_GAPS = ['understand', 'plan', 'build', 'verify'];
 // Ids a custom step can't take: the built-in steps, the ids of the nine-step path, and the agent roles and passes.
-export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer', 'research', 'debug', 'docs', 'wireframes'];
+export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer', 'planner', 'research', 'debug', 'docs', 'wireframes'];
 // The agent roles of the flow and the agent each uses unless config.yml says otherwise (`shipline:<name>` is Shipline's agent).
 export const AGENT_ROLES = ['plan', 'build', 'qa', 'reviewer', 'plan_review', 'security_review', 'research', 'debug', 'docs', 'wireframes'];
+// `chat` instead of an agent: Claude does the work in the chat. Only these two roles can use it.
+export const CHAT_AGENT = 'chat';
+export const CHAT_ROLES = ['plan', 'build'];
+// The workers that can have skills (steps.skills): Claude at Understand, Plan (`plan`: its interview), Commit & PR and PR follow-up, and
+// the agents. `planner` is the Planner, `build` the Builder. `verify` is the key of an unreleased 4.2.0 build: read, never written (its
+// skills go to `qa` and `reviewer` when those are absent). The researcher can't open files, so it has no skills.
+export const SKILL_WORKERS = ['understand', 'plan', 'planner', 'build', 'qa', 'reviewer', 'plan_review', 'security_review', 'debug', 'docs', 'wireframes', 'pr', 'followup'];
+export const LEGACY_SKILL_KEY = 'verify';
 export const AGENT_DEFAULTS = {
   plan: 'shipline:planner',
   build: 'shipline:builder',
@@ -964,7 +972,10 @@ export function validateFlow(raw, { rulesText = null } = {}) {
       for (const [role, v] of Object.entries(agents)) {
         if (!AGENT_ROLES.includes(role)) errors.push(flowErr(`steps.agents.${role}`, `not an agent role (${AGENT_ROLES.join(', ')})`));
         else if (v === null || v === undefined || v === '') continue;
-        else if (!isAgentValue(v)) errors.push(flowErr(`steps.agents.${role}`, "must be an agent name (shipline:<name> for one of Shipline's)"));
+        else if (v === CHAT_AGENT) {
+          if (CHAT_ROLES.includes(role)) flow.agents[role] = v;
+          else errors.push(flowErr(`steps.agents.${role}`, `only ${CHAT_ROLES.join(' and ')} can be done by Claude (chat)`));
+        } else if (!isAgentValue(v)) errors.push(flowErr(`steps.agents.${role}`, "must be an agent name (shipline:<name> for one of Shipline's)"));
         else flow.agents[role] = v;
       }
     }
@@ -1017,7 +1028,8 @@ export function validateFlow(raw, { rulesText = null } = {}) {
         if (!FLOW_GAPS.includes(c.after)) bad('after', `must be one of ${FLOW_GAPS.join(', ')}`);
         if (!STEP_MODES.includes(entry.mode)) bad('mode', `must be ${STEP_MODES.join(', ')}`);
         if (c.agent !== undefined && c.agent !== null && c.agent !== '') {
-          if (!isAgentValue(c.agent)) bad('agent', "must be an agent name (shipline:<name> for one of Shipline's)");
+          if (c.agent === CHAT_AGENT) bad('agent', 'leave the agent out for Claude to do the step');
+          else if (!isAgentValue(c.agent)) bad('agent', "must be an agent name (shipline:<name> for one of Shipline's)");
           else entry.agent = c.agent;
         }
         if (c.model !== undefined && c.model !== null && c.model !== '') {
@@ -1032,12 +1044,13 @@ export function validateFlow(raw, { rulesText = null } = {}) {
 
   const skills = raw.skills;
   if (skills !== undefined && skills !== null) {
-    if (!isObj(skills)) errors.push(flowErr('steps.skills', 'must be a map of step to skill names'));
+    if (!isObj(skills)) errors.push(flowErr('steps.skills', 'must be a map of worker to skill names'));
     else {
-      const known = new Set([...STEP_IDS, ...flow.custom.map((c) => c.id)]);
+      const known = new Set([...SKILL_WORKERS, LEGACY_SKILL_KEY, ...flow.custom.map((c) => c.id)]);
       for (const [id, list] of Object.entries(skills)) {
         const at = `steps.skills.${id}`;
-        if (!known.has(id)) errors.push(flowErr(at, `"${id}" is not a step`));
+        if (id === 'research') errors.push(flowErr(at, "The researcher can't open files"));
+        else if (!known.has(id)) errors.push(flowErr(at, `"${id}" is not a worker or a step`));
         else if (list === null || list === undefined) continue;
         else if (!Array.isArray(list)) errors.push(flowErr(at, 'must be a list of skill names'));
         else {
@@ -1055,23 +1068,29 @@ export function validateFlow(raw, { rulesText = null } = {}) {
 }
 
 // The steps a new task gets, from cfg.steps (the normalized flow): the built-in steps in order with the custom steps after
-// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents, models }:
-//   steps:  [{ id, name, status, updated, mode, custom?, agent?, model?, skills?, document? }] (the first is current)
+// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents, models, skills }:
+//   steps:  [{ id, name, status, updated, mode, custom?, agent?, model?, skills?, document? }] (the first is current; only a
+//           custom step keeps its `skills` on its entry)
 //   passes: { plan_review: { mode, agent? }, security_review: { mode, agent? } }
 //   agents: the agents config.yml names for the other roles (plan, build, qa, reviewer, research, debug, docs, wireframes); a
 //           missing one is Shipline's
 //   models: the explicit model choices of config.yml (a missing key uses the default; empty when none is set)
+//   skills: { <worker or custom step id>: [names] } (manifest.skills; `verify` of an unreleased build is copied to qa and reviewer)
 export function resolveFlow(cfg, at) {
   const flow = cfg && isObj(cfg.steps) && Array.isArray(cfg.steps.custom) ? cfg.steps : defaultFlow();
   const steps = [];
+  const listOf = (key) => {
+    const list = flow.skills && flow.skills[key];
+    return Array.isArray(list) && list.length ? [...list] : null;
+  };
   const withSkills = (entry) => {
-    const list = flow.skills && flow.skills[entry.id];
-    if (Array.isArray(list) && list.length) entry.skills = [...list];
+    const list = listOf(entry.id);
+    if (list) entry.skills = list;
     return entry;
   };
   for (const def of STEPS) {
     if (def.id === 'followup' && flow.followup === 'off') continue;
-    steps.push(withSkills({ id: def.id, name: def.name, status: 'pending', updated: at, mode: def.id === 'followup' ? flow.followup : 'run' }));
+    steps.push({ id: def.id, name: def.name, status: 'pending', updated: at, mode: def.id === 'followup' ? flow.followup : 'run' });
     for (const c of flow.custom) {
       if (c.after !== def.id || c.mode === 'off') continue;
       const entry = withSkills({ id: c.id, name: c.name, status: 'pending', updated: at, custom: true, mode: c.mode, document: null });
@@ -1090,7 +1109,14 @@ export function resolveFlow(cfg, at) {
   for (const role of AGENT_ROLES) if (!(role in passes) && flow.agents && flow.agents[role]) agents[role] = flow.agents[role];
   const models = {};
   for (const key of MODEL_KEYS) if (flow.models && MODEL_VALUES.includes(flow.models[key])) models[key] = flow.models[key];
-  return { steps, passes, agents, models };
+  const skills = {};
+  for (const key of [...SKILL_WORKERS, ...flow.custom.map((c) => c.id)]) {
+    const list = listOf(key);
+    if (list) skills[key] = list;
+  }
+  const legacy = listOf(LEGACY_SKILL_KEY);
+  if (legacy) for (const key of ['qa', 'reviewer']) if (!skills[key]) skills[key] = [...legacy];
+  return { steps, passes, agents, models, skills };
 }
 
 // Is this a manifest of the current shape? (A version 1 manifest, from Shipline 2.x, has `stages` instead of `steps`.)

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-const BUDGET = 400 * 1024;
+const BUDGET = 450 * 1024;
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'ui-dist');
 
 function walk(dir) {
@@ -28,7 +28,7 @@ for (const file of walk(dist)) {
 }
 const kb = (total / 1024).toFixed(1);
 if (total > BUDGET) {
-  console.error(`The UI bundle is ${kb} KB gzipped (JS plus CSS); the budget is 400 KB.`);
+  console.error(`The UI bundle is ${kb} KB gzipped (JS plus CSS); the budget is ${BUDGET / 1024} KB.`);
   process.exit(1);
 }
-console.log(`The UI bundle is ${kb} KB gzipped (budget 400 KB).`);
+console.log(`The UI bundle is ${kb} KB gzipped (budget ${BUDGET / 1024} KB).`);

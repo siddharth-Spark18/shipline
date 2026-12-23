@@ -183,6 +183,17 @@ describe('steps', () => {
     assert.deepEqual(path('on'), ['steps']);
   });
 
+  test('a role Claude does in the chat takes no model; with an agent, or on another role, a model is fine', () => {
+    const path = (steps) => paths(errorsOnly(withSteps(steps)));
+    assert.deepEqual(path({ agents: { plan: 'chat', build: 'chat' } }), []);
+    assert.deepEqual(path({ agents: { build: 'chat' }, models: { build: 'opus' } }), ['steps.models.build']);
+    assert.deepEqual(path({ agents: { plan: 'chat' }, models: { plan: 'chat' } }), ['steps.models.plan']);
+    assert.deepEqual(path({ agents: { build: 'chat' }, models: { build: null, plan: 'opus', docs: 'haiku' } }), []);
+    assert.deepEqual(path({ agents: { build: 'my-builder' }, models: { build: 'opus' } }), []);
+    assert.deepEqual(path({ agents: { qa: 'chat' } }), ['steps.agents.qa']);
+    assert.deepEqual(path({ skills: { research: ['a'] } }), ['steps.skills.research']);
+  });
+
   test('a custom step name is checked against the rules text when it is given', () => {
     const rules = '# Shipline rules\n\n## Plan\n\n### Design review\n';
     assert.deepEqual(paths(errorsOnly(withSteps({ custom: [step()] }, { rulesText: rules }))), ['steps.custom[0].name']);

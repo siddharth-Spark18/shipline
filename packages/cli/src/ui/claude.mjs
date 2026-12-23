@@ -241,6 +241,26 @@ export function fetchArgs({ serverName }) {
   ];
 }
 
+// The argv of the one run that drafts an agent or a skill from a description (library.mjs): Sonnet, no tools at all
+// (--tools ""), no MCP servers (--strict-mcp-config without --mcp-config), no saved session, nothing from the user's setup
+// (--safe-mode keeps out hooks, plugins and CLAUDE.md) and no slash commands (--disable-slash-commands, so a description that
+// starts with `/` is never run). The prompt goes in on stdin; nothing the user typed is ever an argument.
+export function draftArgs() {
+  return [
+    '-p',
+    '--model',
+    'sonnet',
+    '--output-format',
+    'json',
+    '--no-session-persistence',
+    '--tools',
+    '',
+    '--strict-mcp-config',
+    '--safe-mode',
+    '--disable-slash-commands',
+  ];
+}
+
 // The review models the Live review offers.
 export const REVIEW_MODELS = ['haiku', 'sonnet', 'opus'];
 

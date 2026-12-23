@@ -35,6 +35,11 @@ import type {
   MachineCommands,
   MachineRepo,
   MachineAgents,
+  LibraryDeletePlan,
+  LibraryDraft,
+  LibraryItem,
+  LibraryKind,
+  LibrarySaveBody,
   MachineSettings,
   MachineSettingsEntry,
   OpenFolderResult,
@@ -173,11 +178,13 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   return send<T>(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
 }
 
@@ -343,6 +350,35 @@ export const api = {
   /** The machine-wide config.yml and rules.md (Settings > Shipline rules & config). */
   machineSettings: () => request<MachineSettings>('GET', '/api/machine/settings'),
   machineAgents: () => request<MachineAgents>('GET', '/api/machine/agents'),
+  /** Drafts an agent or a skill from a description (laptop only). Aborting `signal` cancels the run on the server. */
+  libraryDraft: (kind: LibraryKind, description: string, signal?: AbortSignal) =>
+    request<LibraryDraft>('POST', '/api/machine/library/draft', { kind, description }, signal),
+  /** One item's file for editing; `scope` is `personal`, a project id, or `shipline` (an agent, for Duplicate). */
+  libraryItem: (kind: LibraryKind, scope: string, name: string) =>
+    request<LibraryItem>(
+      'GET',
+      `/api/machine/library/item?${new URLSearchParams({ kind, scope, name }).toString()}`,
+    ),
+  /** Creates (`baseHash: null`) or edits one item. */
+  librarySave: (body: LibrarySaveBody) =>
+    request<{ hash: string }>('PUT', '/api/machine/library/item', body),
+  /** What deleting would do (writes nothing). */
+  libraryDeletePlan: (kind: LibraryKind, scope: string, name: string, hash: string) =>
+    request<LibraryDeletePlan>('DELETE', '/api/machine/library/item', {
+      kind,
+      scope,
+      name,
+      hash,
+      dryRun: true,
+    }),
+  /** Moves the item to the Trash and cleans up the checkpoints that name it. */
+  libraryDelete: (kind: LibraryKind, scope: string, name: string, hash: string) =>
+    request<{ removedFrom: string[] }>('DELETE', '/api/machine/library/item', {
+      kind,
+      scope,
+      name,
+      hash,
+    }),
   previewMachineSettings: (files: MachineSettingsEntry[]) =>
     request<PreviewResponse>('POST', '/api/machine/settings/preview', { files }),
   saveMachineSettings: (files: MachineSettingsEntry[]) =>

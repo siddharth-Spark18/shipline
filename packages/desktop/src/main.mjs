@@ -214,6 +214,7 @@ function launchServer(port) {
         ready = true;
         resolve({ child, url: m.url, port: m.port });
       } else if (m && m.type === 'error') reason = m.error;
+      else if (m && m.type === 'trash') void trashForServer(child, m);
     });
     child.on('exit', (code) => {
       if (!ready)
@@ -221,6 +222,30 @@ function launchServer(port) {
       else void onServerExit(child, code);
     });
   });
+}
+
+// A file the user's agents or skills library asked to delete (library.mjs, through server-host.mjs). Only an absolute, normalized
+// path that ends in /agents/<name>.md or /skills/<name> goes to the Trash, and the path is used as it is: a link is never resolved,
+// so a linked skill or agent moves the link and not the original. Anything else is refused.
+const TRASHABLE = /[\\/](?:agents[\\/][A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.md|skills[\\/][A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/;
+const trashable = (file) =>
+  typeof file === 'string' && path.isAbsolute(file) && path.normalize(file) === file && TRASHABLE.test(file);
+
+async function trashForServer(child, m) {
+  let ok = false;
+  if (owned && owned.child === child && trashable(m.file)) {
+    try {
+      await shell.trashItem(m.file);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+  }
+  try {
+    child.postMessage({ type: 'trash-result', id: m.id, ok });
+  } catch {
+    // The server stopped meanwhile.
+  }
 }
 
 async function startOwnServer() {

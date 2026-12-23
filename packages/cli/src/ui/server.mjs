@@ -13,6 +13,7 @@ import { createLogger, serverLogFile, setDefaultLogger, withLogger } from './log
 import { openBrowser } from './open-browser.mjs';
 import { createProjects } from './projects.mjs';
 import { notInstalled } from './install-routes.mjs';
+import { routes as libraryRoutes } from './library.mjs';
 import { routes as machineRoutes } from './machine-routes.mjs';
 import { createRemote } from './remote.mjs';
 import { routes as remoteRoutes } from './remote-routes.mjs';
@@ -165,12 +166,15 @@ function splitRepoPath(pathname) {
 // used, and the URL opens the overview. `dir: undefined` or null is the current folder, as for the CLI.
 // `desktop: true` (the desktop app's server host only) adds the accounts routes and git-init, appends <home>/tools/bin to PATH,
 // writes the node shim when there is no node, and reports committed repos as `managedByCli`.
+// `trash(file)` (the desktop app's server host only): moves a file or folder to the Trash and resolves, or rejects. Without it
+// (the CLI, the dev browser) the library cannot delete: GET /api/machine/agents says `canDelete: false`.
 export async function startServer({
   dir,
   port = 0,
   open = true,
   remote = false,
   desktop = false,
+  trash = null,
 } = {}) {
   const noStartFolder = dir === false;
   if (!noStartFolder && (dir === undefined || dir === null)) dir = process.cwd();
@@ -205,6 +209,7 @@ export async function startServer({
     hub,
     uiVersion: UI_VERSION,
     desktop: Boolean(desktop),
+    trash: typeof trash === 'function' ? trash : null,
     port: null,
     auth: null,
     remote: null,
@@ -330,6 +335,7 @@ export async function startServer({
   app.table = [
     ...app.projects.routes(),
     ...machineRoutes(app),
+    ...libraryRoutes(app),
     ...worktreeRoutes(app),
     ...remoteRoutes(app),
     ...(desktop ? accountsRoutes(app) : []),
@@ -382,6 +388,8 @@ export async function startServer({
   // The running accounts job (a download, an installer, a sign-in) is stopped with the server.
   closers.push({ name: 'accounts', close: () => app.accounts && app.accounts.stop() });
   closers.push({ name: 'watch', close: () => app.projects.closeWatches() });
+  // A draft being written (library.mjs) is stopped with the server.
+  closers.push({ name: 'library', close: () => app.library && app.library.stop() });
   closers.push({
     name: 'http',
     close: () =>

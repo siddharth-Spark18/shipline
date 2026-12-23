@@ -15,7 +15,14 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
-import { finalizeIds, guidanceChanged, hasFlowErrors, validateSteps } from '@/lib/flow';
+import {
+  addSkillTo,
+  finalizeIds,
+  guidanceChanged,
+  hasFlowErrors,
+  takeQueuedSkill,
+  validateSteps,
+} from '@/lib/flow';
 import { toast } from 'sonner';
 import { AccountsList } from '@/components/accounts-list';
 import { DiffView } from '@/components/diff-view';
@@ -44,9 +51,10 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { ApiError, api, getCurrentRepo } from '@/lib/api';
 import { desktop } from '@/lib/desktop';
+import { pageDetail } from '@/lib/layout';
 import { queryKeys } from '@/lib/events';
 import { enableNotifications, useNotifyState } from '@/lib/notifications';
-import { useLiveReviewSettings, usePreferences } from '@/lib/queries';
+import { isLocalBrowser, useLiveReviewSettings, usePreferences } from '@/lib/queries';
 import {
   PROJECT_SUBS,
   SETTINGS_HASH,
@@ -55,6 +63,7 @@ import {
   rememberSettingsProject,
   settingsProjectHash,
   settingsSectionHash,
+  settingsStepsHash,
   type ProjectSub,
   type SettingsSection,
 } from '@/lib/routes';
@@ -73,7 +82,7 @@ import type {
 import { EFFORT_LEVELS, MODES, findModel, levelsFor } from '@/pages/chat/chat-controls';
 import { ProjectSettings } from '@/pages/settings/project-settings';
 import { LiveReviewSettingsSection } from '@/pages/review/live-review-settings';
-import { MachineAgentsList } from '@/pages/setup/agents-skills';
+import { AgentsLibrary } from '@/pages/setup/agents-skills';
 import { AppearanceCard } from '@/pages/setup/appearance-card';
 import { ConfigForm } from '@/pages/setup/config-form';
 import { GuardrailsSection } from '@/pages/setup/guardrails-section';
@@ -327,6 +336,12 @@ function configChanged(
     .some((k) => !same(a[k], b[k]));
 }
 
+/** The save bar goes away with the button that was pressed: focus goes to the page, not nowhere. */
+const keepFocus = () =>
+  requestAnimationFrame(() => {
+    if (document.activeElement === document.body) document.getElementById('main-content')?.focus();
+  });
+
 type WorkflowTab = 'config' | 'steps' | 'guardrails' | 'rules';
 
 /**
@@ -336,11 +351,20 @@ type WorkflowTab = 'config' | 'steps' | 'guardrails' | 'rules';
  */
 function RulesAndConfig({
   initialTab,
+  initialStep,
+  onNavigate,
+  onFileChange,
   onDirtyChange,
   saveSlot,
 }: {
-  /** The tab the address names (`#/settings/workflow/guardrails`). */
-  initialTab?: 'guardrails';
+  /** The tab the address names (`#/settings/workflow/guardrails`, `#/settings/workflow/steps/<id>`). */
+  initialTab?: 'guardrails' | 'steps';
+  /** The checkpoint of the Steps tab the address names. */
+  initialStep?: string;
+  /** Moves the address (the chosen checkpoint is in it, so Back works). */
+  onNavigate: (hash: string) => void;
+  /** Tells the page which tab is open (Steps is drawn full width). */
+  onFileChange: (file: WorkflowTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   /** Where the save bar goes (the bottom of the section's scroll area). */
   saveSlot: HTMLElement | null;
@@ -358,7 +382,10 @@ function RulesAndConfig({
   const [discarded, setDiscarded] = useState(0);
   useEffect(() => {
     if (initialTab) setFile(initialTab);
-  }, [initialTab]);
+  }, [initialTab, initialStep]);
+  useEffect(() => {
+    onFileChange(file);
+  }, [file, onFileChange]);
   const [review, setReview] = useState<{
     entries: MachineSettingsEntry[];
     preview: PreviewResponse;
@@ -367,8 +394,16 @@ function RulesAndConfig({
   useEffect(() => {
     const d = settings.data;
     if (!d) return;
-    setConfig(d.config.model ? structuredClone(d.config.model) : null);
+    const fresh = d.config.model ? structuredClone(d.config.model) : null;
+    // A skill chosen in Agents & skills ("Add to a checkpoint") is added to the draft, unsaved.
+    const queued = fresh ? takeQueuedSkill() : null;
+    setConfig(
+      fresh && queued
+        ? { ...fresh, steps: addSkillTo(fresh.steps, queued.worker, queued.name) }
+        : fresh,
+    );
     setRules(d.rules.raw ?? '');
+    if (queued) setFile('steps');
   }, [settings.data, settings.dataUpdatedAt]);
 
   const entries = useMemo<MachineSettingsEntry[]>(() => {
@@ -404,6 +439,7 @@ function RulesAndConfig({
       setReview(null);
       toast.success('Saved. This applies to every repo opened without installing.');
       await queryClient.invalidateQueries({ queryKey: ['machine-settings'] });
+      keepFocus();
     },
   });
   const dismissNotice = useMutation({
@@ -435,6 +471,7 @@ function RulesAndConfig({
   const blocked = !review || previewHasErrors(review.preview) || save.isPending;
 
   const discard = () => {
+    keepFocus();
     setConfig(settings.data?.config.model ? structuredClone(settings.data.config.model) : null);
     setRules(settings.data?.rules.raw ?? '');
     setDiscarded((n) => n + 1);
@@ -501,6 +538,8 @@ function RulesAndConfig({
         <StepsEditor
           model={config}
           rules={rules}
+          stepId={initialTab === 'steps' ? (initialStep ?? null) : null}
+          onSelectStep={(id) => onNavigate(settingsStepsHash(id ?? undefined))}
           onModelChange={setConfig}
           onRulesChange={setRules}
         />
@@ -554,7 +593,7 @@ function RulesAndConfig({
             onSave={() => {
               if (stepsBlocked) {
                 setFile('steps');
-                toast.error('Fix the steps marked on the Steps tab first.');
+                toast.error('Fix the checkpoints marked on the Steps tab first.');
                 return;
               }
               ask.mutate();
@@ -626,12 +665,23 @@ function RulesAndConfig({
 
 const SECTION_KEY = 'shipline:settings-section';
 
-/** `Settings > Agents & skills`, as the desktop app has it: Shipline's agents and skills, from the app's plugin (read-only). */
-function AgentsSection() {
+/** `Settings > Agents & skills`: Shipline's agents and skills (read only), and your own (create, edit, delete). */
+function AgentsSection({
+  settingsDirty,
+  navigate,
+}: {
+  settingsDirty: boolean;
+  navigate: (hash: string) => void;
+}) {
   // The list is the app's own, the same for every project: it needs no project open.
   const agents = useQuery<MachineAgents>({
     queryKey: ['machine-agents'],
     queryFn: api.machineAgents,
+    staleTime: Infinity,
+  });
+  const settings = useQuery<MachineSettings>({
+    queryKey: ['machine-settings'],
+    queryFn: api.machineSettings,
     staleTime: Infinity,
   });
   if (agents.error && !agents.data) {
@@ -648,7 +698,14 @@ function AgentsSection() {
     );
   }
   if (!agents.data) return <p className="text-sm text-muted-foreground">Loading…</p>;
-  return <MachineAgentsList data={agents.data} />;
+  return (
+    <AgentsLibrary
+      data={agents.data}
+      steps={settings.data?.config.model?.steps ?? null}
+      settingsDirty={settingsDirty}
+      navigate={navigate}
+    />
+  );
 }
 
 /** `Settings > Live review`: the mode, the daily cap and today's spend. Each change is saved at once. */
@@ -724,6 +781,7 @@ export default function SettingsPage({
   section: sectionProp,
   project: projectProp,
   tab,
+  step,
   projects,
   projectId,
   navigate,
@@ -735,7 +793,9 @@ export default function SettingsPage({
   /** The project sub-section the address names. */
   project?: { repoId: string | null; sub: ProjectSub };
   /** The Workflow tab the address names. */
-  tab?: 'guardrails';
+  tab?: 'guardrails' | 'steps';
+  /** The checkpoint of the Steps tab the address names. */
+  step?: string;
   projects: Project[];
   /** The project the Project group and the project calls use: the address's, the last used, or the first (null: none). */
   projectId: string | null;
@@ -759,6 +819,8 @@ export default function SettingsPage({
       ? { kind: 'section', id: sectionProp }
       : last;
   const [dirty, setDirty] = useState(false);
+  // The Workflow tab that is open: Steps and the library are drawn wider than the one 560px column.
+  const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('config');
   const [asking, setAsking] = useState<string | null>(null);
   const [startingChat, setStartingChat] = useState(false);
   const served = projects.some((p) => p.id === projectId && p.state === 'ok');
@@ -807,6 +869,7 @@ export default function SettingsPage({
   };
 
   const section = view.kind === 'section' ? view.id : null;
+  const wide = (section === 'workflow' && workflowTab === 'steps') || section === 'agents';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -861,7 +924,12 @@ export default function SettingsPage({
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          <div className="mx-auto w-full max-w-[calc(560px+3rem)] flex-1 px-6 py-6">
+          <div
+            className={cn(
+              'mx-auto w-full flex-1 px-6 py-6',
+              wide ? pageDetail : 'max-w-[calc(560px+3rem)]',
+            )}
+          >
             {section === 'general' && (
               <Section title="General" description="How Shipline looks and behaves on this Mac.">
                 <div className="flex flex-col gap-6">
@@ -903,7 +971,14 @@ export default function SettingsPage({
                   </Button>
                 }
               >
-                <RulesAndConfig initialTab={tab} onDirtyChange={setDirty} saveSlot={saveSlot} />
+                <RulesAndConfig
+                  initialTab={tab}
+                  initialStep={step}
+                  onNavigate={navigate}
+                  onFileChange={setWorkflowTab}
+                  onDirtyChange={setDirty}
+                  saveSlot={saveSlot}
+                />
               </Section>
             )}
             {section === 'review' && (
@@ -917,9 +992,13 @@ export default function SettingsPage({
             {section === 'agents' && (
               <Section
                 title="Agents & skills"
-                description="Shipline's agents are part of the app: they come as a plugin, the same for every repo."
+                description={
+                  isLocalBrowser()
+                    ? "Shipline's agents and skills come with the app and can't be edited: duplicate an agent to make it your own. Your own can be created, edited and deleted here."
+                    : 'Where each agent and skill is used. Create, edit and delete your own on your computer.'
+                }
               >
-                <AgentsSection />
+                <AgentsSection settingsDirty={dirty} navigate={navigate} />
               </Section>
             )}
             {section === 'phone' && (

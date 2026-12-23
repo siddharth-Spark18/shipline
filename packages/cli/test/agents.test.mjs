@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { TEMPLATES } from '../src/hashes.mjs';
 import { shippedAgents } from '../src/install.mjs';
-import { AGENT_DEFAULTS, AGENT_ROLES, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_KEYS, MODEL_ROLES, SHIPLINE_AGENTS } from '../templates/shipline/bin/lib.mjs';
+import { AGENT_DEFAULTS, AGENT_ROLES, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_KEYS, MODEL_ROLES, SHIPLINE_AGENTS, findLevel2Section } from '../templates/shipline/bin/lib.mjs';
 
 const AGENTS_DIR = path.join(TEMPLATES, 'claude', 'agents');
 const CONTRACTS_DIR = path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'contracts');
@@ -125,10 +125,27 @@ describe('the shipped agents', () => {
     assert.match(body, /no web tools/);
   });
 
-  test('the builder leaves (docs) files alone and keeps accepted findings out of the PR', () => {
-    const { body } = agentFile('builder');
+  test("the builder leaves (docs) files alone and doesn't commit; Claude does, and its rules keep accepted findings out of the PR", () => {
+    const { meta, body } = agentFile('builder');
     assert.match(body, /`\(docs\)`/);
-    assert.match(body, /accepted-risks\.md/);
+    assert.match(body, /Don't commit, push or open a pull request: the main conversation does that/);
+    assert.doesNotMatch(meta.description, /raises the commit/);
+    assert.doesNotMatch(body, /gh pr create/);
+    const rules = readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8');
+    const pr = findLevel2Section(rules, 'Commit & PR').text;
+    assert.match(pr, /When `accepted-risks\.md` exists in the task folder, never mention what is in it in the commits or the pull request, unless the developer asks\./);
+    assert.match(pr, /the task type as the prefix \(`feat`, `fix`, `chore`, `docs` or `refactor`\)/);
+  });
+
+  test('every agent that can be given skill files is told to read them first and that Shipline wins: in its contract, or in its own file (the builder)', () => {
+    for (const [role, file] of Object.entries(CONTRACT_FILES)) {
+      const text = readFileSync(path.join(CONTRACTS_DIR, file), 'utf8');
+      if (role === 'research') assert.doesNotMatch(text, /skill files/, "the researcher can't open files");
+      else assert.match(text, /names skill files, read them first and follow them; where a skill and this contract differ, this contract wins\./, file);
+    }
+    assert.match(agentFile('builder').body, /may name skill files to read first \(follow them; Shipline's rules win over a skill\)/);
+    for (const name of ['reviewer', 'plan-reviewer', 'security-reviewer']) assert.match(agentFile(name).body, /may name skill files to read first/, name);
+    for (const file of ['plan-review.md', 'review.md']) assert.match(readFileSync(path.join(CONTRACTS_DIR, file), 'utf8'), /gives you only [^.;]*, and the skill files `stage\.mjs` names;/, file);
   });
 
   test('no shipped agent is called docs: that is a task type and a commit prefix', () => {

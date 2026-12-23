@@ -611,6 +611,7 @@ function MainApp() {
             section={route.section}
             project={route.project}
             tab={route.tab}
+            step={route.step}
             projects={projects}
             projectId={currentId}
             navigate={navigate}

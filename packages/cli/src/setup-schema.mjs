@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateFlow } from '../templates/shipline/bin/lib.mjs';
+import { CHAT_AGENT, CHAT_ROLES, MODEL_ROLES, validateFlow } from '../templates/shipline/bin/lib.mjs';
 
 const TEMPLATES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'shipline');
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -111,6 +111,14 @@ export function validateConfig(model, { skills = null, rulesText = null } = {}) 
     }
   }
   for (const e of validateFlow(model.steps, { rulesText }).errors) out.push(err(e.path, e.message));
+  // A role Claude does in the chat has no model of its own: the chat's model is used (stage.mjs ignores one in a hand-edited file).
+  const st = model.steps;
+  if (isObj(st) && isObj(st.agents) && isObj(st.models)) {
+    for (const [key, role] of Object.entries(MODEL_ROLES)) {
+      const m = st.models[key];
+      if (CHAT_ROLES.includes(role) && st.agents[role] === CHAT_AGENT && m !== undefined && m !== null && m !== '') out.push(err(`steps.models.${key}`, "Claude uses the chat's model here: remove the model"));
+    }
+  }
   validateGuardrails(model, out);
   lineBreakErrors(model, '', out);
   return out;

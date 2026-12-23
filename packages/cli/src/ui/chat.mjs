@@ -32,6 +32,7 @@ import {
 } from './controls.mjs';
 import { HttpError } from './http.mjs';
 import { readChatDefaults } from './preferences.mjs';
+import { removeChatSettings } from '../machine.mjs';
 import { stateDir } from '../store.mjs';
 import { log } from './log.mjs';
 import { autoDev, autoDevResult, stop as stopDevServer } from './dev-server.mjs';
@@ -729,6 +730,7 @@ export function createChats(app) {
     bindTask(chat);
     app.prompts.denyAll(chat.id);
     app.prompts.removeMcpConfig(chat.id);
+    removeChatSettings(chat.id);
     updateChat(root, chat.id, { status: 'ended', last_active: new Date().toISOString() });
     releaseLock(root, app.port);
     if (active === chat) active = null;
@@ -888,7 +890,7 @@ export function createChats(app) {
         resume,
         mcpConfig,
         controls: chat.picked,
-        machine: app.machineFlags ? app.machineFlags() : null,
+        machine: app.machineFlags ? app.machineFlags(id) : null,
         // The chat's attachments folder, made now so a file added later to a running chat can be read.
         addDirs: [ensureChatDir(id)],
       });
@@ -910,6 +912,7 @@ export function createChats(app) {
       });
     } catch (e) {
       app.prompts.removeMcpConfig(id);
+      removeChatSettings(id);
       releaseLock(root, app.port);
       throw e;
     }

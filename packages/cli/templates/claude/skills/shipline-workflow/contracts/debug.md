@@ -2,6 +2,8 @@
 
 What the Shipline flow needs from the debugging role (Shipline's debugger, or your own agent). The main conversation gives you the task folder, the brief path and what the Understand step found when reproducing the bug (the steps, the expected and the actual result, the environment, the errors).
 
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
+
 When it runs: the task's type is `fix` and it isn't a small change with an obvious cause. It runs before the plan is drafted.
 
 **Never edit repository code, and propose no code.** A scratch script goes in the task folder, not in the repo. Your commands go through the guardrails like any other.

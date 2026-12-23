@@ -62,13 +62,13 @@ steps:
   plan_review: off          # run | ask | off (default off): an independent reviewer reads the plan before approval
   security_review: off      # run | ask | off (default off): a security pass over the diff at Verify, next to QA and the code review
   followup: run             # run | ask | off (default run). Off: the task ends at Commit & PR
-  agents:                   # optional; a role left out uses Shipline's agent
+  agents:                   # optional; a role left out uses Shipline's agent. `chat` at plan or build: Claude does it in the chat
     plan: shipline:planner  #   `shipline:<name>` is Shipline's agent, a bare name is your own (~/.claude/agents or the repo's .claude/agents)
     qa: qa-bug-hunter       #   roles: plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes
   models:                   # optional; the model of each use of an agent: opus | sonnet | haiku | chat. A key left out uses the default
     build: opus             #   keys: plan, research, debug, wireframes, plan_review, qa_write, build, docs, qa_run, reviewer, security_review
     qa_run: sonnet
-  skills:                   # optional; step id -> the skills Claude should use there (names of ~/.claude/skills or .claude/skills folders)
+  skills:                   # optional; worker -> the skills it reads before it starts (names of ~/.claude/skills or .claude/skills folders)
     build: [api-conventions]
   custom:                   # your own steps, in order; `after` is the built-in step each follows (understand, plan, build or verify)
     - id: design-review     # a-z, 0-9 and -, 2 to 32 characters; made once from the name when the step is first saved, never changed
@@ -87,10 +87,18 @@ steps:
   step with no section prints "No guidance written for this step yet: ask the developer what it should do."
 - **What `stage.mjs` prints at a step:** the guidance, the agent for each role at the step with the contract file to give it
   (`.claude/skills/shipline-workflow/contracts/`: the plan's sections, QA's `test-cases.json` shape, the review's findings
-  table), "Skills to use at this step" (only skills that exist: a personal one in `~/.claude/skills`, or one of the repo's), and,
-  for a step set to ask, the question. A `shipline:` agent that isn't installed here, or a step of yours whose agent isn't
+  table), the skill files each worker must read first (below), and, for a step set to ask, the question. A `shipline:` agent that isn't installed here, or a step of yours whose agent isn't
   installed, falls back to doing it in the main conversation. In a repo with Shipline committed, a bare name that the repo
   also has in `.claude/agents` is the repo's agent (Claude Code's own precedence).
+- **Skills belong to a worker.** The keys of `skills:` are `understand`, `plan` (Claude's interview at Plan), `planner` (the
+  Planner), `build` (the Builder), `qa`, `reviewer`, `plan_review`, `security_review`, `debug`, `docs`, `wireframes`, `pr`,
+  `followup` and the id of a custom step. `stage.mjs` prints the path of each skill's `SKILL.md`: on the agent's own line, for its
+  prompt, or for Claude when Claude does the work. Only installed skills are printed; a personal skill wins over a repo's
+  skill with the same name, and Shipline's contracts and rules win over a skill. The researcher, and any agent without the Read
+  tool, gets none. In the app, a chat may read the folders of the personal skills chosen here without asking, and no others; in a
+  terminal Claude Code may ask.
+- **Claude instead of an agent.** `agents.plan: chat` or `agents.build: chat` makes Claude do that work in the chat, with the
+  chat's model (a `models:` entry for it is refused). The other roles always use an agent.
 - **Agents.** Shipline ships ten: the planner, researcher, debugger, wireframe-proposer, plan-reviewer, qa-bug-hunter,
   builder, docs-writer, reviewer and security-reviewer. The roles `research`, `debug`, `docs` and `wireframes` can be swapped
   for your own agent like the others. They run when their condition is met (the researcher when the plan needs an outside

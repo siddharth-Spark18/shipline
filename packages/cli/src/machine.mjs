@@ -11,6 +11,7 @@
 //   <machine>/plugin/                    the Claude Code plugin `shipline` (agents and skills)
 //   <machine>/.claude-plugin/            the local marketplace that lists plugin/ (for the terminal toggle)
 //   <machine>/settings.json              the hooks and allow rule, passed to chats the app starts
+//   <machine>/chat-settings/<chat>.json  one chat's own settings while it runs: the read rules for its personal skills (chatSettings)
 //   <machine>/system-prompt.md           what the CLAUDE.md block says in a repo
 //   <machine>/repos.json, version
 import { execFileSync } from 'node:child_process';
@@ -20,6 +21,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -34,6 +36,9 @@ import { mergeRules } from './rules-migration.mjs';
 import { detectCommands } from './detect-commands.mjs';
 import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
+import { log } from './ui/log.mjs';
+import { readOpenTasks } from './ui/tasks.mjs';
+import { claudeConfigDir, isSkillName } from '../templates/shipline/bin/lib.mjs';
 import { pickCommands, shippedAgents } from './install.mjs';
 import { projectId, realRootOf } from './registry.mjs';
 import {
@@ -41,6 +46,7 @@ import {
   machineDir,
   machineRepoFile,
   machineRulesFile,
+  loadMachineConfig,
   markMachineRoot,
   shiplineHome,
 } from './store.mjs';
@@ -68,6 +74,7 @@ export function machinePaths() {
     marketplace: dir,
     marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
     settings: path.join(dir, 'settings.json'),
+    chatSettings: path.join(dir, 'chat-settings'),
     systemPrompt: path.join(dir, 'system-prompt.md'),
     systemPromptCommitted: path.join(dir, 'system-prompt-committed.md'),
     repos: path.join(dir, 'repos.json'),
@@ -342,6 +349,7 @@ export function materializeMachineSetup({ runtime }) {
   if (!runtime) throw new Error('materializeMachineSetup needs the runtime binary');
   const p = machinePaths();
   mkdirSync(p.dir, { recursive: true });
+  clearChatSettings(); // leftovers of chats that were running when the app last stopped
 
   // The user's files.
   writeIfMissing(p.config, machineConfigText());
@@ -615,6 +623,126 @@ export function machineChatFlags(root) {
     pluginDir: p.plugin,
     systemPrompt: hasCommittedShipline(root) ? p.systemPromptCommitted : p.systemPrompt,
   };
+}
+
+// ---------- the read rules of the skills a chat's agents are given ----------
+
+// A character that means something inside a permission rule: a folder holding one gets no rule (Claude Code asks instead).
+const RULE_SPECIAL = /[*?[\](){}!]/;
+// Names that can't be turned into a rule path: more than this many are dropped (a task store is writable by a chat).
+const MAX_SKILL_NAMES = 200;
+
+// The personal skills the current settings and the project's unfinished tasks name: steps.skills of the machine config and
+// manifest.skills (and, for a task from before it, the skills of its steps). Only names that pass isSkillName count.
+function chosenSkillNames(root) {
+  const names = new Set();
+  const take = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const n of list) if (names.size < MAX_SKILL_NAMES && isSkillName(n)) names.add(n);
+  };
+  const takeMap = (map) => {
+    if (map && typeof map === 'object' && !Array.isArray(map)) for (const list of Object.values(map)) take(list);
+  };
+  try {
+    const flow = loadMachineConfig(root).steps;
+    takeMap(flow && flow.skills);
+  } catch {
+    // An unreadable config names no skills.
+  }
+  try {
+    for (const t of readOpenTasks(root)) {
+      const m = t.manifest;
+      if (!m || typeof m !== 'object') continue;
+      takeMap(m.skills);
+      if (Array.isArray(m.steps)) for (const st of m.steps) if (st && typeof st === 'object') take(st.skills);
+    }
+  } catch {
+    // Tasks that can't be read name no skills.
+  }
+  return [...names];
+}
+
+// The Read rules for the personal skills in `names`: one per skill folder, and one for its real path when that is different (a
+// linked skill). A skill is dropped when its folder isn't directly under the personal skills folder, has no SKILL.md, or when the
+// folder or its real path holds a rule character or is the home folder or a parent of it. -> [rule].
+function skillReadRules(names) {
+  const skillsDir = path.join(claudeConfigDir(), 'skills');
+  // The home folder as named and as resolved: HOME can itself be a link.
+  const homes = [os.homedir()];
+  try {
+    homes.push(realpathSync(homes[0]));
+  } catch {
+    // Only the named one.
+  }
+  const rules = [];
+  const add = (dir) => {
+    if (RULE_SPECIAL.test(dir) || !path.isAbsolute(dir)) return false;
+    if (homes.some((h) => dir === h || h.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep))) return false;
+    const rule = `Read(/${dir}/**)`;
+    if (!rules.includes(rule)) rules.push(rule);
+    return true;
+  };
+  for (const name of names) {
+    if (!isSkillName(name)) continue;
+    const dir = path.join(skillsDir, name);
+    if (path.dirname(dir) !== skillsDir || !existsSync(path.join(dir, 'SKILL.md'))) continue;
+    let real;
+    try {
+      real = realpathSync(dir);
+    } catch {
+      continue;
+    }
+    const before = rules.length;
+    if (!add(dir)) continue;
+    if (real !== dir && !add(real)) rules.length = before; // keep both or neither
+  }
+  return rules;
+}
+
+// The settings file one chat is started with, when it has personal skills to read: `Read(/<skill folder>/**)` for each personal
+// skill named in the current steps.skills or in an unfinished task of the project (worked out at every chat start, so a setting
+// changed by hand or by /shipline-setup, and a task started before a change, are covered). The file is the machine settings plus
+// those rules; with the project's terminal toggle on it holds only the rules (the hooks already come from the project's
+// settings.local.json), unless `full` (a chat worktree has no such file). -> the file's path, or null when there is nothing to
+// allow or it can't be written (the chat then starts as it always did, and Claude Code asks). Remove it with removeChatSettings.
+export function chatSettings(root, chatId, { full = false } = {}) {
+  if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(chatId)) return null;
+  try {
+    const rules = skillReadRules(chosenSkillNames(root));
+    if (!rules.length) return null;
+    const p = machinePaths();
+    const own = full || !readMachineData(root).terminal;
+    const base = own ? readJson(p.settings) : null;
+    const settings = base && typeof base === 'object' && !Array.isArray(base) ? base : {};
+    const perms = settings.permissions && typeof settings.permissions === 'object' && !Array.isArray(settings.permissions) ? settings.permissions : {};
+    settings.permissions = { ...perms, allow: [...(Array.isArray(perms.allow) ? perms.allow : []), ...rules] };
+    const file = path.join(p.chatSettings, `${chatId}.json`);
+    mkdirSync(p.chatSettings, { recursive: true });
+    writeIfChanged(file, JSON.stringify(settings, null, 2) + '\n', 0o600);
+    return file;
+  } catch (e) {
+    log('chat-settings-failed', { chatId, message: e && e.message });
+    return null;
+  }
+}
+
+// Removes one chat's settings file (when its process ended). Never throws.
+export function removeChatSettings(chatId) {
+  if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(chatId)) return;
+  try {
+    rmSync(path.join(machinePaths().chatSettings, `${chatId}.json`), { force: true });
+  } catch {
+    // Already gone, or not ours to remove.
+  }
+}
+
+// Removes the settings files no chat uses: run when the app starts, before any chat does.
+export function clearChatSettings() {
+  try {
+    rmSync(machinePaths().chatSettings, { recursive: true, force: true });
+  } catch {
+    // Nothing to remove.
+  }
 }
 
 // True when the repo has Shipline committed (a CLI install): its .shipline/config.yml exists.

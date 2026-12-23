@@ -2,7 +2,7 @@
   ".claude/agents/builder.md": {
     "8e86e9e68e48e83d1f42552ef6f7e0551d82d60d3c627980fcbe22ec61906450": "1.0.0",
     "1c13d756cc51e7d295ded70328f8750a1d32c35c616aca9624bc815eb185ee0c": "3.0.0",
-    "3261eb69ab029c13b513cc8c726c8b9509ec4eee26851de8365643faffd9b158": "4.2.0"
+    "eb5849c6ae2fe32b4ef123052c20a3960ac2ca166bb97145675a48e7e5cc2284": "4.2.0"
   },
   ".claude/agents/debugger.md": {
     "1142884783bb18888bb379527485febfa547a64ed4821cd942a802abd3c163e9": "4.2.0"
@@ -11,7 +11,7 @@
     "e53384697f967b05be7d5e3e21df5721e0a5bbbc356d9aa7753a329699fce9f6": "4.2.0"
   },
   ".claude/agents/plan-reviewer.md": {
-    "1a16febdf549e25be400d8b1e9d94ecf9db975541cba6b38435178748e303239": "4.2.0"
+    "a5e984e604fdda232770a68538d9a0b84c79baef4a35e338b5efae4ab0b917fc": "4.2.0"
   },
   ".claude/agents/planner.md": {
     "af02740e12298529ffbd60f2cc6b6f1885395ad5190c7c86797ae7689a4e0842": "1.0.0",
@@ -31,10 +31,10 @@
   ".claude/agents/reviewer.md": {
     "c883638b75de4887ef5a2051af08118049b936fa13b0d757a124888adc9a6a88": "1.0.0",
     "c822888fe02b61b98331af267a453dd4f5f9189853e510eb6d337e3d6c32f90c": "3.0.0",
-    "5ffaf4fa957298aed745c81b711be576c604f6253299d7fa07a6be35a955a0f6": "4.2.0"
+    "6d727ff55e0f9da84c7786a71e0a03d1fb80b9f31fb0c1949409f1879f01f527": "4.2.0"
   },
   ".claude/agents/security-reviewer.md": {
-    "43cf60c874765bf33398d2bf826c5fb5b45b7f772aa43f1f5b4fd65fec8b0e7e": "4.2.0"
+    "12aaabaf6f860675f49658b046385e9f8e041633f51666ab95e85de58f8a7b2e": "4.2.0"
   },
   ".claude/agents/wireframe-proposer.md": {
     "8de7f9380a27f5253c631c507c597e8d1cd92f5b243df7e7015d5a26c253972b": "1.0.0",
@@ -52,7 +52,7 @@
     "5920251a76600fad4bf13a05b8119b27e4cad4d7ba34f305ea1733eab94c80de": "2.0.0",
     "657ba4ed5d215f96033043ce070149b92e8b09e8ccce4223ed4490517926fb48": "2.1.0",
     "55d81c53b8524c68f7207f447f988780bd51c4a5cd30f052344ee40cb064d1ce": "3.0.0",
-    "df70b2ade6058e7f5c0047544ff0f7724435c2fa6c90d9eb49d93ec7fad98f4c": "4.2.0"
+    "03d6ef43650b80163f78cd66219bf8f851690fc5cd106c322b81c1b83541e53f": "4.2.0"
   },
   ".claude/skills/shipline-workflow-designer/SKILL.md": {
     "b8c9f3b6e2e0ef6388b3912d4bdec23a5032291a9fd223d85b8a5354053a5de1": "2.0.0"
@@ -63,36 +63,36 @@
     "f5d080dcd3acf7c4f7f17ac1906f1bd3cbba5cfa0fd116bb8880507665fb7487": "3.0.0",
     "83205373a9222960d802f0f2872c7d91c4ce3f532743d95bfa4b829335e94509": "3.1.0",
     "01e7d4f128f0944676e388d7eb955ce0b87ddbfbabc30f6310c56a1c8ea665c3": "4.0.0",
-    "dc24ef89538399f38040de74a360e6d825a71384e3e0438b09dbb146b6fd1178": "4.2.0"
+    "12b92028cedd30fcf33741dd464f71b0da6ed20b2efafd8672729ed1c8610c77": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/debug.md": {
-    "1803baf15a4133511e75a14171e1c8a97ceac3a9bbc3cf4c702c50dd1dd1a5a0": "4.2.0"
+    "68cd44969fbc8448598af4410f4487e189b7c48a564547d7c7098bedf579c847": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/docs.md": {
-    "791a9bf1f52cc2560087e5bc8a976a68fff7af3b6059ff8790f56f71a77f8a3e": "4.2.0"
+    "6380207496c4a8dd1a093d0b3a8c319824a1703d41566bc4678b432795ebabc6": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/plan-review.md": {
-    "a94d5fcc5264df2598a38e6168726355db772299dced200a655d399d0db005be": "4.2.0"
+    "cfbb775058c9f33761df232a2e537092c9dd41c254932f7f446192f046cae23e": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/plan.md": {
-    "72b06920cd03a1507ad07b5f509f72f672b80c310be3533fad554987b0f594cd": "4.2.0"
+    "841074efc607b976a8b754eaa3a140604174947e443a7942a7b00e9d8353f481": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/qa.md": {
-    "0960ee9be32694570d5861ab7c12e519ad7ef3b8fd7a0bf72df6678c0253ec58": "4.2.0"
+    "8b9f129edbbfd36c2b9b5e5a462f955eb42282381159ce361c5863ff87e8069c": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/research.md": {
     "d157f696e6c6c6ee0b49afd25ee7af119f179edd169f0f73966c0d41f82bee9c": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/review.md": {
-    "5b9c70201f6ff87a696f83d2b08afb32c58799a9fc2889a8f564b7bd5a784bf9": "4.2.0"
+    "800afc735d4eeb557fc9639d9cd0740a9afe40f2eb2afa0f0c2c7636ee5dce5d": "4.2.0"
   },
   ".claude/skills/shipline-workflow/contracts/security-review.md": {
-    "d7598777d4d3dacf039eaa41607c8bd6605869e3649032271b108fad36784ffe": "4.2.0"
+    "c8af8987efbe5379e52e5cbf27b17d7137322df30c9cd71cb46d60b9b55b4fc9": "4.2.0"
   },
   ".claude/skills/shipline-workflow/rules.md": {
     "4c257ae5ce6029afb949dcdf2b23658361c4750baf0988f835fb4df3d6348a10": "3.0.0",
     "24ec0fc121590293da9024fd698d25da9d195ed9c4936448ee0ea7b45217b097": "3.1.0",
-    "1f1d86288e8076531cb8a2910d5356cd9a203964aa7b5b41be2ccde1e001effc": "4.2.0"
+    "3f4e608f9f5f741bb37fa8d79a40b9e152150370ef320bda557de6daea8fc40d": "4.2.0"
   },
   ".claude/skills/shipline-workflow/security/appsec-checklist.md": {
     "c1b18ff8873cae95695504fe12d48e6b5b9c0656cdbc214486ea4cee937d54f1": "4.2.0"
@@ -154,7 +154,7 @@
     "63a6ef6aab9a60350adcb1621578fd9b71d3eeb7a72fe15b90dfc1b2b77fda33": "3.1.0",
     "fd5b0b6adb08e2c6426742ef2aa5904f5f54ba499fb411fc8447f05a8bfa1b05": "4.0.0",
     "efc416d49238c818ac94994d258970e4f0276249bc4d310023bb966d07c5c40e": "4.1.0",
-    "d9da6520fca339ef67ad797b0661776132008ccecbcba88dafb45d26a5f382dc": "4.2.0"
+    "7cfc911464f1de362912f388fd7eefaab47674838b29a5ab4c5ae3e5d5347cfa": "4.2.0"
   },
   ".shipline/bin/prompt-submit.mjs": {
     "6a14bbaee6cc42c6bb65d03cddb30300647663402672fc75d6e1632f5c0ce75f": "1.0.0",
@@ -219,7 +219,7 @@
     "e7705130b502c5b78f08964a6a338b02c593262b40fbafa11e8530003333ba15": "3.1.0",
     "72817200366c5aef329fa12cd95e184f161f80593b6374144368a2c8f669c027": "4.0.0",
     "f650a157de279d6661a7158b1109ad3d72afc5b0ff3e305cbd34ae5043748541": "4.1.0",
-    "e21ec10e72b09abdb16830bfadb2143e2d78e209c475bf316129bce0d0b67068": "4.2.0"
+    "e90b4601bbe02deb44da166cb619fe5fac46efe2f5701a295c7c80a3de9bfb7a": "4.2.0"
   },
   ".shipline/bin/workflow-check.mjs": {
     "4b98feac1710c8574efbe39400deca95fe83ffcc2151b8e538263a024964b855": "2.0.0"

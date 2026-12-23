@@ -9,7 +9,8 @@
  *   #/settings          the desktop app's Settings, at the section last used (General the first time)
  *   #/settings/general | /accounts | /workflow | /review | /agents | /phone | /about   one section of Settings (an unknown section
  *                       opens General; the old /shipline opens Workflow and the old /maintenance opens About; /workflow/guardrails
- *                       opens Workflow on its Guardrails tab)
+ *                       opens Workflow on its Guardrails tab; /workflow/steps and /workflow/steps/<checkpoint id> open its Steps tab, on
+ *                       that checkpoint (an unknown id opens Build; on a phone a bare /steps is the path))
  *   #/settings/project/<repoId>/commands | /allowed | /terminal   the settings of one project (a bare `#/settings/project/<repoId>`
  *                       opens Commands; an unknown project opens the last-used one, see app.tsx)
  *   #/setup/<repoId>    Setup of one project (the CLI's browser UI; the desktop app redirects every Setup address to Settings)
@@ -64,7 +65,9 @@ export type Route =
       kind: 'settings';
       section: SettingsSection | null;
       project?: { repoId: string | null; sub: ProjectSub };
-      tab?: 'guardrails';
+      tab?: 'guardrails' | 'steps';
+      /** The checkpoint of the Steps tab the address names (`#/settings/workflow/steps/<id>`). */
+      step?: string;
     }
   | { kind: 'setup'; repoId: string; sub: SetupSub }
   /** The Usage explorer; `search` is its view as a query string (no `?`). */
@@ -93,6 +96,9 @@ export const CHATS_HASH = '#/chats';
 export const ONBOARDING_HASH = '#/onboarding';
 export const SETTINGS_HASH = '#/settings';
 export const settingsSectionHash = (section: SettingsSection) => `${SETTINGS_HASH}/${section}`;
+/** The Steps tab of Workflow, on one checkpoint (none: the path, which is the first screen on a phone). */
+export const settingsStepsHash = (stepId?: string) =>
+  `${settingsSectionHash('workflow')}/steps${stepId ? `/${encodeURIComponent(stepId)}` : ''}`;
 export const settingsProjectHash = (repoId: string, sub: ProjectSub = 'commands') =>
   `${SETTINGS_HASH}/project/${encodeURIComponent(repoId)}/${sub}`;
 
@@ -204,7 +210,7 @@ export function parseHash(hash: string): Route {
       project: { repoId: decode(m[1]), sub: sub ?? 'commands' },
     };
   }
-  m = /^\/settings\/([^/?]*)(?:\/([^/?]*))?/.exec(h);
+  m = /^\/settings\/([^/?]*)(?:\/([^/?]*))?(?:\/([^/?]*))?/.exec(h);
   if (m) {
     // The old "Shipline rules & config" section is Workflow now, and Maintenance is About & diagnostics.
     const id = m[1] === 'shipline' ? 'workflow' : m[1] === 'maintenance' ? 'about' : m[1];
@@ -213,6 +219,9 @@ export function parseHash(hash: string): Route {
       kind: 'settings',
       section: section ?? 'general',
       ...(section === 'workflow' && m[2] === 'guardrails' ? { tab: 'guardrails' as const } : {}),
+      ...(section === 'workflow' && m[2] === 'steps'
+        ? { tab: 'steps' as const, ...(decode(m[3]) ? { step: decode(m[3]) as string } : {}) }
+        : {}),
     };
   }
   if (h === '/setup' || h === '/setup/')

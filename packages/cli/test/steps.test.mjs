@@ -633,13 +633,17 @@ describe('customizable flow', () => {
           const { s } = task();
           const none = step(s, 'plan');
           assert.equal(none.code, 0);
-          assert.match(none.stdout, /Skills to use at this step: repo-skill$/m);
+          const file = (root, name) => `\`${path.join(root, 'skills', name, 'SKILL.md')}\``;
+          const repoSkill = file(path.join(dir, '.claude'), 'repo-skill');
+          assert.ok(none.stdout.includes(`\n\nBefore you start, read these skill files and follow them: ${repoSkill}. Shipline's contract and rules win over a skill.\n\nAgents:\n`), none.stdout);
           const r = step(s, 'design-review');
           assert.match(r.stdout, /Now at Design review\./);
           assert.match(r.stdout, /Current step: Design review \[design-review\] \(3 of 7\)/);
           assert.match(r.stdout, /No guidance written for this step yet: ask the developer what it should do\./);
           assert.match(r.stdout, /Agents:\n {2}- Design review: the agent `design-agent` \(your own agent; don't pass a `model`; if it isn't installed here, do the step yourself\)\./);
-          assert.match(r.stdout, /Skills to use at this step: house-style, repo-skill\n/, 'only skills that exist, personal first');
+          const design = r.stdout.split('\n').find((l) => l.startsWith('  - Design review:'));
+          assert.ok(design.includes(`Put this in the agent's prompt: before you start, read these skill files and follow them: ${file(personal, 'house-style')}, ${repoSkill}.`), design);
+          assert.ok(!r.stdout.includes('Skills to use at this step'));
           assert.ok(!r.stdout.includes('ghost-skill'));
           assert.ok(!r.stdout.includes('undefined'));
         },
@@ -727,7 +731,8 @@ describe('customizable flow', () => {
     assert.ok(!/Plan review/.test(off));
     assert.match(off, /Agents:\n(?: {2}- .*\n)* {2}- Plan: .*\n(?: {2}- .*\n)* {2}- QA, writing the test cases after the plan is approved: /);
     const run = planStdout('steps:\n  plan_review: run\n');
-    assert.match(run, /Plan review is on: before asking for approval, run up to 3 rounds with the plan review agent listed above\. Give it only the plan path and the brief path, and nothing else/);
+    assert.match(run, /Plan review is on: before asking for approval, run up to 3 rounds with the plan review agent listed above\. Give it only the plan path and the brief path, and the skill files its line names \(/);
+    assert.ok(!run.includes('nothing else'), 'no text left that keeps the skill files from the reviewer');
     assert.match(run, /Verdict: changes needed \| minor only \| agree/);
     assert.match(run, /- Plan review: the agent `plan-reviewer`, with `model: "opus"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/plan-review\.md`/);
     const ask = planStdout('steps:\n  plan_review: ask\n  agents:\n    plan_review: my-reviewer\n');
@@ -1007,5 +1012,268 @@ describe('agents and models', () => {
     writeFileSync(path.join(taskDirOf(slug), 'accepted-risks.md'), '# Accepted\n\n- finding, major, reason\n');
     const pr = stage(dir, ['status', '--verbose'], s).stdout;
     assert.match(pr, /Accepted security findings are in accepted-risks\.md\. Don't mention them in commits or the pull request unless the developer asks\./);
+  });
+});
+
+// ---------- skills and the worker of each checkpoint (4.2.0 plan 5) ----------
+
+describe('skills per worker', () => {
+  const configFile = () => path.join(dir, '.shipline', 'config.yml');
+  let personal; // this describe's CLAUDE_CONFIG_DIR: never the real ~/.claude
+  let savedConfigDir;
+  const made = []; // repo files to remove at the end
+
+  const skill = (root, name) => {
+    const file = path.join(root, 'skills', name, 'SKILL.md');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `---\nname: ${name}\n---\n`);
+    return file;
+  };
+  const agent = (root, name, tools) => {
+    const file = path.join(root, 'agents', `${name}.md`);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `---\nname: ${name}\ndescription: d\n${tools}---\n\nText.\n`);
+    return file;
+  };
+  const personalPath = (name) => path.join(personal, 'skills', name, 'SKILL.md');
+  const repoPath = (name) => path.join(dir, '.claude', 'skills', name, 'SKILL.md');
+  const reads = (...files) => `ead these skill files and follow them: ${files.map((f) => `\`${f}\``).join(', ')}.`;
+  const forAgent = (...files) => `Put this in the agent's prompt: before you start, r${reads(...files)}`;
+  const forClaude = (...files) => `Before you start, r${reads(...files)}`;
+  const LEFT_OUT = "(its skills are left out: this agent can't read files)";
+
+  before(() => {
+    savedConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    personal = path.join(dir, '..', `workers-${process.pid}-${Date.now()}`);
+    process.env.CLAUDE_CONFIG_DIR = personal;
+    for (const n of ['interview', 'planning', 'building', 'testing', 'reviewing', 'securing', 'documenting', 'shared', 'shipping', 'plan-checks', 'both']) skill(personal, n);
+    for (const n of ['repo-only', 'both']) {
+      skill(path.join(dir, '.claude'), n);
+      made.push(path.join(dir, '.claude', 'skills', n));
+    }
+  });
+  after(() => {
+    if (savedConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = savedConfigDir;
+    rmSync(personal, { recursive: true, force: true });
+    for (const f of made) rmSync(f, { recursive: true, force: true });
+  });
+
+  function withSteps(block, fn) {
+    const cfg = readFileSync(configFile(), 'utf8');
+    const start = cfg.indexOf('\nsteps:');
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    assert.ok(start > 0 && end > start);
+    writeFileSync(configFile(), cfg.slice(0, start + 1) + block + cfg.slice(end));
+    try {
+      return fn();
+    } finally {
+      writeFileSync(configFile(), cfg);
+    }
+  }
+  const at = (s, id) => {
+    const r = step(s, id);
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout;
+  };
+  const lineOf = (out, label) => out.split('\n').find((l) => l.startsWith(`  - ${label}`)) || null;
+  // Claude's own line, not the agents' lines.
+  const claudeLine = (out) => out.split('\n').find((l) => l.startsWith('Before you start, read these skill files')) || null;
+  // Every step's output for a new task with `block` as its steps: { understand, plan, build, ... }.
+  const outputs = (block) =>
+    withSteps(block, () => {
+      const { s, slug, r } = task();
+      const out = { understand: r.stdout };
+      for (const x of manifestOf(slug).steps.slice(1)) out[x.id] = at(s, x.id);
+      return out;
+    });
+  const CUSTOM = (extra = '') => `  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n${extra}`;
+
+  test('with no settings changed the agents and models are the same as before, and no skill line is printed', () => {
+    const out = outputs('steps:\n');
+    const C = '`.claude/skills/shipline-workflow/contracts';
+    const gets = (f) => ` Give the agent ${C}/${f}.md\`: its output must follow it.`;
+    const agents = (text) => text.slice(text.indexOf('\nAgents:\n') + 1).split('\n').slice(1).filter((l) => l.startsWith('  - '));
+    assert.deepEqual(agents(out.plan), [
+      `  - Debugging (only for a fix task that is not a small change with an obvious cause; before the plan is drafted): the agent \`debugger\`, with \`model: "sonnet"\`.${gets('debug')}`,
+      `  - Research (only when the plan depends on an outside fact the repo can't answer; one question per agent): the agent \`researcher\`, with \`model: "sonnet"\`. Read ${C}/research.md\` yourself and put its rules in the agent's prompt: the agent can't open files.`,
+      `  - Plan: the agent \`planner\`, with \`model: "opus"\`.${gets('plan')}`,
+      '  - Wireframes (UI-affecting work only): no agent is installed here for this; do it yourself.',
+      `  - QA, writing the test cases after the plan is approved: the agent \`qa-bug-hunter\`, with \`model: "opus"\`.${gets('qa')}`,
+    ]);
+    assert.match(lineOf(out.build, 'Build'), /the agent `builder`, with `model: "sonnet"`\.$/);
+    assert.ok(lineOf(out.build, 'Docs').endsWith(`the agent \`docs-writer\`, with \`model: "sonnet"\`.${gets('docs')}`));
+    assert.ok(lineOf(out.verify, 'QA, first').endsWith(`the agent \`qa-bug-hunter\`, with \`model: "opus"\`.${gets('qa')}`));
+    assert.ok(lineOf(out.verify, 'QA, then').endsWith(`the agent \`qa-bug-hunter\`, with \`model: "haiku"\`.${gets('qa')}`));
+    assert.ok(lineOf(out.verify, 'Code review').endsWith(`the agent \`reviewer\`, with \`model: "opus"\`.${gets('review')}`));
+    for (const [id, text] of Object.entries(out)) assert.ok(!text.includes('ead these skill files and follow them: `'), id);
+  });
+
+  test('the manifest saves the skills by worker', () => {
+    withSteps('steps:\n  skills:\n    plan: [interview]\n    planner: [planning]\n    verify: [testing]\n', () => {
+      assert.deepEqual(manifestOf(task().slug).skills, { plan: ['interview'], planner: ['planning'], qa: ['testing'], reviewer: ['testing'] });
+    });
+    assert.deepEqual(manifestOf(task().slug).skills, {});
+  });
+
+  test("Plan: Claude's skills are a line before the agents, the Planner's are on its own line, the plan reviewer's on its", () => {
+    const { plan } = outputs('steps:\n  plan_review: run\n  skills:\n    plan: [interview, shared]\n    planner: [planning]\n    plan_review: [plan-checks]\n');
+    assert.ok(claudeLine(plan).startsWith(forClaude(personalPath('interview'), personalPath('shared'))), claudeLine(plan));
+    assert.ok(plan.indexOf(claudeLine(plan)) < plan.indexOf('\nAgents:\n'), 'before the agent lines');
+    const planner = lineOf(plan, 'Plan:');
+    assert.ok(planner.includes(forAgent(personalPath('planning'))), planner);
+    assert.ok(planner.endsWith("Shipline's contract and rules win over a skill."), planner);
+    assert.ok(!planner.includes('interview'));
+    assert.ok(lineOf(plan, 'Plan review').includes(forAgent(personalPath('plan-checks'))));
+    for (const label of ['Debugging', 'Research', 'QA, writing']) assert.ok(!lineOf(plan, label).includes('skill files'), label);
+    assert.ok(!plan.includes('nothing else'));
+  });
+
+  test("Build: a skill chosen for Build is on the builder's line, not Claude's and not the docs writer's", () => {
+    const { build } = outputs('steps:\n  skills:\n    build: [building]\n    docs: [documenting]\n');
+    assert.ok(lineOf(build, 'Build').includes(forAgent(personalPath('building'))), lineOf(build, 'Build'));
+    assert.ok(!lineOf(build, 'Build').includes('documenting'));
+    assert.ok(lineOf(build, 'Docs').includes(forAgent(personalPath('documenting'))));
+    assert.equal(claudeLine(build), null);
+  });
+
+  test('QA gets its skills in all three calls; one chosen for the reviewer is not on them', () => {
+    const { plan, verify } = outputs('steps:\n  security_review: run\n  skills:\n    qa: [testing]\n    reviewer: [reviewing]\n    security_review: [securing]\n');
+    for (const line of [lineOf(plan, 'QA, writing'), lineOf(verify, 'QA, first'), lineOf(verify, 'QA, then')]) {
+      assert.ok(line.includes(forAgent(personalPath('testing'))), line);
+      assert.ok(!line.includes('reviewing'), line);
+    }
+    assert.ok(lineOf(verify, 'Code review').includes(forAgent(personalPath('reviewing'))));
+    assert.ok(!lineOf(verify, 'Code review').includes(personalPath('testing')));
+    assert.ok(lineOf(verify, 'Security review').includes(forAgent(personalPath('securing'))));
+    assert.equal(claudeLine(verify), null);
+  });
+
+  test('the old key verify reaches QA and the reviewer', () => {
+    const { verify } = outputs('steps:\n  skills:\n    verify: [testing]\n');
+    for (const label of ['QA, first', 'QA, then', 'Code review']) assert.ok(lineOf(verify, label).includes(forAgent(personalPath('testing'))), label);
+  });
+
+  test('Understand, Commit & PR and PR follow-up: the skills are for Claude', () => {
+    const out = outputs('steps:\n  skills:\n    understand: [shared]\n    pr: [shipping]\n    followup: [shared, shipping]\n');
+    assert.ok(claudeLine(out.understand).startsWith(forClaude(personalPath('shared'))));
+    assert.ok(claudeLine(out.pr).startsWith(forClaude(personalPath('shipping'))));
+    assert.ok(claudeLine(out.followup).startsWith(forClaude(personalPath('shared'), personalPath('shipping'))));
+    assert.equal(claudeLine(out.build), null);
+  });
+
+  test('chat at Plan and Build: Claude does it, follows the contract, and gets the skills of both plan and planner', () => {
+    const { plan, build } = outputs('steps:\n  agents:\n    plan: chat\n    build: chat\n  skills:\n    plan: [interview, shared]\n    planner: [shared, planning]\n    build: [building]\n');
+    assert.equal(lineOf(plan, 'Plan:'), '  - Plan: Claude does this in the chat: do it yourself (follow `.claude/skills/shipline-workflow/contracts/plan.md`).');
+    assert.ok(claudeLine(plan).startsWith(forClaude(personalPath('interview'), personalPath('shared'), personalPath('planning'))), claudeLine(plan));
+    assert.equal(lineOf(build, 'Build'), '  - Build: Claude does this in the chat: do it yourself.');
+    assert.ok(claudeLine(build).startsWith(forClaude(personalPath('building'))));
+  });
+
+  test('a custom step: its skills are on its agent\'s line, or for Claude when it has no agent', () => {
+    const skills = '  skills:\n    design-review: [shared, repo-only]\n';
+    const own = outputs(`steps:\n${skills}${CUSTOM('      agent: design-agent\n')}`)['design-review'];
+    assert.ok(lineOf(own, 'Design review').includes(forAgent(personalPath('shared'), repoPath('repo-only'))), own);
+    assert.equal(claudeLine(own), null);
+    const claude = outputs(`steps:\n${skills}${CUSTOM()}`)['design-review'];
+    assert.ok(claudeLine(claude).startsWith(forClaude(personalPath('shared'), repoPath('repo-only'))));
+    assert.equal(lineOf(claude, 'Design review'), null);
+  });
+
+  test('a Shipline agent that is not installed: Claude does the work, so the line tells Claude to read the skills', () => {
+    const file = path.join(dir, '.claude', 'agents', 'docs-writer.md');
+    const text = readFileSync(file);
+    rmSync(file);
+    try {
+      const line = lineOf(outputs('steps:\n  skills:\n    docs: [documenting]\n').build, 'Docs');
+      assert.match(line, /no agent is installed here for this; do it yourself/);
+      assert.ok(line.includes(forClaude(personalPath('documenting'))), line);
+      assert.ok(!line.includes("Put this in the agent's prompt"), line);
+    } finally {
+      writeFileSync(file, text);
+    }
+  });
+
+  test("your own agent, which can't be checked: the agent wording, and Claude reads them if it does the work itself", () => {
+    const line = lineOf(outputs('steps:\n  agents:\n    build: my-builder\n  skills:\n    build: [building]\n').build, 'Build');
+    assert.ok(line.includes(forAgent(personalPath('building'))), line);
+    assert.ok(line.endsWith('If you do it yourself instead, read them yourself.'), line);
+    const none = lineOf(outputs('steps:\n  agents:\n    build: my-builder\n').build, 'Build');
+    assert.ok(!none.includes('read them yourself'), 'only when it has skills');
+  });
+
+  test('an agent without the Read tool gets no skills, and the line says so', () => {
+    agent(personal, 'no-read', 'tools: Bash, WebSearch\n');
+    agent(personal, 'no-read-list', 'tools:\n  - Bash\n  - Grep\nmodel: opus\n');
+    agent(personal, 'reads-list', 'tools:\n  - Bash\n  - Read\n');
+    agent(personal, 'reads', 'tools: Bash, Read\n');
+    agent(personal, 'all-tools', '');
+    const lineFor = (name) => lineOf(outputs(`steps:\n  agents:\n    build: ${name}\n  skills:\n    build: [building]\n`).build, 'Build');
+    for (const name of ['no-read', 'no-read-list']) {
+      const line = lineFor(name);
+      assert.ok(line.endsWith(LEFT_OUT), line);
+      assert.ok(!line.includes('building'), line);
+    }
+    for (const name of ['reads', 'reads-list', 'all-tools', 'not-installed']) assert.ok(lineFor(name).includes(forAgent(personalPath('building'))), name);
+  });
+
+  test('the researcher at a custom checkpoint gets no skills either: it has only web tools', () => {
+    const out = outputs(`steps:\n  skills:\n    design-review: [shared]\n${CUSTOM('      agent: shipline:researcher\n')}`)['design-review'];
+    assert.match(lineOf(out, 'Design review'), /the agent `researcher`/);
+    assert.ok(lineOf(out, 'Design review').endsWith(LEFT_OUT), lineOf(out, 'Design review'));
+    assert.ok(!out.includes(personalPath('shared')));
+  });
+
+  test("an agent in both places: the project's file decides whether it can read", () => {
+    agent(personal, 'twice', 'tools: Read\n');
+    const file = agent(path.join(dir, '.claude'), 'twice', 'tools: Bash\n');
+    const line = () => lineOf(outputs('steps:\n  agents:\n    build: twice\n  skills:\n    build: [building]\n').build, 'Build');
+    try {
+      assert.ok(line().endsWith(LEFT_OUT));
+    } finally {
+      rmSync(file);
+    }
+    assert.ok(line().includes(forAgent(personalPath('building'))), "without the project's file the personal one counts");
+  });
+
+  test('a skill in both places is the personal one; a repo skill is used when there is no personal one; a missing one is left out', () => {
+    const { build } = outputs('steps:\n  skills:\n    build: [both, repo-only, ghost]\n');
+    assert.ok(lineOf(build, 'Build').includes(forAgent(personalPath('both'), repoPath('repo-only'))), lineOf(build, 'Build'));
+    assert.ok(!build.includes(repoPath('both')), "a repo can't replace a chosen personal skill");
+    assert.ok(!build.includes('ghost'));
+    const gone = lineOf(outputs('steps:\n  skills:\n    build: [ghost]\n').build, 'Build');
+    assert.ok(!gone.includes('skill'), gone);
+  });
+
+  test("a task started before manifest.skills: its steps' skills go to Claude, the Builder, QA and the reviewer, and the custom step's agent", () => {
+    withSteps(`steps:\n${CUSTOM('      agent: design-agent\n')}`, () => {
+      const { s, slug } = task();
+      const m = manifestOf(slug);
+      delete m.skills;
+      const by = { understand: 'shared', plan: 'interview', 'design-review': 'planning', build: 'building', verify: 'testing', pr: 'shipping', followup: 'shared' };
+      for (const x of m.steps) x.skills = [by[x.id]];
+      writeFileSync(path.join(storeOf(dir), 'tasks', slug, 'manifest.json'), JSON.stringify(m, null, 2));
+      assert.ok(claudeLine(stage(dir, ['status', '--verbose'], s).stdout).startsWith(forClaude(personalPath('shared'))));
+      const plan = at(s, 'plan');
+      assert.ok(claudeLine(plan).startsWith(forClaude(personalPath('interview'))));
+      assert.ok(!lineOf(plan, 'Plan:').includes('skill files'), 'the Planner had none');
+      assert.ok(!lineOf(plan, 'QA, writing').includes('interview'));
+      assert.ok(lineOf(at(s, 'design-review'), 'Design review').includes(forAgent(personalPath('planning'))));
+      const build = at(s, 'build');
+      assert.ok(lineOf(build, 'Build').includes(forAgent(personalPath('building'))));
+      assert.equal(claudeLine(build), null);
+      const verify = at(s, 'verify');
+      for (const label of ['QA, first', 'QA, then', 'Code review']) assert.ok(lineOf(verify, label).includes(forAgent(personalPath('testing'))), label);
+      assert.ok(claudeLine(at(s, 'pr')).startsWith(forClaude(personalPath('shipping'))));
+    });
+  });
+
+  test('a name in a manifest that is a path is ignored', () => {
+    const { s, slug } = task();
+    const m = manifestOf(slug);
+    m.skills = { build: ['../skills/building', 'building'] };
+    writeFileSync(path.join(storeOf(dir), 'tasks', slug, 'manifest.json'), JSON.stringify(m, null, 2));
+    at(s, 'plan');
+    assert.ok(lineOf(at(s, 'build'), 'Build').includes(forAgent(personalPath('building'))));
   });
 });

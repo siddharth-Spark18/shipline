@@ -2,6 +2,8 @@
 
 What the Shipline flow needs from the QA role (Shipline's QA agent, or your own agent). The main conversation tells you the mode and gives you the task folder, the plan path and the brief path. Never edit repository code, and never write a status or evidence in `test-cases.json` yourself: only `node .shipline/bin/qa-run.mjs` does.
 
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
+
 ## Mode: write cases (right after the plan is approved, in the background)
 
 Read the plan, `brief.md` (the acceptance criteria), the wireframes if any, and the code that exists. Do not read the builder's work in progress: you write cases from the requirements, not from the code. Write `test-cases.json` in the task folder, then run `node .shipline/bin/stage.mjs cases`: it validates the file (fix what it reports and rerun) and writes `test-cases.md`.

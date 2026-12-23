@@ -128,6 +128,60 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
     }
   });
 
+  test('GET /api/machine/agents: an agent\'s tools and whether it can read files, what is a link, and canDelete false without the Trash', async () => {
+    const personal = tmpDir('shipline-personal-');
+    const elsewhere = tmpDir('shipline-elsewhere-');
+    const saved = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = personal;
+    try {
+      const put = (file, text) => {
+        mkdirSync(path.dirname(file), { recursive: true });
+        writeFileSync(file, text);
+      };
+      const agent = (name, lines) => put(path.join(personal, 'agents', `${name}.md`), `---\ndescription: x\n${lines}---\nbody\n`);
+      agent('all-tools', '');
+      agent('commas', 'tools: Read, Bash\n');
+      agent('dashes', 'tools:\n  - WebSearch\n  - "WebFetch"\nmodel: opus\n');
+      agent('brackets', "tools: ['Glob', Grep]\n");
+      agent('star', 'tools: "*"\n');
+      put(path.join(elsewhere, 'far.md'), '---\ndescription: far\n---\n');
+      put(path.join(elsewhere, 'far', 'SKILL.md'), '---\ndescription: far\n---\n');
+      put(path.join(personal, 'skills', 'near', 'SKILL.md'), '---\ndescription: near\n---\n');
+      mkdirSync(path.join(personal, 'skills', 'file-link'));
+      symlinkSync(path.join(elsewhere, 'far.md'), path.join(personal, 'agents', 'far.md'));
+      symlinkSync(path.join(elsewhere, 'far'), path.join(personal, 'skills', 'far'));
+      symlinkSync(path.join(elsewhere, 'far', 'SKILL.md'), path.join(personal, 'skills', 'file-link', 'SKILL.md'));
+      const read = async () => {
+        const r = await api(ui, 'GET', '/api/machine/agents');
+        assert.equal(r.status, 200, r.text);
+        return r.json;
+      };
+      const lists = await read();
+      assert.equal(lists.canDelete, false);
+      assert.deepEqual(Object.fromEntries(lists.personal.agents.map((a) => [a.name, [a.tools, a.canRead, a.link]])), {
+        'all-tools': [null, true, false],
+        brackets: [['Glob', 'Grep'], false, false],
+        commas: [['Read', 'Bash'], true, false],
+        dashes: [['WebSearch', 'WebFetch'], false, false],
+        far: [null, true, true],
+        star: [['*'], true, false],
+      });
+      assert.deepEqual(Object.fromEntries(lists.personal.skills.map((s) => [s.name, s.link])), { far: true, 'file-link': true, near: false });
+      const shipped = Object.fromEntries(lists.agents.map((a) => [a.name, a.canRead]));
+      assert.equal(shipped.researcher, false, "the researcher can't open files");
+      assert.equal(shipped.builder, true);
+      // The whole agents folder is a link: everything in it lives elsewhere.
+      rmSync(path.join(personal, 'agents'), { recursive: true });
+      symlinkSync(elsewhere, path.join(personal, 'agents'));
+      assert.deepEqual((await read()).personal.agents.map((a) => [a.name, a.link]), [['far', true]]);
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = saved;
+      removeDir(personal);
+      removeDir(elsewhere);
+    }
+  });
+
   test('GET /api/machine/settings: the machine folder, the config model and the raw rules with a hash', async () => {
     const r = await api(ui, 'GET', '/api/machine/settings');
     assert.equal(r.status, 200, r.text);

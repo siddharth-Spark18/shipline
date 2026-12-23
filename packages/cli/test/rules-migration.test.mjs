@@ -45,14 +45,14 @@ describe('the docs agent is docs-writer (4.2.0 plan 4)', () => {
   const builder = readFileSync(path.join(root, 'templates', 'claude', 'agents', 'builder.md'), 'utf8');
 
   test('the rendered templates still list the task types as feat, fix, chore, docs, refactor', () => {
+    // builder.md no longer lists them (4.2.0 plan 5): Claude commits, and reads the types in rules.md and SKILL.md.
     for (const [name, text] of [['rules.md', shipped], ['builder.md', builder], ['SKILL.md', skill], ['rules 3.1.0', OLD]]) {
-      assert.ok(text.includes(TYPES), `${name} lists the types`);
+      if (name !== 'builder.md') assert.ok(text.includes(TYPES), `${name} lists the types`);
       const rendered = renderMachineText(text);
       assert.ok(!rendered.includes('shipline:docs'), `${name}: no agent prefix on the docs type`);
       assert.ok(!/`shipline:(feat|fix|chore|refactor)`/.test(rendered), name);
     }
     assert.ok(renderMachineText(shipped).includes(TYPES));
-    assert.ok(renderMachineText(builder).includes(TYPES));
     assert.ok(renderMachineText(skill).includes(TYPES));
   });
 

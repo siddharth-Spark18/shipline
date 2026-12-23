@@ -25,6 +25,7 @@ import {
   findMachineRepo,
   isDirectory,
   machineChatFlags,
+  chatSettings,
   machinePaths,
   readMachineRepos,
   refreshMachineData,
@@ -266,17 +267,19 @@ export function createProjects(app) {
       // 'repo' (Shipline committed in the repo), 'machine' (the desktop app's setup; nothing in the repo) or 'scratch' (a chat
       // without a folder).
       projectMode: 'repo',
-      // The machine setup a chat is started with (claude.mjs buildArgs), or null for a committed repo.
-      machineFlags: () =>
-        ctx.projectMode === MACHINE
-          ? ctx.worktreeOf
-            ? // A worktree has no .claude/settings.local.json (untracked, so it stays in the main checkout): the hooks
-              // always come from --settings here, whatever the terminal toggle says.
-              { ...machineChatFlags(ctx.root), settings: machinePaths().settings }
-            : machineChatFlags(ctx.root)
-          : ctx.projectMode === SCRATCH
-            ? scratchChatFlags()
-            : null,
+      // The machine setup a chat is started with (claude.mjs buildArgs), or null for a committed repo. `chatId`: for a machine
+      // project, the chat's own settings file when it has personal skills to read (machine.mjs chatSettings), else the shared one.
+      machineFlags: (chatId) => {
+        if (ctx.projectMode === SCRATCH) return scratchChatFlags();
+        if (ctx.projectMode !== MACHINE) return null;
+        // A worktree has no .claude/settings.local.json (untracked, so it stays in the main checkout): the hooks
+        // always come from --settings here, whatever the terminal toggle says.
+        const flags = ctx.worktreeOf
+          ? { ...machineChatFlags(ctx.root), settings: machinePaths().settings }
+          : machineChatFlags(ctx.root);
+        const own = chatSettings(ctx.root, chatId, { full: Boolean(ctx.worktreeOf) });
+        return own ? { ...flags, settings: own } : flags;
+      },
       install: null,
       repo: null,
       group: null,

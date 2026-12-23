@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 const GIT_NULL = '/dev/null';
 import path from 'node:path';
 import {
+  CHAT_AGENT,
   LEGACY_CLOSED_REASON,
   MODEL_KEYS,
   MODEL_ROLES,
@@ -602,6 +603,8 @@ export function makeTaskView(app) {
             if (Array.isArray(s.skills) && s.skills.length)
               step.skills = s.skills.filter((n) => typeof n === 'string');
             if (s.reason) step.reason = s.reason;
+            const workers = t.legacy ? [] : workersView(m, s);
+            if (workers.length) step.workers = workers;
             return step;
           }),
       passes: passesView(m.passes),
@@ -627,6 +630,74 @@ export function makeTaskView(app) {
     }
     return view;
   };
+}
+
+// What the panel calls each agent worker (the labels of the Steps tab); Claude when the chat does the work.
+const WORKER_NAMES = {
+  planner: 'Planner',
+  build: 'Builder',
+  qa: 'QA tester',
+  reviewer: 'Reviewer',
+  plan_review: 'Plan reviewer',
+  security_review: 'Security reviewer',
+  debug: 'Debugger',
+  docs: 'Docs writer',
+  wireframes: 'Wireframes',
+};
+
+// The workers that have skills at one step of a task: [{ worker, name, skills }], in the order of the step. `worker` is the
+// settings key (`plan` is Claude's interview, `planner` the Planner); `name` is "Claude" for the chat, else the agent's label (an
+// agent of your own shows its own name). A custom step's own agent and skills stay on the step. A task from before manifest.skills
+// has only its steps' skills: they go to Claude for Plan, to the Builder for Build, to QA and the reviewer for Verify and to Claude
+// for the other steps.
+function workersView(m, s) {
+  if (s.custom === true) return [];
+  const strings = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === 'string') : []);
+  const agents = m.agents && typeof m.agents === 'object' ? m.agents : {};
+  const passes = m.passes && typeof m.passes === 'object' ? m.passes : {};
+  const agentOf = (key) =>
+    key === 'planner'
+      ? agents.plan
+      : key === 'plan_review' || key === 'security_review'
+        ? passes[key]?.agent
+        : agents[key];
+  const out = [];
+  const add = (worker, name, skills) => {
+    if (skills.length) out.push({ worker, name, skills });
+  };
+  const agentName = (key) => {
+    const v = agentOf(key);
+    return typeof v === 'string' && v && !v.startsWith('shipline:') && v !== CHAT_AGENT
+      ? v
+      : WORKER_NAMES[key];
+  };
+  const has = m.skills && typeof m.skills === 'object' && !Array.isArray(m.skills);
+  if (!has) {
+    const own = strings(s.skills);
+    if (s.id === 'build') add('build', agentName('build'), own);
+    else if (s.id === 'verify') {
+      add('qa', agentName('qa'), own);
+      add('reviewer', agentName('reviewer'), own);
+    } else add(s.id, 'Claude', own);
+    return out;
+  }
+  const of = (key) => strings(m.skills[key]);
+  if (s.id === 'plan') {
+    const planner = agents.plan === CHAT_AGENT;
+    add('plan', 'Claude', [
+      ...of('plan'),
+      ...(planner ? of('planner').filter((n) => !of('plan').includes(n)) : []),
+    ]);
+    if (!planner) add('planner', agentName('planner'), of('planner'));
+    for (const key of ['debug', 'wireframes', 'plan_review', 'qa'])
+      add(key, agentName(key), of(key));
+  } else if (s.id === 'build') {
+    add('build', agents.build === CHAT_AGENT ? 'Claude' : agentName('build'), of('build'));
+    add('docs', agentName('docs'), of('docs'));
+  } else if (s.id === 'verify') {
+    for (const key of ['qa', 'reviewer', 'security_review']) add(key, agentName(key), of(key));
+  } else add(s.id, 'Claude', of(s.id));
+  return out;
 }
 
 // manifest.passes -> { plan_review, security_review }, each { mode: run | ask | off, agent? }; null for a task started before

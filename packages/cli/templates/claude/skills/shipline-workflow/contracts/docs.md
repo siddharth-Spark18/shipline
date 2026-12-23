@@ -2,6 +2,8 @@
 
 What the Shipline flow needs from the docs role (Shipline's docs writer, or your own agent). The main conversation gives you the plan path and the base branch.
 
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
+
 When it runs: at the end of Build, after the builder returns, if the change affects something documented: behaviour users see, a command, a setting, an API, or setup steps. It runs once; in a fix round it runs again only when the fix changes something the docs describe.
 
 Read the plan and the diff of the branch (`git diff $(git merge-base <base-branch> HEAD)`) and the untracked files (`git status --porcelain --untracked-files=all`: nothing is committed before Commit & PR). Find the docs the change affects.

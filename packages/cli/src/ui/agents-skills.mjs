@@ -3,7 +3,7 @@
 // or a project's .claude. Reads names and the front matter's `description:` only; a file over 256 KB or unreadable is skipped.
 // A project's folders are scanned without following a symlink out of them (the realpath of each entry must stay inside).
 // Node 22+, no dependencies.
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SKILL_NAME_RE, isInside } from '../../templates/shipline/bin/lib.mjs';
@@ -44,6 +44,51 @@ export function readDescription(file) {
   return value.length > MAX_DESCRIPTION ? value.slice(0, MAX_DESCRIPTION) : value;
 }
 
+// The tools an agent file lists in its `tools:` front matter line (a comma list, a [list] or a `- item` block): an array of names, or
+// null when the file has no such line or can't be read (all tools). Same reading as stage.mjs's agentCanRead.
+export function readTools(file) {
+  let text;
+  try {
+    if (statSync(file).size > MAX_FILE_BYTES) return null;
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  const fm = text.replace(/\r\n?/g, '\n').match(/^---\n([\s\S]*?)\n---/);
+  if (!fm) return null;
+  const lines = fm[1].split('\n');
+  const at = lines.findIndex((l) => /^tools\s*:/.test(l));
+  if (at < 0) return null;
+  let value = lines[at].replace(/^tools\s*:/, '');
+  for (let i = at + 1; i < lines.length && /^\s*-\s/.test(lines[i]); i++)
+    value += ` ${lines[i].replace(/^\s*-\s*/, '')}`;
+  return value
+    .replace(/[\[\]'"]/g, '')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+}
+
+// Can an agent with these tools (readTools) open files? No line, an empty one, Read or * all say yes.
+export const canReadFiles = (tools) =>
+  tools === null || tools.length === 0 || tools.includes('Read') || tools.includes('*');
+
+const isLinkFile = (file) => {
+  try {
+    return lstatSync(file).isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+// Is the folder itself (agents/ or skills/) a link, so that everything in it really lives elsewhere?
+function folderLinked(dir) {
+  try {
+    return realpathSync(dir) !== path.join(realpathSync(path.dirname(dir)), path.basename(dir));
+  } catch {
+    return false;
+  }
+}
+
 // The real path of `file` when it is inside `base` (a real path), else null.
 function contained(base, file) {
   try {
@@ -62,7 +107,8 @@ function entries(dir) {
   }
 }
 
-// [{ name, description }] of <dir>/*.md, sorted by name. contain: skip an entry that resolves outside <dir>.
+// [{ name, description, tools, canRead, link }] of <dir>/*.md, sorted by name. contain: skip an entry that resolves outside <dir>.
+// tools: the names on its `tools:` line, or null (no line: all tools). link: the file, or the folder it is in, is a link.
 export function scanAgents(dir, { contain = false, exclude = [] } = {}) {
   let base = null;
   if (contain) {
@@ -73,6 +119,7 @@ export function scanAgents(dir, { contain = false, exclude = [] } = {}) {
     }
   }
   const out = [];
+  const dirIsLink = folderLinked(dir);
   for (const e of entries(dir)) {
     if (!e.name.endsWith('.md')) continue;
     const name = e.name.slice(0, -3);
@@ -89,12 +136,19 @@ export function scanAgents(dir, { contain = false, exclude = [] } = {}) {
     if (!isFile) continue;
     const description = readDescription(real);
     if (description === null) continue;
-    out.push({ name, description });
+    const tools = readTools(real);
+    out.push({
+      name,
+      description,
+      tools,
+      canRead: canReadFiles(tools),
+      link: dirIsLink || e.isSymbolicLink(),
+    });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// [{ name, description }] of <dir>/<name>/SKILL.md, sorted by name.
+// [{ name, description, link }] of <dir>/<name>/SKILL.md, sorted by name.
 export function scanSkills(dir, { contain = false, exclude = (n) => false } = {}) {
   let base = null;
   if (contain) {
@@ -105,6 +159,7 @@ export function scanSkills(dir, { contain = false, exclude = (n) => false } = {}
     }
   }
   const out = [];
+  const dirIsLink = folderLinked(dir);
   for (const e of entries(dir)) {
     const name = e.name;
     if (!SKILL_NAME_RE.test(name) || exclude(name)) continue;
@@ -114,7 +169,11 @@ export function scanSkills(dir, { contain = false, exclude = (n) => false } = {}
     if (!real) continue;
     const description = readDescription(real);
     if (description === null) continue;
-    out.push({ name, description });
+    out.push({
+      name,
+      description,
+      link: dirIsLink || e.isSymbolicLink() || isLinkFile(file),
+    });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

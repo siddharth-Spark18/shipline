@@ -2,6 +2,8 @@
 
 What the Shipline flow needs from whoever drafts the plan (Shipline's planner, or your own agent). The main conversation gives you the brief path, the developer's answers from the planning interview (a subagent can't ask the developer), the path to write the plan to, and the current step. Read `brief.md` and the other documents in the task folder, the code the task touches, and the Plan section of `.claude/skills/shipline-workflow/rules.md`, and follow those repo rules.
 
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
+
 Write the plan in this order:
 
 1. The scope: the goal, what is in and what is out.

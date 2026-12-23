@@ -204,12 +204,13 @@ function dirtyFixtureRepo(dir) {
 /** Starts `shipline ui` for the fixture repo with this env; resolves { url, base, stop }. */
 async function startServer(env, dir, home, claudeConfig, { desktop = false } = {}) {
   // The desktop app's server (chats without a folder, the project card) is `startServer({ desktop: true })`, which the CLI's
-  // `ui` command does not offer: it is started here directly.
+  // `ui` command does not offer: it is started here directly. Its Trash is a folder next to the scratch home, never the Mac's.
+  const trash = path.join(path.dirname(home), 'trash');
   const cmd = desktop
     ? [
         '--input-type=module',
         '-e',
-        `import { startServer } from ${JSON.stringify(pathToFileURL(path.join(CLI, 'src', 'ui', 'server.mjs')).href)}; await startServer({ dir: ${JSON.stringify(dir)}, open: false, desktop: true });`,
+        `import { startServer } from ${JSON.stringify(pathToFileURL(path.join(CLI, 'src', 'ui', 'server.mjs')).href)}; await startServer({ dir: ${JSON.stringify(dir)}, open: false, desktop: true, trash: async (file) => { const fs = await import('node:fs'); fs.mkdirSync(${JSON.stringify(trash)}, { recursive: true }); fs.renameSync(file, ${JSON.stringify(trash)} + '/' + Date.now() + '-' + file.split('/').pop()); } });`,
       ]
     : [path.join(CLI, 'scripts', 'dev-cli.mjs'), 'ui', '--dir', dir, '--no-open'];
   const child = spawn(
@@ -2263,51 +2264,6 @@ function scenarios(ctx) {
           await settle(page, 300);
         },
       },
-      ...[
-        ['the Steps tab of Workflow (1440px; phone)', null, true],
-        ['the Steps tab of Workflow with the Planner row expanded (1440px)', 'Planner', false],
-        ['the Steps tab of Workflow with the QA row expanded: two model selects (1440px; phone)', 'QA', true],
-        ['the Steps tab of Workflow with Research set to your own agent: the tools note (1440px)', 'research-own', false],
-        ['the Steps tab of Workflow with a new custom step, unnamed, and its error (1440px)', 'add', false],
-      ].map(([title, open, phone]) => ({
-        name: `settings, ${title}`,
-        phone,
-        async run(page, s) {
-          await asDesktopApp(page);
-          await widen(page, 1440);
-          // Research with an agent of the developer's own: the machine config names one (the note appears whether or not it exists).
-          const cfg = path.join(s.home, 'machine', 'config.yml');
-          const before = existsSync(cfg) ? readFileSync(cfg, 'utf8') : null;
-          if (open === 'research-own' && before !== null)
-            writeFileSync(cfg, before.replace(/^( {2}agents:)[ \t]*$/m, '$1\n    research: my-research-agent'));
-          try {
-            await go(page, s, '#/settings/workflow');
-            await page
-              .getByRole('group', { name: 'Workflow file' })
-              .getByRole('button', { name: 'Steps' })
-              .click({ timeout: 15_000 });
-            await page.getByRole('list', { name: 'Steps of a task' }).waitFor({ timeout: 15_000 });
-            if (open === 'add') {
-              await page.getByRole('button', { name: 'Add step' }).first().click();
-              await page.getByText('Name the step first.').waitFor({ timeout: 15_000 });
-            } else if (open === 'Planner') {
-              await page.getByRole('button', { name: /^Planner/ }).click();
-              await page.getByLabel('Agent that drafts the plan').waitFor({ timeout: 15_000 });
-              await page.getByLabel('Model', { exact: true }).waitFor({ timeout: 15_000 });
-            } else if (open === 'QA') {
-              await page.getByRole('button', { name: /^QA Always runs/ }).click();
-              await page.getByLabel('Model for writing test cases').waitFor({ timeout: 15_000 });
-              await page.getByLabel('Model for running test cases').waitFor({ timeout: 15_000 });
-            } else if (open === 'research-own') {
-              await page.getByRole('button', { name: /^Research/ }).click();
-              await page.getByText(/Your agent.s own tools apply/).waitFor({ timeout: 15_000 });
-            }
-            await settle(page, 300);
-          } finally {
-            if (open === 'research-own' && before !== null) writeFileSync(cfg, before);
-          }
-        },
-      })),
       {
         name: 'settings, the Rules tab of Workflow with the merged-rules notice (1440px; phone)',
         phone: true,
@@ -2493,6 +2449,388 @@ function scenarios(ctx) {
       },
     ],
   });
+
+  // The checkpoints of a task (Settings > Workflow > Steps) and the library (Settings > Agents & skills), 4.2.0 plan 5. Last, because it
+  // adds agents and skills to the scratch CLAUDE_CONFIG_DIR and steps to the scratch settings. The server is the desktop app's, so
+  // Delete is offered (its Trash is a scratch folder). FAKE_CLAUDE_FETCH_RESULT is what the draft run answers.
+  const libraryFolder = path.join(path.dirname(fixture), 'claude-config');
+  const writeAgent = (base, name, front, text) => {
+    mkdirSync(path.join(base, 'agents'), { recursive: true });
+    writeFileSync(
+      path.join(base, 'agents', `${name}.md`),
+      `---\nname: ${name}\n${front}\n---\n\n${text}\n`,
+    );
+  };
+  const writeSkill = (base, name, description, text = 'Follow the house rules.') => {
+    mkdirSync(path.join(base, 'skills', name), { recursive: true });
+    writeFileSync(
+      path.join(base, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${text}\n`,
+    );
+  };
+  const seedLibrary = () => {
+    const mine = libraryFolder;
+    const project = path.join(fixture, '.claude');
+    writeAgent(
+      mine,
+      'api-critic',
+      'description: "Reviews an API change for naming, versioning and error shapes before it ships. Use it when a route or a public type changes."\ntools: Read, Glob, Grep\nmodel: sonnet',
+      'You review API changes. Read the diff, then list what would break a client.',
+    );
+    writeAgent(
+      mine,
+      'command-runner',
+      'description: "Runs one command and reports what it printed."\ntools: Bash',
+      'Run the command you are given and report the result.',
+    );
+    writeAgent(
+      mine,
+      'ticket-writer',
+      'description: "Turns a finding into a ticket."\ntools: Read, mcp__jira__create_issue\nmodel: claude-opus-4-1',
+      'Write a ticket for the finding you are given.',
+    );
+    writeSkill(mine, 'release-notes', 'How to write a short release note: what changed, who it affects, what to do after upgrading.');
+    writeSkill(mine, 'api-conventions', 'The naming, versioning and error rules of our HTTP APIs. Use it for any new route.');
+    writeSkill(mine, 'interview-style', 'Ask one question at a time, with a recommended answer.');
+    writeAgent(
+      project,
+      'schema-checker',
+      'description: "Checks that a migration can be rolled back."\ntools: Read, Grep',
+      'Check the migration in the diff.',
+    );
+    writeSkill(project, 'csv-format', 'The CSV dialect the exports of this project use.');
+    writeSkill(project, 'release-notes', "This project's own release notes.");
+  };
+  // Opens a page as a paired phone's browser does: a host name that is not this computer's (the UI hides what writes files). The
+  // requests go to the scratch server under its own address; the event stream is answered empty. The bridge's stand-in is kept: without
+  // it app.tsx sends every Settings address to All projects.
+  const PHONE_ORIGIN = 'https://phone.a11y.test';
+  const goAsPhone = async (page, s, hash) => {
+    await asDesktopApp(page);
+    await page.route(`${PHONE_ORIGIN}/**`, async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.pathname === '/api/events')
+        return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 600000\n\n' });
+      const res = await page.context().request.fetch(`${s.base}${url.pathname}${url.search}`, {
+        method: req.method(),
+        data: req.postData() ?? undefined,
+        headers: { origin: s.base, 'content-type': 'application/json' },
+      });
+      await route.fulfill({ response: res });
+    });
+    await page.goto(`${PHONE_ORIGIN}/${hash}`);
+    await settle(page);
+  };
+  const noWriteActions = async (page) => {
+    const n = await page
+      .getByRole('button', { name: /^(New (skill|agent)|Create new|Edit |Delete (?!checkpoint)|Duplicate )/ })
+      .count();
+    if (n) throw new Error(`${n} write actions are shown on a phone`);
+  };
+  const openSteps = async (page, s, id, width = 1440) => {
+    await asDesktopApp(page);
+    await widen(page, width);
+    await go(page, s, `#/settings/workflow/steps${id ? `/${id}` : ''}`);
+    await page.getByRole('navigation', { name: 'Path of a task' }).waitFor({ timeout: 15_000 });
+  };
+  const openLibrary = async (page, s, tab = 'Agents', width = 1440) => {
+    await asDesktopApp(page);
+    await widen(page, width);
+    await go(page, s, '#/settings/agents');
+    await page.getByRole('tab', { name: tab }).click({ timeout: 15_000 });
+  };
+  const describeItem = async (page, s, kind) => {
+    await openLibrary(page, s);
+    await page.getByRole('button', { name: `New ${kind}`, exact: true }).click();
+    await page
+      .getByLabel(`What should this ${kind} do?`)
+      .fill('Checks that the docs still match the code after a change. It only reads.');
+  };
+  const DRAFT_ANSWER = {
+    name: 'Docs Checker',
+    description: 'Checks that the docs still match the code after a change.',
+    text: 'You check that the documentation still matches the code.\n\nList each place where the docs are wrong or missing.',
+  };
+  const checkpointsScenario = (name, env, states) => ({
+    name,
+    desktop: true,
+    env: { FAKE_CLAUDE_SCRIPT: 'noop', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED, ...env },
+    async prepare(s, api) {
+      await api('POST', '/api/preferences', { onboardingCompleted: true });
+      seedLibrary();
+      const now = await api('GET', '/api/machine/settings');
+      const model = now.config.model;
+      model.steps = {
+        ...model.steps,
+        plan_review: 'ask',
+        agents: null,
+        models: null,
+        skills: {
+          plan: ['interview-style'],
+          build: ['api-conventions', 'gone-skill'],
+          'release-note': ['release-notes'],
+        },
+        custom: [
+          { id: 'release-note', name: 'Release note', after: 'build', mode: 'run', agent: null, model: null },
+          { id: 'api-review', name: 'API review', after: 'build', mode: 'ask', agent: 'api-critic', model: null },
+        ],
+      };
+      await api('PUT', '/api/machine/settings', {
+        files: [{ kind: 'config', model, baseHash: now.config.hash }],
+      });
+    },
+    states,
+  });
+  S.push(
+    checkpointsScenario(
+      'checkpoints',
+      { FAKE_CLAUDE_FETCH: 'ok', FAKE_CLAUDE_FETCH_RESULT: JSON.stringify(DRAFT_ANSWER) },
+      [
+        ...[
+          ['understand', 'Understand'],
+          ['plan', 'Plan'],
+          ['build', 'Build'],
+          ['verify', 'Verify'],
+          ['pr', 'Commit & PR'],
+          ['followup', 'PR follow-up'],
+          ['release-note', 'Release note'],
+        ].flatMap(([id, title]) =>
+          [1440, ...(['plan', 'build', 'release-note'].includes(id) ? [1024] : [])].map((width) => ({
+            name: `Steps, ${title} selected (${width}px)`,
+            async run(page, s) {
+              await openSteps(page, s, id, width);
+              await page.getByRole('heading', { name: title, level: 3, exact: true }).waitFor();
+            },
+          })),
+        ),
+        {
+          name: 'Steps, Plan with a review and a helper open (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'plan');
+            await page.getByRole('button', { name: /^Plan review/ }).click();
+            await page.getByRole('button', { name: /^Research / }).click();
+            await page.getByText('The researcher reads no files').waitFor();
+          },
+        },
+        {
+          name: 'Steps, Claude does all of Plan (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'plan');
+            await page.getByRole('button', { name: 'Change who does Writing the plan at Plan' }).click();
+            await page.getByRole('radio', { name: /^Claude/ }).click();
+            await page.getByRole('button', { name: 'Done' }).click();
+            await page.getByRole('heading', { name: 'Interview and plan' }).waitFor();
+          },
+        },
+        {
+          name: 'Steps, Build by an agent that cannot read files (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'build');
+            await page.getByRole('button', { name: 'Change who does Build at Build' }).click();
+            await page.getByRole('radio', { name: /^command-runner/ }).click();
+            await page.getByText(/its skills are not used/).waitFor();
+            await page.getByRole('button', { name: 'Done' }).click();
+            await page.getByText(/Add skill is off/).waitFor();
+          },
+        },
+        {
+          name: 'Steps, a new checkpoint, unnamed, that needs a fix (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'build');
+            await page.getByRole('button', { name: /^Add checkpoint after/ }).first().click();
+            await page.getByText('Name the checkpoint first.').waitFor();
+          },
+        },
+        {
+          name: 'Steps, a named checkpoint with nothing set (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'release-note');
+            await page.getByRole('button', { name: /^Remove skill release-notes/ }).click();
+            await page.getByText(/It needs at least one of them/).waitFor();
+          },
+        },
+        ...[1440, 1024].map((width) => ({
+          name: `Steps, Add skill open (${width}px)`,
+          async run(page, s) {
+            await openSteps(page, s, 'build', width);
+            await page.getByRole('button', { name: /^Add skill to/ }).first().click();
+            await page.getByText('Your own skill with this name is used.').waitFor();
+          },
+        })),
+        {
+          name: 'Steps, Change open (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'build');
+            await page.getByRole('button', { name: 'Change who does Build at Build' }).click();
+            await page.getByRole('radio', { name: /^api-critic/ }).click();
+          },
+        },
+        {
+          name: 'create a skill from Steps: describe (1440px)',
+          async run(page, s) {
+            await openSteps(page, s, 'build');
+            await page.getByRole('button', { name: /^Add skill to/ }).first().click();
+            await page.getByRole('button', { name: 'Create new skill' }).click();
+            await page.getByLabel('What should this skill do?').waitFor();
+          },
+        },
+        {
+          name: 'create an agent: the draft from Claude, with a name error (1440px)',
+          async run(page, s) {
+            await describeItem(page, s, 'agent');
+            await page.getByRole('button', { name: 'Draft with Claude' }).click();
+            await page.getByText('Claude drafted this from your description.').waitFor({ timeout: 15_000 });
+            await page.getByRole('dialog').getByRole('alert').first().waitFor();
+          },
+        },
+        {
+          name: 'create a skill: a name that is taken (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s, 'Skills');
+            await page.getByRole('button', { name: 'New skill', exact: true }).first().click();
+            await page.getByRole('button', { name: 'Write it myself' }).click();
+            await page.getByLabel('Name', { exact: true }).fill('release-notes');
+            await page.getByLabel('Description', { exact: true }).fill('A second one.');
+            await page.getByLabel('Instructions for Claude').fill('Write it.');
+            await page.getByRole('button', { name: 'Save skill' }).click();
+            await page.getByText('You already have a skill called release-notes').waitFor();
+          },
+        },
+        {
+          name: 'duplicate an agent (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s);
+            await page.getByRole('button', { name: 'Duplicate as your own: reviewer' }).click();
+            await page.getByLabel('Name', { exact: true }).waitFor();
+          },
+        },
+        {
+          name: 'edit an agent (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s);
+            await page.getByRole('button', { name: 'Edit api-critic' }).click();
+            await page.getByLabel('Instructions').waitFor();
+          },
+        },
+        {
+          name: 'edit an agent whose tools and model are set in the file (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s);
+            await page.getByRole('button', { name: 'Edit ticket-writer' }).click();
+            await page.getByText('Set in the file:').first().waitFor();
+          },
+        },
+        {
+          name: 'edit a skill of a project (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s, 'Skills');
+            await page.getByRole('button', { name: 'Edit csv-format' }).click();
+            await page.getByText('This changes a file in the project, for you to commit.').waitFor();
+          },
+        },
+        ...[
+          ['Agents', 'api-critic', 'an agent in use', 'These checkpoints use it'],
+          ['Skills', 'release-notes', 'a skill in two places', /checkpoints that use this name are left as they are/],
+          ['Skills', 'api-conventions', 'a skill in use', 'These checkpoints have it'],
+        ].map(([tab, item, what, text]) => ({
+          name: `delete ${what}, what it would do (1440px)`,
+          async run(page, s) {
+            await openLibrary(page, s, tab);
+            await page.getByRole('button', { name: `Delete ${item}` }).first().click();
+            await page.getByText(text).waitFor();
+          },
+        })),
+        ...['Agents', 'Skills'].flatMap((tab) =>
+          [1440, 1024].map((width) => ({
+            name: `library, ${tab} (${width}px)`,
+            async run(page, s) {
+              await openLibrary(page, s, tab, width);
+              await page.getByText(tab === 'Agents' ? 'Works at' : 'Used by').first().waitFor();
+            },
+          })),
+        ),
+        {
+          name: 'library, Add to a checkpoint (1440px)',
+          async run(page, s) {
+            await openLibrary(page, s, 'Skills');
+            await page.getByRole('button', { name: 'Add to a checkpoint: csv-format' }).click();
+            await page.getByLabel('Worker').waitFor();
+          },
+        },
+        {
+          name: 'phone: the path',
+          phoneOnly: true,
+          async run(page, s) {
+            await goAsPhone(page, s, '#/settings/workflow/steps');
+            await page.getByRole('navigation', { name: 'Path of a task' }).waitFor();
+          },
+        },
+        ...[
+          ['plan', 'Plan'],
+          ['release-note', 'Release note'],
+        ].map(([id, title]) => ({
+          name: `phone: ${title}`,
+          phoneOnly: true,
+          async run(page, s) {
+            await goAsPhone(page, s, `#/settings/workflow/steps/${id}`);
+            await page.getByRole('button', { name: 'Back to the path' }).waitFor();
+            await page.getByRole('heading', { name: title, level: 3, exact: true }).waitFor();
+          },
+        })),
+        {
+          name: 'phone: Add skill, no Create',
+          phoneOnly: true,
+          async run(page, s) {
+            await goAsPhone(page, s, '#/settings/workflow/steps/build');
+            await page.getByRole('button', { name: /^Add skill to/ }).first().click();
+            await page.getByLabel('Search skills').waitFor();
+            await noWriteActions(page);
+          },
+        },
+        {
+          name: 'phone: Change, no Create',
+          phoneOnly: true,
+          async run(page, s) {
+            await goAsPhone(page, s, '#/settings/workflow/steps/build');
+            await page.getByRole('button', { name: 'Change who does Build at Build' }).click();
+            await page.getByRole('radio', { name: /^Claude/ }).waitFor();
+            await noWriteActions(page);
+          },
+        },
+        ...['Agents', 'Skills'].map((tab) => ({
+          name: `phone: library, ${tab}, nothing that writes`,
+          phoneOnly: true,
+          async run(page, s) {
+            await goAsPhone(page, s, '#/settings/agents');
+            await page.getByRole('tab', { name: tab }).click({ timeout: 15_000 });
+            await page.getByText(tab === 'Agents' ? 'Works at' : 'Used by').first().waitFor();
+            await noWriteActions(page);
+          },
+        })),
+      ],
+    ),
+    checkpointsScenario('checkpoints, a slow draft', { FAKE_CLAUDE_FETCH: 'hang' }, [
+      {
+        name: 'Claude is writing a draft (1440px)',
+        async run(page, s) {
+          await describeItem(page, s, 'skill');
+          await page.getByRole('button', { name: 'Draft with Claude' }).click();
+          await page.getByText('Claude is writing a draft…').waitFor();
+        },
+      },
+    ]),
+    checkpointsScenario('checkpoints, a failed draft', { FAKE_CLAUDE_FETCH: 'exit1' }, [
+      {
+        name: 'the draft failed, the description is kept (1440px)',
+        async run(page, s) {
+          await describeItem(page, s, 'skill');
+          await page.getByRole('button', { name: 'Draft with Claude' }).click();
+          await page.getByText("Couldn't write the draft").waitFor({ timeout: 15_000 });
+        },
+      },
+    ]),
+  );
 
   return S.map((sc) => ({ ...sc, settle, go, dismissToasts }));
 }

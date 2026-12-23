@@ -314,11 +314,18 @@ export interface StepsModel {
   plan_review?: StepMode | null;
   security_review?: StepMode | null;
   followup?: StepMode | null;
-  /** Role (plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes) to agent: `shipline:<name>` is Shipline's, a bare name is the developer's own. */
+  /**
+   * Role (plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes) to agent: `shipline:<name>` is
+   * Shipline's, a bare name is the developer's own. `chat` (Plan and Build only): Claude does it in the chat.
+   */
   agents?: { [role: string]: string | null | undefined } | null;
   /** Model key to model; a key left out uses Shipline's default (or, for your own agent, the model in its file). */
   models?: { [key: string]: ModelChoice | null | undefined } | null;
-  /** Step id to the names of the skills it uses. */
+  /**
+   * Worker to the names of the skills it uses: `understand`, `plan` (Claude's interview), `planner`, `build`, `qa`, `reviewer`,
+   * `plan_review`, `security_review`, `debug`, `docs`, `wireframes`, `pr`, `followup` or a custom step's id. The unreleased key `verify` is
+   * read by the server and never written here.
+   */
   skills?: { [step: string]: string[] | null | undefined } | null;
   custom?: CustomStep[] | null;
   [key: string]: unknown;
@@ -373,7 +380,8 @@ export interface AllowedRules {
 
 /** GET /api/machine/agents: Shipline's agents and skills (the app's plugin) with a one-line description each. */
 export interface MachineAgents {
-  agents: { name: string; description: string }[];
+  /** Shipline's own agents; `canRead`: it has the Read tool (an agent without it is not given skill files). */
+  agents: { name: string; description: string; tools?: string[] | null; canRead?: boolean }[];
   /** The model Shipline's own agent of each use runs on when Steps picks none (`opus`, `sonnet` or `haiku`). */
   modelDefaults: Record<ModelKey, Exclude<ModelChoice, 'chat'>>;
   skills: { name: string; description: string }[];
@@ -381,11 +389,75 @@ export interface MachineAgents {
   personal: { agents: AgentOrSkill[]; skills: AgentOrSkill[] };
   /** Each registered project's own `.claude/agents` and `.claude/skills` (Shipline's own left out). */
   projects: { id: string; name: string; agents: AgentOrSkill[]; skills: AgentOrSkill[] }[];
+  /** False outside the desktop app (no Trash): Delete is hidden. */
+  canDelete?: boolean;
 }
 
 export interface AgentOrSkill {
   name: string;
   description: string;
+  /** An agent's tool names (null: no `tools:` line, so all tools). */
+  tools?: string[] | null;
+  /** An agent: it has the Read tool, so it can open skill files. */
+  canRead?: boolean;
+  /** The file, or the folder it is in, is a link. */
+  link?: boolean;
+}
+
+/** The kind of an item of the library (`library.mjs`). */
+export type LibraryKind = 'agent' | 'skill';
+/** The groups of the agent form: read = Read, Glob, Grep; edit = Edit, Write; run = Bash; web = WebSearch, WebFetch. */
+export type ToolGroup = 'read' | 'edit' | 'run' | 'web';
+
+/** GET /api/machine/library/item (`scope: shipline` reads Shipline's own agent, for Duplicate). */
+export interface LibraryItem {
+  kind: LibraryKind;
+  description: string;
+  text: string;
+  /** An agent: `editable` false means the tools are set in the file (shown as `text`, left alone). */
+  tools: { editable: boolean; groups: ToolGroup[]; text: string | null } | null;
+  /** An agent: `editable` false means the model is set in the file (shown as `text`, left alone). */
+  model: {
+    editable: boolean;
+    value: 'opus' | 'sonnet' | 'haiku' | null;
+    text: string | null;
+  } | null;
+  file: string | null;
+  realFile: string | null;
+  link: boolean;
+  itemLink: boolean;
+  folderLink: boolean;
+  hash: string;
+}
+
+/** POST /api/machine/library/draft; `errors` are per field (the draft is shown anyway). */
+export interface LibraryDraft {
+  name: string;
+  description: string;
+  text: string;
+  errors?: { name?: string; description?: string; text?: string };
+}
+
+/** PUT /api/machine/library/item (`baseHash: null` creates). `tools` and `model` are left out when the file sets them. */
+export interface LibrarySaveBody {
+  kind: LibraryKind;
+  scope: string;
+  name: string;
+  description: string;
+  text: string;
+  tools?: ToolGroup[];
+  model?: 'opus' | 'sonnet' | 'haiku' | null;
+  baseHash: string | null;
+}
+
+/** DELETE /api/machine/library/item with `dryRun: true`: what a delete would do. */
+export interface LibraryDeletePlan {
+  removedFrom: string[];
+  blocked: string[];
+  link: boolean;
+  itemLink: boolean;
+  movesOriginal: boolean;
+  realFile: string | null;
 }
 
 export interface SetupData {
@@ -470,6 +542,11 @@ export interface TaskStep {
   model?: ModelChoice;
   /** The skills picked for the step. */
   skills?: string[];
+  /**
+   * A built-in step's workers that have skills, in the step's order: `worker` is the settings key, `name` the worker's name ("Claude"
+   * for the chat, else the agent's label or its own name).
+   */
+  workers?: { worker: string; name: string; skills: string[] }[];
   /** The skip reason, for a skipped step. */
   reason?: string;
   /** The document the step leaves in the task folder (brief.md, plan.md, verification.md), or null. */

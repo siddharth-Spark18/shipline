@@ -2,6 +2,8 @@
 
 What the Shipline flow needs from the security reviewer (Shipline's security-reviewer, or your own agent). Work in a fresh context, read-only. The main conversation gives you the task folder path, the plan path and the base branch; it passes no summary of its own work.
 
+If the main conversation names skill files, read them first and follow them; where a skill and this contract differ, this contract wins.
+
 Read the plan (its `## Security` section first), the diff of the branch (`git diff $(git merge-base <base-branch> HEAD)`) **and the untracked files** (`git status --porcelain --untracked-files=all`: nothing is committed before Commit & PR), and the security rules: `.claude/skills/shipline-workflow/security/core.md`, the `stack-*.md` files the session-start context names, and `appsec-checklist.md` when the plan has a `## Security` section.
 
 Check the diff against those rules and the plan's Security section: who may call each entry point, input validation, output shaping, secrets, injection, abuse limits, and every control that is defined but not wired in. This is a review of the task's diff only: no dependency audit. Do not edit any file.

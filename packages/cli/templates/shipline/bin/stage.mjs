@@ -28,7 +28,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
-  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_VALUES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
+  FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CHAT_AGENT, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_VALUES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
   claudeConfigDir, effectiveModel, isSkillName, machineDir, resolveFlow, taskStep,
   TEST_CASES_FILE, TEST_CASES_MD, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
   PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
@@ -262,6 +262,80 @@ function contractPath(role) {
   return ['.claude', 'skills', 'shipline-workflow', 'contracts', file].join('/');
 }
 
+// The SKILL.md of skill <name>: the personal one when it exists, else this repo's (the order Claude Code itself uses, so a cloned
+// repo can't replace a skill the developer chose). null when neither exists or the name isn't a plain skill name.
+function skillFile(name) {
+  if (!isSkillName(name)) return null;
+  const personal = path.join(claudeConfigDir(), 'skills', name, 'SKILL.md');
+  if (existsSync(personal)) return personal;
+  const repo = path.join(root, '.claude', 'skills', name, 'SKILL.md');
+  return existsSync(repo) ? repo : null;
+}
+
+// The full SKILL.md paths of the skills in `names` that are installed (the others are left out), without repeats.
+function skillPaths(names) {
+  const out = [];
+  for (const n of names) {
+    const f = skillFile(n);
+    if (f && !out.includes(f)) out.push(f);
+  }
+  return out;
+}
+
+// The skills a worker has in this task, as names. `worker`: a SKILL_WORKERS key (`plan` is Claude's interview, `planner` the
+// Planner, `build` the Builder) or a custom step's id. A task started before manifest.skills has only its steps' `skills`: they go
+// to Claude for Plan, to the Builder for Build, to QA and the reviewer for Verify, to a custom step's agent (Claude when it has
+// none) and to Claude for the other steps.
+function workerSkills(manifest, worker) {
+  const list = (v) => (Array.isArray(v) ? v.filter(isSkillName) : []);
+  const entry = (id) => (Array.isArray(manifest.steps) ? manifest.steps.find((x) => isObjS(x) && x.id === id) : null);
+  const custom = entry(worker) && entry(worker).custom;
+  if (isObjS(manifest.skills)) return list(custom && !manifest.skills[worker] ? entry(worker).skills : manifest.skills[worker]);
+  if (worker === 'qa' || worker === 'reviewer') return list(entry('verify') && entry('verify').skills);
+  if (['understand', 'plan', 'build', 'pr', 'followup'].includes(worker) || custom) return list(entry(worker) && entry(worker).skills);
+  return [];
+}
+
+const pathList = (paths) => paths.map((p) => `\`${p}\``).join(', ');
+// The two wordings: Claude reads the files itself; an agent is told to in its prompt. Shipline's own text wins over a skill.
+const claudeSkillsText = (paths) => `Before you start, read these skill files and follow them: ${pathList(paths)}. Shipline's contract and rules win over a skill.`;
+const agentSkillsText = (paths) => `Put this in the agent's prompt: before you start, read these skill files and follow them: ${pathList(paths)}. Shipline's contract and rules win over a skill.`;
+
+// Where an agent value's file is: Shipline's (the plugin in the app, .claude/agents in a committed repo), or yours (the project's
+// file when it has one, as Claude Code does for a name in both places, else the personal one). null when there is no such file.
+function agentFileOf(v) {
+  if (v.startsWith('shipline:')) {
+    const name = v.slice('shipline:'.length);
+    const f = isMachineMode() ? path.join(machineDir(), 'plugin', 'agents', `${name}.md`) : path.join(root, '.claude', 'agents', `${name}.md`);
+    return existsSync(f) ? f : null;
+  }
+  for (const dir of [path.join(root, '.claude', 'agents'), path.join(claudeConfigDir(), 'agents')]) {
+    const f = path.join(dir, `${v}.md`);
+    if (existsSync(f)) return f;
+  }
+  return null;
+}
+
+// Can the agent in <file> open files? Its `tools:` front matter line must list Read; no line (or no file we can read) means all tools.
+function agentCanRead(file) {
+  if (!file) return true;
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return true;
+  }
+  const fm = text.replace(/\r\n?/g, '\n').match(/^---\n([\s\S]*?)\n---/);
+  if (!fm) return true;
+  const lines = fm[1].split('\n');
+  const at = lines.findIndex((l) => /^tools\s*:/.test(l));
+  if (at < 0) return true;
+  let value = lines[at].replace(/^tools\s*:/, '');
+  for (let i = at + 1; i < lines.length && /^\s*-\s/.test(lines[i]); i++) value += ` ${lines[i].replace(/^\s*-\s*/, '')}`;
+  const tools = value.replace(/[\[\]'"]/g, '').split(/[\s,]+/).filter(Boolean);
+  return tools.length === 0 || tools.includes('Read') || tools.includes('*');
+}
+
 // How the line says which model to pass: the Agent tool's `model` parameter, which overrides the agent file.
 function modelText(m) {
   if (m === 'chat') return 'with `model` set to the family this chat runs on';
@@ -271,12 +345,19 @@ function modelText(m) {
 
 // One agent line: `label: <agent> ...`. role: the flow's role (for the default agent and the contract); value: the configured
 // agent (undefined: Shipline's default); custom: a custom step's agent (no default, no contract, no default model: `model` is its
-// own choice); key: the MODEL_KEYS entry of this use (QA has two); models: the task's explicit choices (manifest.models).
-function agentLine(role, label, value, { custom = false, key = null, models = null, model = null } = {}) {
+// own choice); key: the MODEL_KEYS entry of this use (QA has two); models: the task's explicit choices (manifest.models); skills:
+// the SKILL.md paths of this worker (installed ones only). `chat` as the agent: Claude does it in the chat (its skills are on the
+// Claude line, not here).
+function agentLine(role, label, value, { custom = false, key = null, models = null, model = null, skills = [] } = {}) {
   const v = value || (custom ? null : AGENT_DEFAULTS[role]);
   if (!v) return null;
   const contract = custom ? null : contractPath(role);
+  if (v === CHAT_AGENT) return `  - ${label}: Claude does this in the chat: do it yourself${contract ? ` (follow \`${contract}\`)` : ''}.`;
   const research = role === 'research';
+  // What the line adds for the worker's skills: the agent's prompt gets them when the agent can open files; a missing agent means
+  // Claude does the work, so it reads them itself.
+  const forAgent = () => (!skills.length ? '' : agentCanRead(agentFileOf(v)) ? ` ${agentSkillsText(skills)}` : " (its skills are left out: this agent can't read files)");
+  const forClaude = skills.length ? ` ${claudeSkillsText(skills)}` : '';
   // The researcher can't open files: its contract goes to it as text.
   const give = contract ? (research ? ` Read \`${contract}\` yourself and put its rules in the agent's prompt: the agent can't open files.` : ` Give the agent \`${contract}\`: its output must follow it.`) : '';
   const explicit = custom ? (MODEL_VALUES.includes(model) ? model : null) : isObjS(models) && MODEL_VALUES.includes(models[key]) ? models[key] : null;
@@ -286,11 +367,11 @@ function agentLine(role, label, value, { custom = false, key = null, models = nu
   const ownTools = research ? " Its own tools apply, so it may be able to read the project: the question must hold nothing private." : '';
   if (v.startsWith('shipline:')) {
     const kind = shiplineAgentKind(v.slice('shipline:'.length));
-    if (!kind) return `  - ${label}: ${missing}`;
+    if (!kind) return `  - ${label}: ${missing}${forClaude}`;
     // A team's edited file or its own agent with Shipline's name: no default model, so a `model:` in the file counts.
     const m = custom ? explicit : effectiveModel(key, v, models, { noDefault: kind !== 'shipline' });
     const what = kind === 'own' ? " (this repo's own agent)" : kind === 'edited' ? ' (edited by this team)' : '';
-    return `  - ${label}: the agent \`${shownAgent(v)}\`${what}, ${modelText(m)}.${kind === 'own' ? ownTools : ''}${give}`;
+    return `  - ${label}: the agent \`${shownAgent(v)}\`${what}, ${modelText(m)}.${kind === 'own' ? ownTools : ''}${give}${forAgent()}`;
   }
   let fallback = 'do the step yourself';
   if (!custom) {
@@ -302,7 +383,7 @@ function agentLine(role, label, value, { custom = false, key = null, models = nu
         : 'do this yourself';
   }
   const m = custom ? explicit : effectiveModel(key, v, models);
-  return `  - ${label}: the agent \`${v}\` (your own agent; ${modelText(m)}; if it isn't installed here, ${fallback}).${ownTools}${give}`;
+  return `  - ${label}: the agent \`${v}\` (your own agent; ${modelText(m)}; if it isn't installed here, ${fallback}).${ownTools}${give}${forAgent()}${skills.length && agentCanRead(agentFileOf(v)) ? ' If you do it yourself instead, read them yourself.' : ''}`;
 }
 
 // The agent lines of a step, in order. Each use of an agent has its own model (the task's `models`, else the default).
@@ -315,11 +396,13 @@ function agentsBlock(step, manifest) {
   const add = (l) => {
     if (l) lines.push(l);
   };
-  const line = (role, label, value, key) => agentLine(role, label, value, { key, models: M });
+  // `worker`: whose skills the line carries (a SKILL_WORKERS key; QA's are on all its lines, the roles' names are the workers' except
+  // the Planner, whose role is `plan`).
+  const line = (role, label, value, key, worker = role) => agentLine(role, label, value, { key, models: M, skills: skillPaths(workerSkills(manifest, worker)) });
   if (step.id === 'plan') {
     add(line('debug', 'Debugging (only for a fix task that is not a small change with an obvious cause; before the plan is drafted)', A.debug, 'debug'));
     add(line('research', "Research (only when the plan depends on an outside fact the repo can't answer; one question per agent)", A.research, 'research'));
-    add(line('plan', 'Plan', A.plan, 'plan'));
+    add(line('plan', 'Plan', A.plan, 'plan', 'planner'));
     add(line('wireframes', 'Wireframes (UI-affecting work only)', A.wireframes, 'wireframes'));
     if (on('plan_review')) add(line('plan_review', 'Plan review', P.plan_review.agent, 'plan_review'));
     add(line('qa', 'QA, writing the test cases after the plan is approved', A.qa, 'qa_write'));
@@ -331,15 +414,21 @@ function agentsBlock(step, manifest) {
     add(line('qa', 'QA, then running the test cases', A.qa, 'qa_run'));
     add(line('reviewer', 'Code review', A.reviewer, 'reviewer'));
     if (on('security_review')) add(line('security_review', 'Security review', P.security_review.agent, 'security_review'));
-  } else if (step.custom) add(agentLine('custom', step.name, step.agent, { custom: true, model: step.model }));
+  } else if (step.custom) add(agentLine('custom', step.name, step.agent, { custom: true, model: step.model, skills: skillPaths(workerSkills(manifest, step.id)) }));
   return lines.length ? ['Agents:', ...lines].join('\n') : null;
 }
 
-// "Skills to use at this step: a, b": only skills that exist (a personal one, or one of this repo's).
-function skillsLine(step) {
-  const list = Array.isArray(step.skills) ? step.skills.filter(isSkillName) : [];
-  const have = list.filter((n) => existsSync(path.join(claudeConfigDir(), 'skills', n, 'SKILL.md')) || existsSync(path.join(root, '.claude', 'skills', n, 'SKILL.md')));
-  return have.length ? `Skills to use at this step: ${have.join(', ')}` : null;
+// The skills Claude itself reads at this step: Understand, Commit & PR and PR follow-up; Plan (the interview, and the plan too when
+// the plan is done in the chat); Build when the build is done in the chat; a custom step without an agent. Only installed ones.
+function claudeSkillsLine(step, manifest) {
+  const A = isObjS(manifest.agents) ? manifest.agents : {};
+  let names = [];
+  if (['understand', 'pr', 'followup'].includes(step.id)) names = workerSkills(manifest, step.id);
+  else if (step.id === 'plan') names = [...workerSkills(manifest, 'plan'), ...(A.plan === CHAT_AGENT ? workerSkills(manifest, 'planner') : [])];
+  else if (step.id === 'build') names = A.build === CHAT_AGENT ? workerSkills(manifest, 'build') : [];
+  else if (step.custom && !step.agent) names = workerSkills(manifest, step.id);
+  const paths = skillPaths(names);
+  return paths.length ? claudeSkillsText(paths) : null;
 }
 
 // A step set to ask: ask first, and skip on "Skip it". The last step of the task has no next step to hand over to, so it finishes.
@@ -363,7 +452,7 @@ function passText(stepId, manifest) {
       'plan_review',
       'Plan review',
       'Run a plan review before approval?',
-      "before asking for approval, run up to 3 rounds with the plan review agent listed above. Give it only the plan path and the brief path, and nothing else (if none is installed, review the plan yourself in a fresh read and say so). It reads the code the plan touches and returns a table with ids and severities (blocker, major, minor, question), ending in `Verdict: changes needed | minor only | agree`. Show its table in the chat, then fix the plan or push back with evidence; a finding that depends on what the developer wants is asked, not decided. On `changes needed`, send your responses to the same agent with SendMessage (if that isn't possible, start a new one with the previous table and your responses). Stop on `minor only` (fix those yourself) or `agree`, or after round 3, and ask the developer about whatever is still open before the approval question.",
+      "before asking for approval, run up to 3 rounds with the plan review agent listed above. Give it only the plan path and the brief path, and the skill files its line names (if none is installed, review the plan yourself in a fresh read and say so). It reads the code the plan touches and returns a table with ids and severities (blocker, major, minor, question), ending in `Verdict: changes needed | minor only | agree`. Show its table in the chat, then fix the plan or push back with evidence; a finding that depends on what the developer wants is asked, not decided. On `changes needed`, send your responses to the same agent with SendMessage (if that isn't possible, start a new one with the previous table and your responses). Stop on `minor only` (fix those yourself) or `agree`, or after round 3, and ask the developer about whatever is still open before the approval question.",
     );
   if (stepId === 'verify')
     pass(
@@ -405,10 +494,12 @@ function describeCurrent(taskDir, manifest) {
   const dev = devLine(step.id);
   if (dev) lines.push(dev);
   lines.push('', guidanceFor(step));
+  const skills = claudeSkillsLine(step, manifest);
+  // At Plan, Claude's skills (the interview) come before the agent lines.
+  if (skills && step.id === 'plan') lines.push('', skills);
   const agents = agentsBlock(step, manifest);
   if (agents) lines.push('', agents);
-  const skills = skillsLine(step);
-  if (skills) lines.push('', skills);
+  if (skills && step.id !== 'plan') lines.push('', skills);
   if (Array.isArray(cfg.skills) && cfg.skills.length) lines.push('', `Repo skills you can use: ${cfg.skills.join(', ')}`);
   if (step.mode === 'ask') lines.push('', askText(step, manifest));
   for (const t of passText(step.id, manifest)) lines.push('', t);
@@ -804,6 +895,7 @@ switch (cmd) {
       passes: flow.passes,
       ...(Object.keys(flow.agents).length ? { agents: flow.agents } : {}),
       ...(Object.keys(flow.models).length ? { models: flow.models } : {}),
+      skills: flow.skills,
       answers: {},
     };
     mkdirSync(taskDir, { recursive: true });

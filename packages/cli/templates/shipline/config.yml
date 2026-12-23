@@ -21,7 +21,7 @@ skills: []
 
 # The flow of a task. Understand, Plan, Build, Verify and Commit & PR always run, in that order, and PR follow-up comes last. Here you
 # set PR follow-up and the two optional reviews to run (always done), ask (Claude asks the developer when the task reaches it) or
-# off, name the agent and skills each step uses, and add your own steps between the built-in ones. A new task copies this at its
+# off, name the agent and skills each worker uses, and add your own steps between the built-in ones. A new task copies this at its
 # start, so a change applies to new tasks only. Edit here or in the Shipline app, Settings, Workflow, Steps.
 steps:
   # An independent reviewer reads the plan before approval. run | ask | off.
@@ -32,14 +32,17 @@ steps:
   followup: run
   # Agent per role: a bare name is your own agent (~/.claude/agents or .claude/agents), `shipline:<name>` is Shipline's.
   # A role left out uses Shipline's. Roles: plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes.
-  # For example `qa: qa-bug-hunter`.
+  # For example `qa: qa-bug-hunter`. `plan` and `build` (only those two) can also be `chat`: Claude does it in the chat, with the chat's model.
   agents:
   # The model each agent runs on: opus | sonnet | haiku | chat (the family this chat runs on). A key left out uses Shipline's default for
   # it, for Shipline's own agent (plan, plan_review, qa_write, reviewer, security_review: opus; research, debug, wireframes, build,
   # docs: sonnet; qa_run: haiku); for your own agent, left out means the model in the agent's own file. qa_write is QA writing and
   # reconciling the test cases, qa_run is QA running them. For example `build: opus`. A new task copies this at its start.
   models:
-  # Skills (names of ~/.claude/skills or .claude/skills folders) each step should use: step id -> names. For example `build: [api-conventions]`.
+  # Skills (names of ~/.claude/skills or .claude/skills folders) each worker reads before it starts: worker -> names. For example
+  # `build: [api-conventions]`. Workers: understand, plan (Claude's interview at Plan), planner (the Planner), build (the Builder), qa,
+  # reviewer, plan_review, security_review, debug, docs, wireframes, pr, followup, and the id of a custom step. Not research: the
+  # researcher can't open files. An agent that can't read files is given none. A personal skill wins over a repo skill with the same name.
   skills:
   # Your own steps. `after` is the built-in step each follows: understand, plan, build or verify. mode: run | ask | off.
   # The step's guidance is a `## <name>` section of .claude/skills/shipline-workflow/rules.md. `id` is made once and never changes.

@@ -457,6 +457,11 @@ export function StepTimeline({
                     .join(' · ')}
                 </p>
               )}
+              {s.workers && s.workers.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {s.workers.map((w) => `${w.name}: ${w.skills.join(', ')}`).join(' · ')}
+                </p>
+              )}
               {current ? (
                 <CurrentBlock
                   task={task}

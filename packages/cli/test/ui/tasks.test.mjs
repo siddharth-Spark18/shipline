@@ -141,6 +141,56 @@ describe('GET /api/tasks', () => {
     }
   });
 
+  test('the view names the workers that have skills at each built-in step; Claude for the interview and for a role set to chat', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    const run = (title, session, block) => {
+      writeFileSync(cfgFile, `${cfg.slice(0, start)}${block}${cfg.slice(end)}`);
+      try {
+        assert.equal(stage(dir, ['start', '--title', title], session).code, 0);
+      } finally {
+        writeFileSync(cfgFile, cfg);
+      }
+    };
+    const SKILLS = '  skills:\n    plan: [ask-well, shared]\n    planner: [shared, plan-well]\n    build: [api]\n    qa: [cases]\n    reviewer: [strict]\n    pr: [ship]\n';
+    run('Agent workers', 's-w1', `steps:\n  agents:\n    reviewer: my-reviewer\n${SKILLS}    design-review: [ds]\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n`);
+    run('Chat workers', 's-w2', `steps:\n  agents:\n    plan: chat\n    build: chat\n${SKILLS}`);
+    run('Older task', 's-w3', 'steps:\n');
+    const old = path.join(storeOf(dir), 'tasks', 'older-task', 'manifest.json');
+    const m = JSON.parse(readFileSync(old, 'utf8'));
+    delete m.skills;
+    for (const s of m.steps) if (['plan', 'build', 'verify', 'pr'].includes(s.id)) s.skills = [`${s.id}-skill`];
+    writeFileSync(old, JSON.stringify(m));
+    const { tasks } = (await api(ui, 'GET', '/api/tasks')).json;
+    const workers = (slug) => Object.fromEntries(tasks.find((t) => t.slug === slug).steps.filter((s) => s.workers).map((s) => [s.id, s.workers]));
+    const qa = { worker: 'qa', name: 'QA tester', skills: ['cases'] };
+    const verify = [qa, { worker: 'reviewer', name: 'my-reviewer', skills: ['strict'] }];
+    const pr = [{ worker: 'pr', name: 'Claude', skills: ['ship'] }];
+    assert.deepEqual(workers('agent-workers'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['ask-well', 'shared'] }, { worker: 'planner', name: 'Planner', skills: ['shared', 'plan-well'] }, qa],
+      build: [{ worker: 'build', name: 'Builder', skills: ['api'] }],
+      verify,
+      pr,
+    });
+    assert.deepEqual(tasks.find((t) => t.slug === 'agent-workers').steps[2].skills, ['ds'], 'a custom step keeps its skills on the step');
+    assert.deepEqual(workers('chat-workers'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['ask-well', 'shared', 'plan-well'] }, qa],
+      build: [{ worker: 'build', name: 'Claude', skills: ['api'] }],
+      verify: [qa, { worker: 'reviewer', name: 'Reviewer', skills: ['strict'] }],
+      pr,
+    });
+    assert.deepEqual(workers('older-task'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['plan-skill'] }],
+      build: [{ worker: 'build', name: 'Builder', skills: ['build-skill'] }],
+      verify: [{ worker: 'qa', name: 'QA tester', skills: ['verify-skill'] }, { worker: 'reviewer', name: 'Reviewer', skills: ['verify-skill'] }],
+      pr: [{ worker: 'pr', name: 'Claude', skills: ['pr-skill'] }],
+    });
+    assert.deepEqual(workers('add-export'), {}, 'no skills: no workers');
+    for (const session of ['s-w1', 's-w2', 's-w3']) assert.equal(stage(dir, ['finish'], session).code, 0);
+  });
+
   test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
     assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
     assert.equal(stage(dir, ['step', 'plan', '--skip', 'one-line fix'], 's2').code, 0);

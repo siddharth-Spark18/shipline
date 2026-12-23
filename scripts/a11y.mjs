@@ -1158,7 +1158,7 @@ function scenarios(ctx) {
           await field.scrollIntoViewIfNeeded();
           await page.getByLabel(/Keep plans out of the repo/).click();
           await page.waitForSelector('[aria-label="Unsaved changes"]');
-          await field.scrollIntoViewIfNeeded();
+          await field.waitFor({ state: 'detached' });
         },
       },
       {
@@ -3299,7 +3299,7 @@ function scenarios(ctx) {
       ...[
         ['General', () => 'general', (p) => p.getByRole('heading', { name: 'Behaviour' })],
         ['Accounts & tools', () => 'accounts', (p) => p.getByText('Ready', { exact: true }).first()],
-        ['Tasks & plans', () => 'workflow', (p) => p.getByLabel('Plans folder')],
+        ['Tasks & plans', () => 'workflow', (p) => p.getByLabel('Branch pattern')],
         ['Guardrails', () => 'workflow/guardrails', (p) => p.getByRole('table', { name: 'Rails' })],
         ['Live review', () => 'review', (p) => p.getByRole('heading', { name: 'Live review', level: 2 })],
         ['About & diagnostics', () => 'about', (p) => p.getByText(/^Server log/)],

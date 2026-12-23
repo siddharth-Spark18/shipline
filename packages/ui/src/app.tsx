@@ -961,6 +961,8 @@ function MobileShell({
           : { top: viewport.offsetTop, height: viewport.height }
       }
     >
+      {/* The Mac app zoomed in far enough gets this layout too: a strip to drag, with room for the window's buttons. */}
+      {desktop() && <div className="desktop-drag h-12 shrink-0 border-b" aria-hidden />}
       <main id={MAIN_ID} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
         {children}
       </main>

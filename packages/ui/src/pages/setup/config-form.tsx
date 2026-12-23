@@ -238,32 +238,30 @@ export function ConfigForm({
               </div>
             </FormCard>
 
-            <FormCard
-              title="Plans"
-              description="Where a task's plan and wireframes are written. In the repo they are committed with the PR."
-            >
+            <FormCard title="Plans" description="Where a task's plan and wireframes are written.">
               <div className="flex flex-col gap-4">
-                <TextField
-                  id="cfg-plans-dir"
-                  label="Plans folder"
-                  value={typeof model.plans_dir === 'string' ? model.plans_dir : ''}
-                  error={plansDirError(model.plans_dir)}
-                  disabled={model.plans_dir === false}
-                  hint="A folder inside the repo, for example docs/plans (the default). Each task writes <task>.md and <task>.wireframes.html there."
-                  onChange={(v) => onChange(withPlansDir(model, v))}
-                />
                 <div className="flex items-center gap-3">
                   <Switch
                     id="cfg-plans-out"
                     checked={model.plans_dir === false}
                     onCheckedChange={(on) => onChange(withPlansOutOfRepo(model, on))}
                   />
-                  <Label htmlFor="cfg-plans-out">
+                  <Label htmlFor="cfg-plans-out" className="leading-snug">
                     {inApp
                       ? "Keep plans out of the repo (they stay in Shipline's task folder on this Mac)"
                       : 'Keep plans out of the repo (they stay in the task folder under ~/.shipline)'}
                   </Label>
                 </div>
+                {model.plans_dir !== false && (
+                  <TextField
+                    id="cfg-plans-dir"
+                    label="Plans folder"
+                    value={typeof model.plans_dir === 'string' ? model.plans_dir : ''}
+                    error={plansDirError(model.plans_dir)}
+                    hint="A folder inside the repo, for example docs/plans (the default). Each task writes <task>.md and <task>.wireframes.html there, committed with the PR."
+                    onChange={(v) => onChange(withPlansDir(model, v))}
+                  />
+                )}
               </div>
             </FormCard>
           </div>

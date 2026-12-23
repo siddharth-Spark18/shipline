@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { CheckIcon, InfoIcon, PlusIcon, SearchIcon } from 'lucide-react';
+import { CheckIcon, PlusIcon, SearchIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,6 +13,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { cn } from '@/lib/cn';
 import { AGENT_LABELS, CHAT_AGENT, ROLE_DEFAULT } from '@/lib/flow';
 import type { AgentOrSkill, MachineAgents } from '@/lib/types';
 
@@ -120,7 +121,7 @@ export function AddSkillDialog({
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-xl"
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-4xl"
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
@@ -159,7 +160,7 @@ export function AddSkillDialog({
               <h3 className="text-xs font-medium text-muted-foreground">
                 <span className="text-foreground">{g.title}</span> {g.hint}
               </h3>
-              <ul className="flex flex-col">
+              <ul className="grid gap-x-4 sm:grid-cols-2">
                 {g.skills.map((s) => {
                   const added = selected.includes(s.name);
                   const shadowed = g.project !== null && mineNames.has(s.name);
@@ -245,8 +246,13 @@ interface Option {
   code?: string;
   description: string;
   canRead: boolean;
+  canEdit: boolean;
   claude: boolean;
 }
+
+/** Whether these tools can change files (null or none: every tool). */
+const canEditFiles = (tools: string[] | null | undefined) =>
+  !tools?.length || tools.some((t) => ['Edit', 'Write', '*'].includes(t));
 
 /**
  * Who does a checkpoint's piece of work. Claude only where it can do it (Plan, Build, a custom checkpoint). Choosing another
@@ -290,13 +296,14 @@ export function ChangeWorkerDialog({
     : null;
   const claudeValue = role ? CHAT_AGENT : null;
 
-  const ship = (name: string, description: string, canRead: boolean | undefined): Option => ({
-    id: `s:${name}`,
-    value: role && name === jobDefault ? null : `shipline:${name}`,
-    label: AGENT_LABELS[name] ?? name,
-    code: name,
-    description,
-    canRead: canRead !== false,
+  const ship = (a: MachineAgents['agents'][number]): Option => ({
+    id: `s:${a.name}`,
+    value: role && a.name === jobDefault ? null : `shipline:${a.name}`,
+    label: AGENT_LABELS[a.name] ?? a.name,
+    code: a.name,
+    description: a.description,
+    canRead: a.canRead !== false,
+    canEdit: canEditFiles(a.tools),
     claude: false,
   });
   const own = (a: AgentOrSkill): Option => ({
@@ -305,6 +312,7 @@ export function ChangeWorkerDialog({
     label: a.name,
     description: a.description,
     canRead: a.canRead !== false,
+    canEdit: canEditFiles(a.tools),
     claude: false,
   });
   const shipAgents = data?.agents ?? [];
@@ -320,6 +328,7 @@ export function ChangeWorkerDialog({
     label: 'Claude',
     description: "Does this itself in the chat, with the chat's model.",
     canRead: true,
+    canEdit: true,
     claude: true,
   };
   const sections: { key: string; title: string; options: Option[] }[] = [];
@@ -328,7 +337,7 @@ export function ChangeWorkerDialog({
     sections.push({
       key: 'job',
       title: 'Made for this job',
-      options: [ship(jobAgent.name, jobAgent.description, jobAgent.canRead)],
+      options: [ship(jobAgent)],
     });
   if ((data?.personal.agents.length ?? 0) > 0)
     sections.push({ key: 'mine', title: 'Your agents', options: data!.personal.agents.map(own) });
@@ -339,7 +348,7 @@ export function ChangeWorkerDialog({
     sections.push({
       key: 'other',
       title: role ? 'Other agents' : "Shipline's agents",
-      options: otherShip.map((a) => ship(a.name, a.description, a.canRead)),
+      options: otherShip.map(ship),
     });
   // An agent named in config.yml that no list has.
   const all = sections.flatMap((s) => s.options);
@@ -359,59 +368,86 @@ export function ChangeWorkerDialog({
           label: `${currentId.slice(2)} (not found)`,
           description: 'No agent with this name in your agents or a project.',
           canRead: true,
+          canEdit: true,
           claude: false,
         },
       ],
     });
 
   const [picked, setPicked] = useState(currentId);
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const shown = sections
+    .map((s) => ({
+      ...s,
+      options: s.options.filter(
+        (o) =>
+          !q || [o.label, o.code ?? '', o.description].some((t) => t.toLowerCase().includes(q)),
+      ),
+    }))
+    .filter((s) => s.options.length > 0);
   const option = sections.flatMap((s) => s.options).find((o) => o.id === picked);
   const changed = picked !== currentId;
   const skillText =
     skillCount === 0
       ? null
-      : `Skills: the ${skillCount} skill${skillCount === 1 ? '' : 's'} here stay. They belong to this checkpoint, so the new worker is told to use ${skillCount === 1 ? 'it' : 'them'} here.`;
+      : skillCount === 1
+        ? 'The skill here stays with the checkpoint.'
+        : `The ${skillCount} skills here stay with the checkpoint.`;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-xl"
+        className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto_auto] sm:max-w-4xl"
         onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>Nothing is saved until you press Save on the page.</DialogDescription>
         </DialogHeader>
-        <div className="rounded-lg bg-muted/60 px-4 py-3 text-sm">
-          <p className="flex items-center gap-1.5 font-medium">
-            <InfoIcon className="size-4" aria-hidden />
-            What changes when the worker changes
-          </p>
-          <ul className="mt-1 ml-5 list-disc text-muted-foreground">
-            <li>
-              {option?.claude
-                ? "Model: Claude uses the chat's model here; there is nothing to choose."
-                : "Model: it goes back to the new worker's default."}
-            </li>
-            {skillText && <li>{skillText}</li>}
-          </ul>
-          {changed && option && !option.canRead && skillCount > 0 && (
-            <p role="status" className="mt-2 font-medium text-enf-warn">
-              This agent can&apos;t read files, so its skills are not used. You can still save.
-            </p>
-          )}
+        <div className="relative">
+          <SearchIcon
+            className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <Input
+            aria-label="Search agents"
+            className="pl-8"
+            placeholder="Search agents"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
         </div>
-        <div className="-mx-2 min-h-0 overflow-y-auto px-2">
-          <RadioGroup value={picked} onValueChange={setPicked} aria-label={title} className="gap-4">
-            {sections.map((s) => (
-              <section key={s.key} aria-label={s.title} className="flex flex-col gap-1">
-                <h3 className="text-xs font-medium text-muted-foreground">{s.title}</h3>
+        <div className="-mx-2 min-h-0 sm:h-[23rem] overflow-y-auto px-2">
+          {shown.length === 0 && (
+            <p className="text-sm text-muted-foreground">No agent matches that.</p>
+          )}
+          <RadioGroup
+            value={picked}
+            onValueChange={setPicked}
+            aria-label={title}
+            className="gap-x-4 gap-y-3 sm:grid-cols-2"
+          >
+            {shown.map((s) => (
+              // Claude and the agent made for the job share the first row; the other groups are two columns each.
+              <section
+                key={s.key}
+                aria-label={s.title}
+                className={cn(
+                  'grid content-start gap-x-4 gap-y-1',
+                  !(allowClaude && jobAgent && ['claude', 'job'].includes(s.key)) &&
+                    'sm:col-span-2 sm:grid-cols-2',
+                )}
+              >
+                <h3 className="col-span-full text-xs font-medium text-muted-foreground">
+                  {s.title}
+                </h3>
                 {s.options.map((o) => {
                   const id = `${base}-${o.id}`;
                   return (
                     <div
                       key={o.id}
-                      className="flex items-start gap-3 rounded-lg px-2 py-2 has-data-checked:bg-muted/60 max-md:min-h-11"
+                      className="flex min-w-0 items-start gap-3 rounded-lg px-2 py-1.5 has-data-checked:bg-muted/60 max-md:min-h-11"
                     >
                       <RadioGroupItem value={o.id} id={id} className="mt-0.5" />
                       <Label
@@ -425,6 +461,11 @@ export function ChangeWorkerDialog({
                               {o.code}
                             </span>
                           )}
+                          {role === 'build' && !o.canEdit && (
+                            <span className="text-xs font-normal text-enf-warn">
+                              Can&apos;t edit files
+                            </span>
+                          )}
                           {o.id === currentId && (
                             <Badge variant="outline" className="ml-auto font-normal">
                               Current
@@ -432,7 +473,10 @@ export function ChangeWorkerDialog({
                           )}
                         </span>
                         {o.description && (
-                          <span className="line-clamp-2 text-xs font-normal text-muted-foreground">
+                          <span
+                            className="block w-full truncate text-xs font-normal text-muted-foreground"
+                            title={o.description}
+                          >
                             {o.description}
                           </span>
                         )}
@@ -449,6 +493,19 @@ export function ChangeWorkerDialog({
             ))}
           </RadioGroup>
         </div>
+        <div className="text-xs text-muted-foreground">
+          <p>
+            {option?.claude
+              ? "Claude uses the chat's model here; there is nothing to choose."
+              : "Changing the agent puts the model back to the new one's default."}
+            {skillText && ` ${skillText}`}
+          </p>
+          {changed && option && !option.canRead && skillCount > 0 && (
+            <p role="status" className="mt-1 font-medium text-enf-warn">
+              This agent can&apos;t read files, so its skills are not used. You can still save.
+            </p>
+          )}
+        </div>
         <DialogFooter className="sm:items-center sm:justify-between">
           {canCreate ? (
             <Button variant="ghost" className="max-md:h-11" onClick={onCreate}>
@@ -464,8 +521,7 @@ export function ChangeWorkerDialog({
             </Button>
             <Button
               className="max-md:h-11"
-              disabled={!option || !changed}
-              onClick={() => option && onConfirm(option.value)}
+              onClick={() => (changed && option ? onConfirm(option.value) : onClose())}
             >
               Done
             </Button>

@@ -493,7 +493,7 @@ function saveWindowState() {
 function usableBounds(b) {
   const primary = screen.getPrimaryDisplay().workArea;
   const size = (area) => ({
-    width: Math.min(Math.max(Math.round(b.width), 720), area.width),
+    width: Math.min(Math.max(Math.round(b.width), 780), area.width),
     height: Math.min(Math.max(Math.round(b.height), 480), area.height),
   });
   const area = screen.getAllDisplays().find((d) => {
@@ -517,7 +517,8 @@ function createMainWindow(url, { fullScreen = false } = {}) {
     width: 1280,
     height: 860,
     ...(bounds ?? {}),
-    minWidth: 720,
+    // Below 768px the page switches to the phone's layout, which is for phones.
+    minWidth: 780,
     minHeight: 480,
     show: false,
     title: 'Shipline',

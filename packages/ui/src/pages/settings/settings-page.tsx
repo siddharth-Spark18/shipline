@@ -356,7 +356,6 @@ function RulesAndConfig({
   initialTab,
   initialStep,
   onNavigate,
-  onFileChange,
   onDirtyChange,
   saveSlot,
 }: {
@@ -367,7 +366,6 @@ function RulesAndConfig({
   /** Moves the address (the chosen checkpoint is in it, so Back works). */
   onNavigate: (hash: string) => void;
   /** Tells the page which tab is open (Steps is drawn full width). */
-  onFileChange: (file: WorkflowTab) => void;
   onDirtyChange: (dirty: boolean) => void;
   /** Where the save bar goes (the bottom of the section's scroll area). */
   saveSlot: HTMLElement | null;
@@ -386,9 +384,6 @@ function RulesAndConfig({
   useEffect(() => {
     if (initialTab) setFile(initialTab);
   }, [initialTab, initialStep]);
-  useEffect(() => {
-    onFileChange(file);
-  }, [file, onFileChange]);
   const [review, setReview] = useState<{
     entries: MachineSettingsEntry[];
     preview: PreviewResponse;
@@ -817,8 +812,6 @@ export default function SettingsPage({
       ? { kind: 'section', id: sectionProp }
       : last;
   const [dirty, setDirty] = useState(false);
-  // The Workflow tab that is open: Steps and the library are drawn wider than the settings width.
-  const [workflowTab, setWorkflowTab] = useState<WorkflowTab>('config');
   const [asking, setAsking] = useState<string | null>(null);
   const [startingChat, setStartingChat] = useState(false);
   const served = projects.some((p) => p.id === projectId && p.state === 'ok');
@@ -884,7 +877,7 @@ export default function SettingsPage({
   };
 
   const section = view.kind === 'section' ? view.id : null;
-  const wide = (section === 'workflow' && workflowTab === 'steps') || section === 'agents';
+  const wide = section === 'workflow' || section === 'agents';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
@@ -939,110 +932,112 @@ export default function SettingsPage({
       </nav>
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         <div className="flex min-h-full flex-col">
-          {/* One page width for every settings page (1040px); the pages lay out their own columns by container query. */}
-          <Page width="settings" className={cn('@container flex-1', wide && pageDetail)}>
-            {section === 'general' && (
-              <Section title="General" description="How Shipline looks and behaves on this Mac.">
-                <div className="flex flex-col gap-6">
-                  <AppearanceCard />
-                  {/* Behaviour and New chats side by side from 760px of content width, else one column. */}
-                  <div className="grid items-start gap-6 @[760px]:grid-cols-2">
-                    <section className="flex flex-col gap-2" aria-labelledby="behaviour-heading">
-                      <h3 id="behaviour-heading" className="text-section-title">
-                        Behaviour
-                      </h3>
-                      <SettingsGroup>
-                        <Notifications />
-                        <OpenAtLogin />
-                        <AppVersion />
-                      </SettingsGroup>
-                    </section>
-                    <NewChatsGroup />
+          {/* Every page starts at the same left edge, so nothing moves when you switch. Workflow and Agents & skills use the
+              whole width, the others up to 1040px; they lay out their own columns by container query. */}
+          <Page width="settings" className={cn('flex-1', pageDetail)}>
+            <div className={cn('@container', !wide && 'max-w-[1040px]')}>
+              {section === 'general' && (
+                <Section title="General" description="How Shipline looks and behaves on this Mac.">
+                  <div className="flex flex-col gap-6">
+                    <AppearanceCard />
+                    {/* Behaviour and New chats side by side from 760px of content width, else one column. */}
+                    <div className="grid items-start gap-6 @[760px]:grid-cols-2">
+                      <section className="flex flex-col gap-2" aria-labelledby="behaviour-heading">
+                        <h3 id="behaviour-heading" className="text-section-title">
+                          Behaviour
+                        </h3>
+                        <SettingsGroup>
+                          <Notifications />
+                          <OpenAtLogin />
+                          <AppVersion />
+                        </SettingsGroup>
+                      </section>
+                      <NewChatsGroup />
+                    </div>
                   </div>
-                </div>
-              </Section>
-            )}
-            {section === 'accounts' && (
-              <Section
-                title="Accounts & tools"
-                description="What Shipline uses on this Mac. Each sign-in stays with its own tool; Shipline never sees your passwords."
-              >
-                <AccountsList />
-              </Section>
-            )}
-            {section === 'workflow' && (
-              <Section
-                title="Workflow"
-                description="One set of tasks, rules and guardrails for every project you open here. Each project's commands are under Project > Commands."
-                action={
-                  <Button
-                    variant="soft"
-                    size="sm"
-                    disabled={startingChat}
-                    onClick={() => void tailor()}
-                  >
-                    Tailor with Claude
-                  </Button>
-                }
-              >
-                <RulesAndConfig
-                  initialTab={tab}
-                  initialStep={step}
-                  onNavigate={navigate}
-                  onFileChange={setWorkflowTab}
+                </Section>
+              )}
+              {section === 'accounts' && (
+                <Section
+                  title="Accounts & tools"
+                  description="What Shipline uses on this Mac. Each sign-in stays with its own tool; Shipline never sees your passwords."
+                >
+                  <AccountsList />
+                </Section>
+              )}
+              {section === 'workflow' && (
+                <Section
+                  title="Workflow"
+                  description="One set of tasks, rules and guardrails for every project you open here. Each project's commands are under Project > Commands."
+                  action={
+                    <Button
+                      variant="soft"
+                      size="sm"
+                      disabled={startingChat}
+                      onClick={() => void tailor()}
+                    >
+                      Tailor with Claude
+                    </Button>
+                  }
+                >
+                  <RulesAndConfig
+                    initialTab={tab}
+                    initialStep={step}
+                    onNavigate={navigate}
+                    onDirtyChange={setDirty}
+                    saveSlot={saveSlot}
+                  />
+                </Section>
+              )}
+              {section === 'review' && (
+                <Section
+                  title="Live review"
+                  description="Ask Claude what happened in a task or chat, or let it review each task by itself within a daily budget."
+                >
+                  <LiveReviewSection />
+                </Section>
+              )}
+              {section === 'agents' && (
+                <Section
+                  title="Agents & skills"
+                  description={
+                    isLocalBrowser()
+                      ? "Shipline's agents and skills come with the app and can't be edited: duplicate an agent to make it your own. Your own can be created, edited and deleted here."
+                      : 'Where each agent and skill is used. Create, edit and delete your own on your computer.'
+                  }
+                >
+                  <AgentsSection settingsDirty={dirty} navigate={navigate} />
+                </Section>
+              )}
+              {section === 'phone' && (
+                <Section
+                  title="Phone access"
+                  description="Use Shipline from your own phone over Tailscale."
+                >
+                  <PhoneAccess bare />
+                </Section>
+              )}
+              {section === 'about' && (
+                <Section
+                  title="About & diagnostics"
+                  description="The app's version, housekeeping and what is running on this Mac."
+                >
+                  <AboutDiagnostics />
+                </Section>
+              )}
+              {view.kind === 'project' && (
+                <ProjectSettings
+                  projects={projects}
+                  projectId={projectId}
+                  sub={view.sub}
+                  go={go}
+                  onOpenFolder={onOpenFolder}
                   onDirtyChange={setDirty}
                   saveSlot={saveSlot}
+                  renderState={renderState}
                 />
-              </Section>
-            )}
-            {section === 'review' && (
-              <Section
-                title="Live review"
-                description="Ask Claude what happened in a task or chat, or let it review each task by itself within a daily budget."
-              >
-                <LiveReviewSection />
-              </Section>
-            )}
-            {section === 'agents' && (
-              <Section
-                title="Agents & skills"
-                description={
-                  isLocalBrowser()
-                    ? "Shipline's agents and skills come with the app and can't be edited: duplicate an agent to make it your own. Your own can be created, edited and deleted here."
-                    : 'Where each agent and skill is used. Create, edit and delete your own on your computer.'
-                }
-              >
-                <AgentsSection settingsDirty={dirty} navigate={navigate} />
-              </Section>
-            )}
-            {section === 'phone' && (
-              <Section
-                title="Phone access"
-                description="Use Shipline from your own phone over Tailscale."
-              >
-                <PhoneAccess bare />
-              </Section>
-            )}
-            {section === 'about' && (
-              <Section
-                title="About & diagnostics"
-                description="The app's version, housekeeping and what is running on this Mac."
-              >
-                <AboutDiagnostics />
-              </Section>
-            )}
-            {view.kind === 'project' && (
-              <ProjectSettings
-                projects={projects}
-                projectId={projectId}
-                sub={view.sub}
-                go={go}
-                onOpenFolder={onOpenFolder}
-                onDirtyChange={setDirty}
-                saveSlot={saveSlot}
-                renderState={renderState}
-              />
-            )}
+              )}
+            </div>
           </Page>
           <div ref={setSaveSlot} className="sticky bottom-0 z-10 empty:hidden" />
         </div>

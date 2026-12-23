@@ -168,6 +168,8 @@ try {
   await toConnect.click();
   await onboarding.getByRole('button', { name: 'Skip', exact: true }).click();
   const mainOpened = app.waitForEvent('window', { timeout: 30_000 });
+  // macOS gives full-screen only to the app in front. A user finishing the setup is in it; here, another app may be.
+  await app.evaluate(({ app: a }) => a.focus({ steal: true }));
   await onboarding.getByRole('button', { name: /Start without a folder/ }).click();
   const page = await mainOpened;
   await page.waitForLoadState('domcontentloaded');

@@ -473,9 +473,13 @@ function docLabel(taskDir, manifest, step, short) {
   return short ? step.document : path.join(taskDir, step.document);
 }
 
-// At Verify: the dev app the developer started from Shipline's Preview tab, when one is running for this checkout.
+// At Verify: the dev app the developer started from Shipline's Preview tab, when one is running for this checkout. With a QA
+// command (commands.qa) QA starts its own copy of the app, so there is no hint to start the dev app.
 function devLine(stepId) {
   if (stepId !== 'verify') return null;
+  if (cfg.commands && typeof cfg.commands.qa === 'string' && cfg.commands.qa.trim()) {
+    return 'QA command set (commands.qa): QA starts its own copy of the app for the run. Do not start the dev app, and do not use the one in Preview, for QA';
+  }
   const d = devServerFor(root);
   return d ? `Dev app running at ${d.url} (started from Shipline); check the UI there` : null;
 }
@@ -1031,6 +1035,7 @@ switch (cmd) {
       recordScope(taskDir, manifest);
       save(taskDir, manifest);
       console.log('No test, lint or build commands are configured in .shipline/config.yml.');
+      if (isMachineMode()) console.log('In the Shipline app: call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit this project. The user saves them on a card; do not ask them to type commands into Settings.');
       printScope(taskDir, manifest, manifest.checks.scope);
       break;
     }

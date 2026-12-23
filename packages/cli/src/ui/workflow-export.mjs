@@ -169,7 +169,7 @@ async function materialize(root, ref, dir) {
 const shQuote = (p) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
 const MACHINE_HEADER = /^# Shipline machine config:.*\n# `commands` below is not used:.*\n/;
 
-// config.yml: the machine one (Workflow settings) with this repo's commands (test, lint, build, dev) filled in.
+// config.yml: the machine one (Workflow settings) with this repo's commands (test, lint, build, dev, qa) filled in.
 function exportConfig(root) {
   let t = readFileSync(machinePaths().config, 'utf8').replace(
     MACHINE_HEADER,

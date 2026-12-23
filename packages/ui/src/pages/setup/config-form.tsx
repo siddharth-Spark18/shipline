@@ -12,7 +12,7 @@ import {
   withPlansDir,
   withPlansOutOfRepo,
 } from '@/pages/setup/config-edits';
-import { MachineCommandsCard } from '@/pages/setup/machine-setup';
+import { MachineCommandsCard, QA_HELP } from '@/pages/setup/machine-setup';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
 
@@ -186,8 +186,15 @@ export function ConfigForm({
             hint="Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it."
             onChange={(v) => onChange(withDevCommand(model, v))}
           />
+          <TextField
+            id="cfg-cmd-qa"
+            label="QA"
+            value={(model.commands?.qa as string | undefined) ?? ''}
+            hint={QA_HELP}
+            onChange={(v) => setCommand('qa', v)}
+          />
           {model.commands && (
-            <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev']} />
+            <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev', 'qa']} />
           )}
         </FormCard>
       )}

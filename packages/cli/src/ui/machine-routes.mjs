@@ -7,6 +7,7 @@ import path from 'node:path';
 import {
   LOCAL_SETTINGS,
   applyTerminal,
+  commandProblem,
   detectedCommands,
   ensureMachineSetup,
   machinePaths,
@@ -24,7 +25,7 @@ import { canReadFiles, personalLists, projectLists, readTools } from './agents-s
 import { TEMPLATES } from '../hashes.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { textDiff } from './git.mjs';
-import { HttpError } from './http.mjs';
+import { HttpError, laptopOnly } from './http.mjs';
 import { loadRepoLib, MACHINE } from './repo.mjs';
 import { loadFile, preview as previewConfig, save as saveConfig } from './setup.mjs';
 
@@ -266,6 +267,11 @@ export function routes(app) {
       if (!isObj(body.commands)) throw badRequest('commands must be an object');
       for (const [k, v] of Object.entries(body.commands))
         if (typeof v !== 'string') throw badRequest(`commands.${k} must be a string`);
+      // The QA command is the one that must pass the guardrails' check: it runs on its own when QA starts.
+      if (typeof body.commands.qa === 'string') {
+        const message = commandProblem(entry.root, 'qa', body.commands.qa);
+        if (message) throw new HttpError(400, 'bad-command', message, { field: 'qa', message });
+      }
       setMachineCommands(entry.root, { commands: body.commands });
     }
     reloaded(entry);
@@ -325,7 +331,11 @@ export function routes(app) {
     {
       method: 'PUT',
       path: '/api/projects/:repoId/machine/commands',
-      handler: ({ params, body }) => putCommands(machineProject(params.repoId), body),
+      handler: ({ params, body, who }) => {
+        // A saved command runs on this computer: only the person at it may save one.
+        laptopOnly(who);
+        return putCommands(machineProject(params.repoId), body);
+      },
     },
     {
       method: 'PUT',

@@ -711,7 +711,12 @@ function TaskBlock({
             onAddress={onAddress}
             ended={ended}
           />
-          {task.testCases && <TestCasesSection testCases={task.testCases} />}
+          {task.testCases && (
+            <TestCasesSection
+              testCases={task.testCases}
+              taskId={task.dir.split(/[\\/]/).filter(Boolean).pop()}
+            />
+          )}
         </>
       )}
       <div className="flex flex-col gap-1 border-t pt-2">

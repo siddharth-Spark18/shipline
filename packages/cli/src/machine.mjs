@@ -38,7 +38,13 @@ import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
 import { log } from './ui/log.mjs';
 import { readOpenTasks } from './ui/tasks.mjs';
-import { claudeConfigDir, isSkillName } from '../templates/shipline/bin/lib.mjs';
+import {
+  bashDecision,
+  claudeConfigDir,
+  defaultConfig,
+  isSkillName,
+  makeMatchCtx,
+} from '../templates/shipline/bin/lib.mjs';
 import { pickCommands, shippedAgents } from './install.mjs';
 import { projectId, realRootOf } from './registry.mjs';
 import {
@@ -175,7 +181,8 @@ export function renderSystemPrompt() {
     '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are ' +
       listOf(AGENTS.map((a) => `\`shipline:${a}\``)) +
       '.\n' +
-    '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n'
+    '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n' +
+    "- If this project's test, lint, build, dev or QA command is missing or can't work, call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit it: the app shows them on a card, the user edits and saves them, and you carry on. Never ask the user to type commands into Settings, and never edit the project's saved commands yourself.\n"
   );
 }
 
@@ -562,7 +569,10 @@ export function removeMachineRepo(id) {
 
 // ---------- a repo's machine data (<store>/machine.json) ----------
 
-const COMMAND_KEYS = ['test', 'lint', 'build', 'dev'];
+const COMMAND_KEYS = ['test', 'lint', 'build', 'dev', 'qa'];
+// The keys detection can find. `qa` is only ever set by hand (or by the card), so detection never touches it.
+const DETECTED_KEYS = ['test', 'lint', 'build', 'dev'];
+export const COMMAND_MAX_LENGTH = 500;
 
 // { version: 1, commands, commandsEdited, terminal }; the defaults when the file is missing.
 export function readMachineData(root) {
@@ -590,28 +600,69 @@ export function writeMachineData(root, data) {
   });
 }
 
-export const detectedCommands = (root) => pickCommands(detectCommands(root));
+export const detectedCommands = (root) => ({ ...pickCommands(detectCommands(root)), qa: '' });
 
-// First open, and every later one while the commands were never edited: the commands are what detection finds now.
+// The commands of data with what detection finds now, except `qa`: the QA command is never found, so it is carried over.
+const detectedKeepingQa = (root, data) => ({ ...detectedCommands(root), qa: data.commands.qa });
+
+// First open, and every later one while the commands were never edited: the commands are what detection finds now (the QA command stays).
 export function refreshMachineData(root) {
   const data = readMachineData(root);
-  if (!data.commandsEdited) data.commands = detectedCommands(root);
+  if (!data.commandsEdited) data.commands = detectedKeepingQa(root, data);
   writeMachineData(root, data);
   return data;
 }
 
-// Sets the commands by hand (commandsEdited stays on), or back to what is detected (`redetect`).
+// Sets the commands by hand (commandsEdited goes on when a command detection can find changes; saving only `qa` leaves detection on),
+// or back to what is detected (`redetect`; the QA command stays).
 export function setMachineCommands(root, { commands, redetect = false }) {
   const data = readMachineData(root);
   if (redetect) {
-    data.commands = detectedCommands(root);
+    data.commands = detectedKeepingQa(root, data);
     data.commandsEdited = false;
   } else {
-    for (const k of COMMAND_KEYS) if (typeof commands[k] === 'string') data.commands[k] = commands[k].trim();
-    data.commandsEdited = true;
+    for (const k of COMMAND_KEYS) {
+      if (typeof commands[k] !== 'string') continue;
+      const v = commands[k].trim();
+      if (DETECTED_KEYS.includes(k) && v !== data.commands[k]) data.commandsEdited = true;
+      data.commands[k] = v;
+    }
   }
   writeMachineData(root, data);
   return data;
+}
+
+// The guardrails' reason for a person at a form field: its first sentence, without the rail's name and how to change the rail.
+function shortReason(reason) {
+  const text = String(reason || '').replace(/\s+/g, ' ').trim().replace(/^Shipline rail \w+: /, '');
+  const first = /^.*?\.(?= |$)/.exec(text);
+  return first ? first[0] : `${text || 'it needs your OK'}.`;
+}
+
+// Why a command can't be saved, or null. One line, at most 500 characters, no control characters; the QA command must also pass
+// the guardrails' Bash check (what qa-run.mjs does before it starts it), so a saved command is no surprise at run time.
+export function commandProblem(root, key, value) {
+  if (typeof value !== 'string') return 'It must be text.';
+  const v = value.trim();
+  if (!v) return null;
+  if (v.length > COMMAND_MAX_LENGTH) return `It is longer than ${COMMAND_MAX_LENGTH} characters.`;
+  if (/[\u0000-\u001f\u007f]/.test(v)) return 'It must be one line, with no control characters.';
+  if (key === 'qa') {
+    try {
+      let cfg;
+      try {
+        cfg = loadMachineConfig(root);
+      } catch {
+        cfg = defaultConfig();
+      }
+      const d = bashDecision(v, makeMatchCtx(root, root, cfg));
+      if (d.decision !== 'allow')
+        return `The guardrails would stop QA from starting it: ${shortReason(d.reason)}`;
+    } catch {
+      // A check that can't be made does not block the save: qa-run.mjs checks again before it starts the command.
+    }
+  }
+  return null;
 }
 
 // What a chat the app starts is given for a machine project: { settings, pluginDir, systemPrompt }. With the terminal toggle on,

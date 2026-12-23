@@ -609,6 +609,30 @@ export function devServerFor(root) {
   }
 }
 
+// ---------- local URLs in a program's output ----------
+
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+export const stripAnsi = (s) => String(s).replace(ANSI, '');
+
+const LOCAL_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+[^\s"'<>`)\]]*/i;
+
+// The first local URL in `text` (ANSI already stripped), with 0.0.0.0 shown as localhost; null when there is none.
+export function findLocalUrl(text) {
+  const m = LOCAL_URL_RE.exec(text);
+  if (!m) return null;
+  const url = m[0].replace(/[.,;:!?]+$/, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost');
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+// The folder the QA runner and the server share for the live view of one task's run (outside the task folder, so a frame
+// never wakes the task watcher): <store>/ui/qa-live/<task folder name>.
+export const qaLiveDir = (root, taskDir) => path.join(storeDir(root), 'ui', 'qa-live', path.basename(taskDir));
+
 // ---------- dev-server commands ----------
 // Whether a Bash command starts the repo's dev server (the guard, and the UI server's autoDev, share these rules).
 
@@ -1517,7 +1541,7 @@ export const DEFAULT_STEP_GUIDANCE = {
   understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
   plan: 'Read the code the task touches, interview the developer about every open design choice, then write the plan (stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task; for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough. After approval, start the QA agent listed below in the background to write the test cases, then build.',
   build: 'Implement the plan (with the agent listed below when it is installed). For a bug in a repo with tests, write a failing test first. Add or update tests. End with `node .shipline/bin/stage.mjs check` and fix what fails.',
-  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel, each with the agent listed below. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan.',
+  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel, each with the agent listed below. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan. When `commands.qa` is set, QA starts its own copy of the app: do not start the dev app for QA.',
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
   followup: 'On request: run `node .shipline/bin/stage.mjs pr-feedback` (what is new on the PR: review comments, failing checks, conflicts), address it, and push and reply as the developer decides. The task stays open until the PR is merged; then run `stage.mjs finish`.',
 };
@@ -3053,7 +3077,7 @@ export const COMMAND_MAX_TIMEOUT = 600;
 export const COMMAND_DEFAULT_TIMEOUT = 120;
 export const WAIT_MAX_MS = 10_000;
 const CASE_KEYS = ['id', 'title', 'criterion', 'type', 'area', 'expected', 'run', 'status', 'reason', 'round', 'evidence'];
-const TOP_KEYS = ['version', 'rounds', 'cases', 'adjusted', 'note'];
+const TOP_KEYS = ['version', 'rounds', 'cases', 'adjusted', 'note', 'lastRun'];
 const TARGET_KEYS = ['role', 'name', 'label', 'text', 'testId'];
 
 const isStr = (v, max = 2000) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -3137,6 +3161,18 @@ function evidenceError(ev) {
   return null;
 }
 
+// The runner's own record of its last run: { total, done, current, passed, failed, notRun, ended }. `ended` is null while it
+// goes and "finished" at its normal end. -> the cleaned object, or null when the shape is wrong.
+export function cleanLastRun(v) {
+  if (!isObj(v)) return null;
+  const counts = ['total', 'done', 'passed', 'failed', 'notRun'];
+  if (Object.keys(v).some((k) => ![...counts, 'current', 'ended'].includes(k))) return null;
+  if (!counts.every((k) => isInt(v[k], 0, 100000))) return null;
+  if (v.current !== null && !(typeof v.current === 'string' && /^TC-[0-9]{1,6}$/.test(v.current))) return null;
+  if (v.ended !== null && v.ended !== 'finished') return null;
+  return { total: v.total, done: v.done, current: v.current, passed: v.passed, failed: v.failed, notRun: v.notRun, ended: v.ended };
+}
+
 // Checks a parsed test-cases.json. -> { ok: true, data, counts: { passed, failed, notRun } } with defaults filled in (status
 // "not-run", round 0, evidence []; a screenshot whose file is missing in `taskDir` gets `missing: true`), or
 // { ok: false, error } with the first problem found.
@@ -3147,6 +3183,8 @@ export function validateTestCases(raw, { taskDir = null } = {}) {
   if (raw.version !== 1) return bad('"version" must be 1');
   if (raw.rounds !== undefined && !isInt(raw.rounds, 0, 1000)) return bad('"rounds" must be a whole number');
   if (raw.note !== undefined && typeof raw.note !== 'string') return bad('"note" must be text');
+  const lastRun = raw.lastRun === undefined ? null : cleanLastRun(raw.lastRun);
+  if (raw.lastRun !== undefined && !lastRun) return bad('"lastRun" must be { total, done, current, passed, failed, notRun, ended }');
   if (!Array.isArray(raw.cases)) return bad('"cases" must be a list');
   if (raw.cases.length > MAX_CASES) return bad(`at most ${MAX_CASES} cases`);
   const adjusted = raw.adjusted === undefined ? [] : raw.adjusted;
@@ -3194,7 +3232,7 @@ export function validateTestCases(raw, { taskDir = null } = {}) {
     failed: cases.filter((c) => c.status === 'failed').length,
     notRun: cases.filter((c) => c.status === 'not-run' || c.status === 'running').length,
   };
-  return { ok: true, data: { version: 1, rounds: raw.rounds || 0, note: raw.note || '', cases, adjusted }, counts };
+  return { ok: true, data: { version: 1, rounds: raw.rounds || 0, note: raw.note || '', cases, adjusted, lastRun }, counts };
 }
 
 const targetText = (t) => (t.role ? `${t.role}${t.name ? ` "${t.name}"` : ''}` : t.label ? `field "${t.label}"` : t.text ? `text "${t.text}"` : `test id "${t.testId}"`);
@@ -3339,7 +3377,7 @@ export const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 
 export const STORE_DENY = 'Shipline: progress and approvals can only change through `stage.mjs` and your answers to its questions.';
 
-// Does this Bash command text reach the store's progress files or run the recorder?
+// Does this Bash command text reach the store's progress files, the repo's machine.json (its saved commands) or run the recorder?
 export function bashReachesProgress(command, store) {
   if (/record-answer\.mjs/.test(command)) return true;
   const flat = command.replace(/\\/g, '/');
@@ -3356,7 +3394,7 @@ export function bashReachesProgress(command, store) {
       c.includes('${SHIPLINE_HOME}') ||
       c.includes('%SHIPLINE_HOME%'),
   );
-  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /\/state\//.test(flat));
+  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /machine\.json/.test(command) || /\/state\//.test(flat));
 }
 
 // Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).

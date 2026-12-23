@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { DiffView, type DiffMode } from '@/components/diff-view';
 import { Markdown } from '@/components/markdown';
 import { AgentView } from '@/components/side-panel/agent-view';
+import { QaLive } from '@/components/qa-live';
 import { BackgroundView } from '@/components/side-panel/background-view';
 import { FilesTree } from '@/components/side-panel/files-tree';
 import { Gone } from '@/components/side-panel/tab-strip';
@@ -597,6 +598,8 @@ export function itemTitle(item: PanelItem): string {
       return 'Subagent';
     case 'background':
       return 'Background task';
+    case 'qa':
+      return 'QA';
     case 'doc':
       // A document in the repo (docs/plans/<task>.md) shows where it lives; one in the task folder, its name.
       return /^(\/|[A-Za-z]:)/.test(item.path) ? item.name : shortPath(item.path);
@@ -684,6 +687,8 @@ export function ReviewViewer({
       return chatId ? (
         <BackgroundView key={item.taskId} chatId={chatId} taskId={item.taskId} onClose={onClose} />
       ) : null;
+    case 'qa':
+      return chatId ? <QaLive key={item.taskId} chatId={chatId} taskId={item.taskId} /> : null;
     case 'preview':
       return null;
   }

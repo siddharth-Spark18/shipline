@@ -9,11 +9,12 @@
 // The app keeps its data in SHIPLINE_DESKTOP_HOME (scratch here), never in ~/.shipline, answers GET /api/accounts, and ignores
 // the server record of a `shipline ui` from the npm CLI (one is planted in a second scratch SHIPLINE_HOME).
 // Run `pnpm desktop:dist` first. macOS only. Node 22+.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   unlinkSync,
@@ -458,6 +459,141 @@ try {
         .first()
         .waitFor({ timeout: 20_000 })
         .catch(() => fail(`the panel did not restore its ${name} tab after coming back`));
+  }
+
+  // Watching QA (4.2.0 plan 7): the app's own QA runner opens the project's QA copy in its hidden browser. Once alone, then with a
+  // viewer on the live routes: the pictures must arrive and change, and the copy and the live folder must be gone afterwards.
+  {
+    const chatId = await page.evaluate(
+      () => /^#\/chat\/([^/?]+)/.exec(window.location.hash)?.[1] ?? null,
+    );
+    const pidFile = path.join(tmp, 'qa-copy.pid');
+    const server = path.join(tmp, 'qa-app.mjs');
+    writeFileSync(
+      server,
+      `import http from 'node:http';
+import { writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<h1 id=t>0</h1><button onclick="t.textContent=+t.textContent+1;document.body.style.background=\\'hsl(\\'+t.textContent*30+\\' 80% 80%)\\'">Add</button>'); }).listen(Number(process.env.PORT));
+`,
+    );
+    const saved = await page.evaluate(
+      ({ repoId, qa }) =>
+        fetch(`/api/projects/${encodeURIComponent(repoId)}/machine/commands`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ commands: { qa } }),
+        }).then(async (r) => ({ status: r.status, body: await r.text() })),
+      { repoId, qa: `node "${server}"` },
+    );
+    if (saved.status !== 200) fail(`the QA command was not saved: ${saved.body}`);
+    const env = {
+      ...process.env,
+      SHIPLINE_HOME: home,
+      CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
+      ...(await app.evaluate(() => ({
+        SHIPLINE_DESKTOP_RUNTIME: process.env.SHIPLINE_DESKTOP_RUNTIME,
+        SHIPLINE_QA_PLAYWRIGHT: process.env.SHIPLINE_QA_PLAYWRIGHT,
+      }))),
+    };
+    const tool = (name) => path.join(home, 'machine', 'bin', name);
+    execFileSync(tool('stage'), ['start', '--title', 'smoke qa', '--session', 'smoke-qa'], {
+      cwd: repo,
+      env,
+    });
+    const projects = path.join(home, 'projects');
+    const taskDir = readdirSync(projects)
+      .map((d) => path.join(projects, d, 'tasks'))
+      .filter((d) => existsSync(d))
+      .flatMap((d) => readdirSync(d).map((t) => path.join(d, t)))
+      .find((d) => path.basename(d).includes('smoke-qa'));
+    if (!taskDir) throw new Error('no task folder for the QA run');
+    const add = { step: 'click', target: { role: 'button', name: 'Add' } };
+    const casesFile = path.join(taskDir, 'test-cases.json');
+    const run = async (watch) => {
+      const cases = Array.from({ length: 6 }, (_, i) => ({
+        id: `TC-${i + 1}`,
+        title: `Count to 12 (${i + 1})`,
+        criterion: 'Add counts',
+        type: 'ui',
+        expected: '12',
+        run: [
+          { step: 'goto', path: '/' },
+          ...Array(12).fill(add),
+          { step: 'expectText', text: '12' },
+        ],
+      }));
+      writeFileSync(casesFile, JSON.stringify({ version: 1, rounds: 0, cases }));
+      const started = Date.now();
+      let out = '';
+      const child = spawn(tool('qa-run'), ['--all', '--session', 'smoke-qa'], { cwd: repo, env });
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (out += d));
+      let ended = false;
+      const done = new Promise((resolve) =>
+        child.on('close', (code) => {
+          ended = true;
+          resolve(code);
+        }),
+      );
+      const frames = new Set();
+      let picture = null;
+      while (watch && !ended) {
+        const seen = await page.evaluate(
+          async ({ repoId, chatId, task }) => {
+            const base = `/api/repos/${encodeURIComponent(repoId)}/chats/${encodeURIComponent(chatId)}/qa-live/${encodeURIComponent(task)}`;
+            const r = await fetch(base, { credentials: 'same-origin' });
+            const j = await r.json();
+            if (!j.live || !j.live.frame) return { status: r.status, frame: 0 };
+            const f = await fetch(`${base}/frame?n=${j.live.frame}`, {
+              credentials: 'same-origin',
+            });
+            return {
+              status: r.status,
+              frame: j.live.frame,
+              type: f.headers.get('content-type'),
+              size: (await f.arrayBuffer()).byteLength,
+            };
+          },
+          { repoId, chatId, task: path.basename(taskDir) },
+        );
+        if (seen.status !== 200) throw new Error(`the live route answered ${seen.status}`);
+        if (seen.frame && seen.type === 'image/jpeg') {
+          frames.add(seen.frame);
+          picture = seen;
+        }
+        await sleep(100);
+      }
+      const code = await done;
+      const result = JSON.parse(readFileSync(casesFile, 'utf8'));
+      const bad = result.cases.filter((c) => c.status !== 'passed');
+      if (code !== 0 || bad.length)
+        fail(
+          `the QA run (${watch ? 'watched' : 'alone'}) ended with ${code}: ${bad[0]?.reason}\n${out}`,
+        );
+      if (result.lastRun?.ended !== 'finished' || result.lastRun?.passed !== 6)
+        fail(`the QA run's progress is wrong: ${JSON.stringify(result.lastRun)}`);
+      if (
+        existsSync(path.join(path.dirname(taskDir), '..', 'ui', 'qa-live', path.basename(taskDir)))
+      )
+        fail('the live folder is still there after the QA run');
+      let up = true;
+      try {
+        process.kill(Number(readFileSync(pidFile, 'utf8')), 0);
+      } catch {
+        up = false;
+      }
+      if (up) fail('the QA copy of the app kept running after the QA run');
+      return { ms: Date.now() - started, frames: frames.size, picture };
+    };
+    const alone = await run(false);
+    const watched = await run(true);
+    if (watched.frames < 3 || !(watched.picture?.size > 1000))
+      fail(`watching QA showed too little: ${JSON.stringify(watched)}`);
+    console.log(
+      `desktop smoke: QA alone ${alone.ms} ms, watched ${watched.ms} ms with ${watched.frames} pictures seen`,
+    );
   }
 
   // A chat without a folder: New chat, Claude asks for a project, Create in a temp location, and the same chat carries on in the

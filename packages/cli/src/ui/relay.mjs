@@ -3,7 +3,9 @@
 // policy: it reads no task progress or config. A folderless chat (the desktop app) also lists `request_project`
 // (SHIPLINE_UI_RELAY_TOOLS names it), which goes to its own URL (SHIPLINE_UI_PROJECT_URL) and answers with
 // { result: 'created' | 'declined' | 'unavailable' }. A chat in an app repo lists `commit_workflow` instead (it goes to
-// SHIPLINE_UI_WORKFLOW_URL; the user sees the files and confirms) and gets back "created PR <url>", "cancelled" or the error.
+// SHIPLINE_UI_WORKFLOW_URL; the user sees the files and confirms) and gets back "created PR <url>", "cancelled" or the error, and
+// `propose_commands` (SHIPLINE_UI_COMMANDS_URL; the user edits and saves the commands on a card) which answers
+// { result: 'saved', commands } or { result: 'declined' }.
 // Node 20+, no dependencies.
 //
 // The wait uses node:http with no timeout, because the built-in global request API stops waiting for response
@@ -51,9 +53,30 @@ const COMMIT_WORKFLOW_TOOL = {
   inputSchema: { type: 'object', properties: {} },
 };
 
+const PROPOSE_COMMANDS_TOOL = {
+  name: 'propose_commands',
+  description:
+    'Asks the user, on a card in the Shipline app, to save the commands this project needs (the test, lint, build, dev or QA command). The user can edit each one first. Returns { result: "saved", commands } with the values as saved, or { result: "declined" }. Use it instead of asking the user to open Settings.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      test: { type: 'string', description: 'The command that runs the tests' },
+      lint: { type: 'string', description: 'The command that runs the linter' },
+      build: { type: 'string', description: 'The command that builds the project' },
+      dev: { type: 'string', description: 'The command that starts the app for Preview' },
+      qa: {
+        type: 'string',
+        description:
+          'A command that starts a separate copy of the app for QA, for example with test data',
+      },
+      reason: { type: 'string', description: 'One sentence on why these commands are needed' },
+    },
+  },
+};
+
 const UNAVAILABLE = { result: 'unavailable' };
 
-// The tools this relay lists: `approve` always, `request_project` or `commit_workflow` when SHIPLINE_UI_RELAY_TOOLS names it.
+// The tools this relay lists: `approve` always, `request_project`, or `commit_workflow` and `propose_commands`, when SHIPLINE_UI_RELAY_TOOLS names them.
 const toolNames = (env = process.env) =>
   String(env.SHIPLINE_UI_RELAY_TOOLS || 'approve')
     .split(',')
@@ -170,6 +193,23 @@ export function askWorkflow(
   return askProject(args, url, secret);
 }
 
+// POSTs the propose_commands call; resolves with { result, commands?, message? }, 'unavailable' when the UI can't be reached.
+export function askCommands(
+  args,
+  url = process.env.SHIPLINE_UI_COMMANDS_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return askProject(args, url, secret);
+}
+
+// What the propose_commands tool answers Claude with: the answer as JSON for saved and declined, else the reason.
+export function commandsText(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.result === 'saved') return JSON.stringify({ result: 'saved', commands: a.commands || {} });
+  if (a.result === 'declined') return JSON.stringify({ result: 'declined' });
+  return a.message || 'The commands could not be proposed from here.';
+}
+
 // What the commit_workflow tool answers Claude with.
 export function workflowText(answer) {
   const a = answer && typeof answer === 'object' ? answer : {};
@@ -187,6 +227,7 @@ export async function handleMessage(
   ask = askUi,
   askAboutProject = askProject,
   askAboutWorkflow = askWorkflow,
+  askAboutCommands = askCommands,
 ) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg))
     return failure(null, -32600, 'Invalid Request');
@@ -208,6 +249,7 @@ export async function handleMessage(
           APPROVE_TOOL,
           ...(toolNames().includes('request_project') ? [REQUEST_PROJECT_TOOL] : []),
           ...(toolNames().includes('commit_workflow') ? [COMMIT_WORKFLOW_TOOL] : []),
+          ...(toolNames().includes('propose_commands') ? [PROPOSE_COMMANDS_TOOL] : []),
         ],
       });
     case 'tools/call': {
@@ -221,6 +263,14 @@ export async function handleMessage(
         const fine = answer && (answer.result === 'created' || answer.result === 'cancelled');
         return reply(msg.id, {
           content: [{ type: 'text', text: workflowText(answer) }],
+          ...(fine ? {} : { isError: true }),
+        });
+      }
+      if (p.name === 'propose_commands' && toolNames().includes('propose_commands')) {
+        const answer = await askAboutCommands(p.arguments || {});
+        const fine = answer && (answer.result === 'saved' || answer.result === 'declined');
+        return reply(msg.id, {
+          content: [{ type: 'text', text: commandsText(answer) }],
           ...(fine ? {} : { isError: true }),
         });
       }

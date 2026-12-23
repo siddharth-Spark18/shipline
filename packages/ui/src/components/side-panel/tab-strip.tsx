@@ -10,6 +10,7 @@ import {
   BotIcon,
   FileDiffIcon,
   FileTextIcon,
+  FlaskConicalIcon,
   FolderTreeIcon,
   ImageIcon,
   LayoutDashboardIcon,
@@ -44,6 +45,8 @@ function TabIcon({ item }: { item: PanelItem }) {
       return <MonitorPlayIcon className={c} aria-hidden />;
     case 'agent':
       return <BotIcon className={c} aria-hidden />;
+    case 'qa':
+      return <FlaskConicalIcon className={c} aria-hidden />;
     case 'background':
       return <TerminalIcon className={c} aria-hidden />;
     case 'image':

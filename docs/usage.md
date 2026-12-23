@@ -52,10 +52,28 @@ it so teammates in a terminal get the same flow.
 steps from a closed set (go to a page, click, fill, expect text, take a screenshot; or run one command): never code. At
 Verify the runner (`qa-run.mjs`) runs every case and records the status and the evidence itself: a screenshot for each UI
 case, the output and exit code of each command, the steps with a check or a cross. UI cases run in a hidden window of the
-app's own browser against the dev app the Preview started (they are "not run" in a terminal without the app, or with no dev
-app). Before the first run Claude shows the list of commands the cases run and asks "Run the test commands listed above?";
+app's own browser against the dev app the Preview started, or against a separate copy of the app that `commands.qa` starts (they
+are "not run" in a terminal without the app, or with no dev app). Before the first run Claude shows the list of commands the cases run and asks "Run the test commands listed above?";
 each command still goes through the guardrails. The **Test cases** section of the task panel's Overview shows the counts and
-each case with its evidence, on a laptop and a phone.
+each case with its evidence, on a laptop and a phone. While a run goes it starts with "QA is running: 12 of 54" and, in the
+app on your Mac, a **Watch** button: it opens a live view in the side panel (nothing opens by itself, and nothing is captured
+while it is closed). The view shows the page as QA uses it, with the steps ticking off, or, for a command case, the command and
+its output as it is printed; QA always runs at full speed. When the run ends the view shows the result, failed cases first, then
+the cases that were not run, then the passed ones; a run that was cut short says so. A paired phone shows the progress and the
+results, not the live picture.
+
+**A separate copy of the app for QA.** `commands.qa` (Settings > Project > Commands, "QA") is optional. When it is set, QA
+starts that command once for the run, in the project folder with a free port in `PORT`, and uses the address its own process
+group listens on; at the end the copy is stopped. Preview is neither started nor used for QA then, so your Preview and its data are
+never touched. If the copy can't start, the cases that need it are marked "not run" with the reason, and QA never falls back to
+Preview. The command goes through the guardrails first: one they would stop is refused when you save it, with the reason. It
+isolates the app QA opens, not the other command cases, which run in your normal environment after you approve the list.
+
+**Commands Claude suggests.** When a project's test, lint, build, dev or QA command is missing or can't work, Claude shows a
+**Commands for this project** card with the commands it suggests, each in a field you can edit (the saved value is shown under
+a field that would replace one). **Save** stores them and Claude carries on; **Not now** lets Claude go on without them,
+saying which checks didn't run. Only the card and Settings change the saved commands: Claude can't edit them itself. A paired
+phone shows the card with Not now only. Projects with the workflow committed in the repo keep using Setup and `config.yml`.
 
 **What Claude asks you.** Three questions have fixed wording and their answers are recorded in the task and shown in its
 panel ("Plan approved by you", "Commit approved"): *Approve this plan and start building?* (Approve / Not yet), *Run the test

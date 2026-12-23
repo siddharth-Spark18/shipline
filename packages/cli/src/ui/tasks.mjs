@@ -10,6 +10,7 @@ import {
   MODEL_KEYS,
   MODEL_ROLES,
   STEPS,
+  cleanLastRun,
   currentStep,
   effectiveModel,
   fingerprint,
@@ -131,7 +132,47 @@ function checksView(root, manifest) {
   };
 }
 
-// The task's test-cases.json for the panel: { rounds, counts, cases } (screenshot paths absolute, inside the task folder), null
+// Is the process in a QA run lock alive? (qa-run.lock holds { pid, at } and, once the QA copy of the app is up, { qa: { pid, started } }.)
+function lockAlive(dir) {
+  try {
+    const lock = JSON.parse(readFileSync(path.join(dir, 'qa-run.lock'), 'utf8'));
+    if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) return false;
+    process.kill(lock.pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === 'EPERM');
+  }
+}
+
+// The progress of the task's last QA run, from `lastRun` (written only by qa-run.mjs) and the run's lock:
+// { state: 'running' | 'finished' | 'interrupted', total, done, current, passed, failed, notRun }, or null when there is none.
+// Running: it has not ended and the lock's process is alive. Interrupted: it has not ended and that process is gone.
+export function qaRunOf(dir, lastRun) {
+  const lr = cleanLastRun(lastRun);
+  if (!lr) return null;
+  const state = lr.ended === 'finished' ? 'finished' : lockAlive(dir) ? 'running' : 'interrupted';
+  return {
+    state,
+    total: lr.total,
+    done: lr.done,
+    current: lr.current,
+    passed: lr.passed,
+    failed: lr.failed,
+    notRun: lr.notRun,
+  };
+}
+
+// qaRunOf for a task folder: reads `lastRun` from its test-cases.json (null when there is no file, or none in it).
+export function qaRunOfTask(dir) {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dir, TEST_CASES_FILE), 'utf8'));
+    return raw && typeof raw === 'object' ? qaRunOf(dir, raw.lastRun) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The task's test-cases.json for the panel: { run, rounds, counts, cases } (screenshot paths absolute, inside the task folder), null
 // when there is no file, or { error } when it can't be read or is invalid.
 function testCasesView(dir) {
   const file = path.join(dir, TEST_CASES_FILE);
@@ -149,7 +190,9 @@ function testCasesView(dir) {
   }
   const r = validateTestCases(parsed, { taskDir: dir });
   if (!r.ok) return { error: r.error };
+  const run = qaRunOf(dir, r.data.lastRun);
   return {
+    run,
     rounds: r.data.rounds,
     note: r.data.note,
     counts: r.counts,
@@ -160,7 +203,8 @@ function testCasesView(dir) {
       criterion: c.criterion,
       type: c.type,
       expected: c.expected,
-      status: c.status === 'running' ? 'not-run' : c.status,
+      // A case recorded as running is running only while its run is alive; otherwise it was not run.
+      status: c.status === 'running' && !(run && run.state === 'running') ? 'not-run' : c.status,
       reason: c.reason || '',
       steps: c.run.map((s) => stepText(s)),
       evidence: c.evidence.map((ev) =>

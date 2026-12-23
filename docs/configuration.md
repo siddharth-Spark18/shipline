@@ -19,6 +19,7 @@ commands:                               # filled by the app from the repo; `stag
   lint: "pnpm run lint"
   build: "pnpm run build"
   dev: "pnpm run dev"                   # started from the chat's Preview tab (never by `check`); the app fills it from package.json
+  qa: ""                                # optional: starts a separate copy of the app for QA (below); empty: QA uses the app in Preview
 stale_task_days: 14                     # session start lists tasks idle longer than this as a count only
 # plans_dir: docs/plans                 # where a task's plan and wireframes are written (in the repo); false keeps them in the task folder
 skills: []                              # your own .claude/skills/<name> that Claude may use at any step
@@ -161,11 +162,30 @@ uncommitted files; your real index is never touched). The task panel shows the r
 changes. It also prints the scope of the change: the test, lint and CI files it edits and the files outside the plan's
 "Files to touch" in `plan.md`.
 
+**Saved commands (the app).** In the app a project's commands are kept with the project, not in the repo; only the **Commands for
+this project** card and Settings > Project > Commands change them. Claude's file tools and Bash are refused access to that
+file (`machine.json` in the project's store), so it can propose commands but never save them.
+
 **The dev server.** `commands.dev` is the command the chat's Preview tab starts (in the chat's checkout or worktree, with
 a free port in `PORT`); `stage.mjs check` never runs it. The app fills it with `<package manager> run dev`, else `run start`,
 from `package.json`. While the UI runs a dev server for a checkout, `stage.mjs` prints `Dev app running at <url> (started
 from Shipline); check the UI there` in the Verify step (the entry lives in `<store>/ui/dev-servers.json`, keyed by the
 checkout's real path, and is ignored once its process is gone).
+
+**The QA command.** `commands.qa` starts a separate copy of the app for a QA run, for example with test data; detection never
+finds it, and "Detect again" and reopening the project keep it. When it is set and a case needs the app, `qa-run.mjs` checks it
+against the guardrails (`bashDecision`), runs it once before the first case through `$SHELL -c` in the repo root, in its own
+process group and with `PORT` set to a free port (a command that sets its own `PORT` wins), with your environment minus
+`SHIPLINE_*` and `ELECTRON_RUN_AS_NODE`. The address is a port that group listens on (`lsof` finds it): the one the command
+printed, else `PORT`, else the only one, once it answers; the limit is 90 s. Preview's address is never used and there is no
+fallback to it: if the copy exits, doesn't answer or has several ports and prints none, the cases that need it are `not-run`
+with the reason. The copy's group is ended with the run (SIGTERM, then SIGKILL after 5 s), and a copy a killed run left behind is
+ended by the next run (the lock, `qa-run.lock`, records its pid and start time). Command cases get `SHIPLINE_QA_URL`: the copy's
+address, or Preview's when there is no QA command. The QA command isolates the app QA opens, not the other command cases: a
+case that would touch your own data should use its own folder inside the command (for example `HOME="$(mktemp -d)" ...`).
+While a run goes, `lastRun` in `test-cases.json` (`total`, `done`, `current`, `passed`, `failed`, `notRun`, `ended`) holds its
+progress; only the runner writes it. The live view uses `<store>/ui/qa-live/<task folder>/` (the last picture, the steps and
+the command output), which exists only during a run and is filled only while the view is open.
 
 **`.shipline/bin/VERSION`**: JSON recording the package version, the interface version (3), a hash of each
 Shipline-owned file (so **Update workflow...** knows what you edited) and `excluded` (agents you kept as your own, or that were not

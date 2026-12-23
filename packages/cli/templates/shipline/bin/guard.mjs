@@ -90,7 +90,7 @@ function realish(p) {
 }
 
 // True when a file tool's path is one of the store's progress files: state/, approvals/ or tasks/<slug>/manifest.json
-// (a task's steps and recorded answers).
+// (a task's steps and recorded answers), or machine.json (the commands the user saved; only the app's card and Settings change them).
 function isProtectedStorePath(store, file) {
   const bases = [path.resolve(store), realish(store)];
   const files = [path.resolve(file), realish(file)];
@@ -99,6 +99,7 @@ function isProtectedStorePath(store, file) {
       if (!isInside(base, f)) continue;
       const seg = path.relative(base, f).split(/[\\/]/).map((x) => x.toLowerCase());
       if (seg[0] === 'state' || seg[0] === 'approvals') return true;
+      if (seg.length === 1 && seg[0] === 'machine.json') return true;
       if (seg[0] === 'tasks' && seg.length === 3 && seg[2] === 'manifest.json') return true;
     }
   }

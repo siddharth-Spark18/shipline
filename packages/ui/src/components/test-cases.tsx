@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, EyeIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
+import { isLocalBrowser } from '@/lib/queries';
 import { reviewPanel } from '@/lib/review-panel';
 import type { TaskTestCases, TestCase, TestCaseEvidence, TestCaseStatus } from '@/lib/types';
 
@@ -10,6 +12,7 @@ const STATUS_TEXT: Record<TestCaseStatus, string> = {
   passed: 'Passed',
   failed: 'Failed',
   'not-run': 'Not run',
+  running: 'Running',
 };
 
 /** A case's status as a small badge: passed in the success colour, failed destructive, not run muted. */
@@ -20,6 +23,7 @@ function StatusBadge({ status }: { status: TestCaseStatus }) {
       className={cn(
         status === 'passed' && 'text-stage-done',
         status === 'not-run' && 'text-muted-foreground',
+        status === 'running' && 'text-primary',
       )}
     >
       {STATUS_TEXT[status]}
@@ -112,7 +116,7 @@ function Evidence({ ev }: { ev: TestCaseEvidence }) {
   return null;
 }
 
-function CaseRow({ c }: { c: TestCase }) {
+export function CaseRow({ c }: { c: TestCase }) {
   const [open, setOpen] = useState(false);
   const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
   const evidence = c.evidence.filter((e) => e.kind !== 'step');
@@ -165,11 +169,45 @@ function CaseRow({ c }: { c: TestCase }) {
   );
 }
 
+const RANK: Record<TestCaseStatus, number> = { failed: 0, running: 1, 'not-run': 1, passed: 2 };
+
+/** The cases in their own order, or failed first, then not run, then passed (each group keeps its order). */
+export function sortCases(cases: TestCase[], failedFirst: boolean): TestCase[] {
+  if (!failedFirst) return cases;
+  return [...cases].sort((a, b) => RANK[a.status] - RANK[b.status]);
+}
+
+/** One row per case; they open to the criterion, steps, expected result, reason and evidence. */
+export function CaseList({
+  cases,
+  failedFirst = false,
+}: {
+  cases: TestCase[];
+  failedFirst?: boolean;
+}) {
+  if (cases.length === 0) return <p className="text-muted-foreground">No cases yet.</p>;
+  return (
+    <ul className="flex flex-col gap-1.5">
+      {sortCases(cases, failedFirst).map((c) => (
+        <CaseRow key={c.id} c={c} />
+      ))}
+    </ul>
+  );
+}
+
 /**
  * The task's test cases (QA's `test-cases.json`): the counts as badges, one row per case that opens to its criterion, steps,
  * expected result, reason and the evidence the runner captured (screenshots, command output). Shown once a task has the file.
+ * While a run goes it starts with "QA is running: 12 of 54" and, on the Mac app, a Watch button for the live view (`taskId`
+ * is the task folder's name).
  */
-export function TestCasesSection({ testCases }: { testCases: TaskTestCases }) {
+export function TestCasesSection({
+  testCases,
+  taskId,
+}: {
+  testCases: TaskTestCases;
+  taskId?: string;
+}) {
   if ('error' in testCases) {
     return (
       <section aria-label="Test cases" className="flex flex-col gap-1 border-t pt-2 text-xs">
@@ -180,9 +218,30 @@ export function TestCasesSection({ testCases }: { testCases: TaskTestCases }) {
       </section>
     );
   }
-  const { counts, rounds, cases } = testCases;
+  const { counts, rounds, cases, run } = testCases;
+  const running = run?.state === 'running';
+  // The case QA is on counts as not run; it has its own badge.
+  const notRun = Math.max(0, counts.notRun - cases.filter((c) => c.status === 'running').length);
   return (
     <section aria-label="Test cases" className="flex flex-col gap-2 border-t pt-2 text-xs">
+      {run && running && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <p className="min-w-0 flex-1 text-sm font-medium">
+            QA is running: {run.done} of {run.total}
+          </p>
+          {taskId && isLocalBrowser() && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => reviewPanel.open({ kind: 'qa', taskId })}
+            >
+              <EyeIcon />
+              Watch
+            </Button>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-1.5">
         <h5 className="mr-1 text-sm font-semibold">Test cases</h5>
         <Badge variant="outline" className="text-stage-done">
@@ -192,7 +251,7 @@ export function TestCasesSection({ testCases }: { testCases: TaskTestCases }) {
           {counts.failed} failed
         </Badge>
         <Badge variant="outline" className="text-muted-foreground">
-          {counts.notRun} not run
+          {notRun} not run
         </Badge>
         {rounds > 0 && (
           <Badge variant="outline" className="text-muted-foreground">
@@ -201,15 +260,7 @@ export function TestCasesSection({ testCases }: { testCases: TaskTestCases }) {
         )}
       </div>
       {testCases.note && <p className="text-muted-foreground">{testCases.note}</p>}
-      {cases.length === 0 ? (
-        <p className="text-muted-foreground">No cases yet.</p>
-      ) : (
-        <ul className="flex flex-col gap-1.5">
-          {cases.map((c) => (
-            <CaseRow key={c.id} c={c} />
-          ))}
-        </ul>
-      )}
+      <CaseList cases={cases} />
     </section>
   );
 }

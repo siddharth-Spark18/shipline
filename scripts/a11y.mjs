@@ -1553,6 +1553,144 @@ function scenarios(ctx) {
     ],
   });
 
+  // Watching QA (4.2.0 plan 7). The runner's files are written by hand: test-cases.json with `lastRun`, the lock with this
+  // process's pid (a run that is alive) and the live folder with its state and picture.
+  const qaCases = (statuses) =>
+    ['Export the list as CSV', 'The Export button downloads the file', 'An empty list exports a header only'].map((title, i) => ({
+      id: `TC-${i + 1}`,
+      title,
+      criterion: 'The user can export the list as CSV',
+      type: i === 1 ? 'ui' : 'cli',
+      expected: 'The file has a header row',
+      run: i === 1 ? [{ step: 'goto', path: '/' }, { step: 'click', target: { role: 'button', name: 'Export' } }] : [{ step: 'command', command: 'node export.js' }],
+      status: statuses[i],
+      ...(statuses[i] === 'failed' ? { reason: 'click button "Export": Timed out waiting for the button' } : {}),
+      evidence: [],
+    }));
+  const writeQa = async (page, s, lastRun, statuses, live, { alive = true } = {}) => {
+    const liveDir = path.join(s.taskDir, '..', '..', 'ui', 'qa-live', path.basename(s.taskDir));
+    writeFileSync(path.join(s.taskDir, 'qa-run.lock'), JSON.stringify({ pid: alive ? process.pid : 2147483646, at: 'x' }));
+    rmSync(liveDir, { recursive: true, force: true });
+    if (live) {
+      mkdirSync(liveDir, { recursive: true });
+      if (live.frame) {
+        const p = await page.context().newPage();
+        await p.setViewportSize({ width: 1280, height: 800 });
+        await p.setContent('<body style="font:20px sans-serif;padding:40px"><h1>Export</h1><button style="font:inherit">Export</button><p>3 rows</p>');
+        writeFileSync(path.join(liveDir, 'frame.jpg'), await p.screenshot({ type: 'jpeg', quality: 60 }));
+        await p.close();
+      }
+      writeFileSync(path.join(liveDir, 'state.json'), JSON.stringify(live));
+    }
+    writeFileSync(path.join(s.taskDir, 'test-cases.json'), JSON.stringify({ version: 1, rounds: 0, lastRun, cases: qaCases(statuses) }));
+  };
+  const QA_GOING = { total: 3, done: 1, current: 'TC-2', passed: 1, failed: 0, notRun: 0, ended: null };
+  const QA_PAGE = {
+    phase: 'case',
+    caseId: 'TC-2',
+    title: 'The Export button downloads the file',
+    type: 'ui',
+    stepIndex: 1,
+    steps: [{ text: 'go to /', ok: true }, { text: 'click button "Export"', ok: null }],
+    command: null,
+    output: '',
+    frame: 3,
+  };
+  const watchQa = async (page, s) => {
+    await go(page, s, `#/chat/${s.chatId}`);
+    // The tab stays open between states (the side panel keeps its tabs per chat).
+    const tab = page.locator('[data-review-panel]').getByRole('tab', { name: /^QA/ });
+    const watch = page.getByRole('button', { name: 'Watch', exact: true }).first();
+    await tab.or(watch).first().waitFor({ timeout: 15_000 });
+    if (await tab.count()) await tab.click();
+    else await watch.click();
+  };
+  S.push({
+    name: 'watching QA',
+    env: { FAKE_CLAUDE_SCRIPT: 'a11y-plan-approval', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      const r = await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Add a CSV export', inCheckout: true });
+      s.chatId = r.id;
+      s.taskDir = await api.waitFor(async () => (await api('GET', `/api/repos/${s.repoId}/chats/${r.id}`)).chat.task_dir || null);
+    },
+    states: [
+      {
+        name: 'watching QA: the progress line, Watch and the Running badge in the task panel',
+        async run(page, s) {
+          await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], QA_PAGE);
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByText('QA is running: 1 of 3').first().waitFor({ timeout: 15_000 });
+          await page.getByText('Running', { exact: true }).first().waitFor();
+        },
+      },
+      {
+        name: 'watching QA: a page case, the picture and its steps',
+        async run(page, s) {
+          await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], QA_PAGE);
+          await watchQa(page, s);
+          const img = page.getByRole('img', { name: 'The page now: click button "Export"' });
+          await img.waitFor({ timeout: 15_000 });
+          if (!(await img.evaluate((el) => el.complete && el.naturalWidth === 1280))) throw new Error('the picture did not load');
+        },
+      },
+      {
+        name: 'watching QA: a command case with its output',
+        async run(page, s) {
+          await writeQa(page, s, { ...QA_GOING, current: 'TC-1', done: 0, passed: 0 }, ['running', 'not-run', 'not-run'], {
+            ...QA_PAGE,
+            caseId: 'TC-1',
+            title: 'Export the list as CSV',
+            type: 'cli',
+            stepIndex: 0,
+            steps: [{ text: 'run node export.js', ok: null }],
+            command: 'node export.js',
+            output: Array.from({ length: 60 }, (_, i) => `row ${i + 1} exported`).join('\n'),
+            frame: 0,
+          });
+          await watchQa(page, s);
+          await page.getByText('row 60 exported').waitFor({ timeout: 15_000 });
+        },
+      },
+      {
+        name: 'watching QA: starting the app',
+        async run(page, s) {
+          await writeQa(page, s, { ...QA_GOING, current: null, done: 0, passed: 0 }, ['not-run', 'not-run', 'not-run'], {
+            ...QA_PAGE,
+            phase: 'starting',
+            caseId: null,
+            title: null,
+            type: null,
+            steps: [],
+            stepIndex: 0,
+            frame: 0,
+          });
+          await watchQa(page, s);
+          await page.getByText('Starting the app for QA...').waitFor({ timeout: 15_000 });
+        },
+      },
+      {
+        name: 'watching QA: the result, failed cases first (the run ended while watching)',
+        async run(page, s) {
+          await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], QA_PAGE);
+          await watchQa(page, s);
+          await page.getByRole('img', { name: /^The page now/ }).waitFor({ timeout: 15_000 });
+          await writeQa(page, s, { ...QA_GOING, done: 3, current: null, passed: 2, failed: 1, ended: 'finished' }, ['passed', 'failed', 'passed'], null);
+          await page.getByText('QA is done.').waitFor({ timeout: 15_000 });
+        },
+      },
+      {
+        name: 'watching QA: the run stopped before it finished',
+        async run(page, s) {
+          await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], QA_PAGE);
+          await watchQa(page, s);
+          await page.getByRole('img', { name: /^The page now/ }).waitFor({ timeout: 15_000 });
+          await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], null, { alive: false });
+          await page.getByText('The run stopped before it finished.').waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
+
   // The plan-approval chat: the task's documents written, then the fake claude asks the fixed plan question.
   const preparePlanChat = async (s, api) => {
     const r = await api('POST', `/api/repos/${s.repoId}/chats`, {
@@ -3388,6 +3526,48 @@ function scenarios(ctx) {
           await widen(page, 1024);
           await go(page, s, '#/usage?range=7d&group=task');
           await page.getByRole('region', { name: 'Totals' }).waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
+
+  // The "Commands for this project" card (4.2.0 plan 7): an app repo's chat asks for it over the relay, as propose_commands does.
+  S.push({
+    name: 'the command card',
+    desktop: true,
+    env: { FAKE_CLAUDE_SCRIPT: 'hang', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      await api('POST', '/api/preferences', { onboardingCompleted: true });
+      s.cardRepo = (await api('POST', '/api/projects/open', { dir: makeProject('card-app'), mode: 'machine' })).repoId;
+      s.chatId = (await api('POST', `/api/repos/${s.cardRepo}/chats`, { message: 'Start the project', inCheckout: true })).id;
+      const mcp = path.join(storeFolder(s, 'card-app'), 'ui', `mcp-${s.chatId}.json`);
+      await api.waitFor(async () => existsSync(mcp));
+      const { env } = JSON.parse(readFileSync(mcp, 'utf8')).mcpServers.shipline_ui;
+      // Held until the card is answered or the server stops.
+      fetch(env.SHIPLINE_UI_COMMANDS_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-shipline-relay': env.SHIPLINE_UI_RELAY_SECRET },
+        body: JSON.stringify({ test: 'node --test', dev: 'node src/server.js', qa: 'HOME="$(mktemp -d)" node src/server.js', reason: 'This project has no commands yet, and QA needs its own copy of the app with test data.' }),
+      }).catch(() => {});
+      await sleep(500);
+    },
+    states: [
+      {
+        name: 'the command card: three commands to save',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByText('Commands for this project').first().waitFor({ timeout: 15_000 });
+        },
+      },
+      {
+        name: 'the command card: a refused QA command',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByLabel('QA', { exact: true }).fill('npm install x && npm start');
+          await page.getByRole('button', { name: 'Save', exact: true }).click();
+          await page.getByText(/guardrails would stop QA/).waitFor({ timeout: 15_000 });
         },
       },
     ],

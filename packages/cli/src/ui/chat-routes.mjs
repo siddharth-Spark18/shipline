@@ -30,6 +30,7 @@ import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTaskOutput } from './background-tasks.mjs';
 import { readTranscriptImage } from './transcript.mjs';
 import { setScratchTitle } from './scratch-chats.mjs';
+import { routes as qaLiveRoutes } from './qa-live.mjs';
 
 // What the Address them button sends to the chat.
 export const ADDRESS_MESSAGE = 'Address the new PR feedback';
@@ -793,5 +794,7 @@ export function routes(app) {
         return { ok: true };
       },
     },
+    // The live view of a QA run (laptop only).
+    ...qaLiveRoutes(app, requireChat),
   ];
 }

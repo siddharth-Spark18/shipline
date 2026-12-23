@@ -10,6 +10,9 @@ commands:
   build: ""
   # Starts the app from Shipline's Preview tab (npm run dev). `check` never runs it.
   dev: ""
+  # Optional. Starts a separate copy of the app for QA, for example with test data. Empty: QA uses the app in Preview.
+  # It isolates the app QA opens, not the other command cases (those run in your normal environment).
+  qa: ""
 
 # Where a task's plan and wireframes are written: docs/plans/<task>.md and docs/plans/<task>.wireframes.html, committed
 # with the PR. A folder inside the repo (no .., no .git/ or .shipline/), or false to keep them in the task folder under

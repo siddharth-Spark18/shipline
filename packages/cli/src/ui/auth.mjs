@@ -13,10 +13,12 @@ export function safeEqual(a, b) {
 
 // The permission relay (a Node process spawned by claude) and the CLI's handoff calls: no cookie, never an Origin.
 // Both are per repo or per machine, and laptop-only. A folderless chat's relay also posts request_project calls to
-// /api/repos/chat-<id>/project/request, and an app repo's relay commit_workflow calls to /api/repos/<id>/workflow-export/request,
-// with the same per-spawn secret (checked by its handler in prompts.mjs).
+// /api/repos/chat-<id>/project/request, and an app repo's relay commit_workflow calls to /api/repos/<id>/workflow-export/request
+// and propose_commands calls to /api/repos/<id>/commands/request, with the same per-spawn secret (checked by its handler in prompts.mjs).
 export const isRelayPath = (pathname) =>
-  /^\/api\/repos\/[^/]+\/(relay|project\/request|workflow-export\/request)$/.test(pathname);
+  /^\/api\/repos\/[^/]+\/(relay|project\/request|workflow-export\/request|commands\/request)$/.test(
+    pathname,
+  );
 export const isHandoffPath = (pathname) =>
   pathname === '/api/handoff' || pathname === '/api/handoff/ping';
 

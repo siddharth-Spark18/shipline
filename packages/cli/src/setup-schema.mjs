@@ -27,7 +27,7 @@ export function lineBreakErrors(value, p, out) {
 export const KNOWN_FIELDS = {
   config: {
     top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir', 'steps'],
-    commands: ['test', 'lint', 'build', 'dev'],
+    commands: ['test', 'lint', 'build', 'dev', 'qa'],
     rails: ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'],
     rails_commands: ['deploy', 'migrate', 'install_packages'],
     scope_check: ['enabled', 'sensitive_extra'],
@@ -89,6 +89,8 @@ export function validateConfig(model, { skills = null, rulesText = null } = {}) 
   } else if (isObj(model.commands)) {
     const dev = model.commands.dev;
     if (dev !== undefined && dev !== null && typeof dev !== 'string') out.push(err('commands.dev', 'must be a command (text)'));
+    const qa = model.commands.qa;
+    if (qa !== undefined && qa !== null && typeof qa !== 'string') out.push(err('commands.qa', 'must be a command (text)'));
   }
   if (model.stale_task_days !== undefined && model.stale_task_days !== null && model.stale_task_days !== '' && !(Number.isInteger(model.stale_task_days) && model.stale_task_days >= 1)) {
     out.push(err('stale_task_days', 'must be a whole number, 1 or more'));

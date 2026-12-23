@@ -51,6 +51,7 @@ import type {
   PreviewResponse,
   PickedControls,
   PromptAnswer,
+  QaLiveState,
   PrFollowup,
   QueueResponse,
   RemoteInfo,
@@ -535,6 +536,17 @@ export const api = {
       'GET',
       `/api/chats/${encodeURIComponent(id)}/background/${encodeURIComponent(taskId)}/output?since=${since}`,
     ),
+  /** The live view of a QA run: the run's progress and what the runner last wrote. Mac only (a phone gets 403). */
+  qaLive: (id: string, task: string) =>
+    repoRequest<QaLiveState>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/qa-live/${encodeURIComponent(task)}`,
+    ),
+  /** The latest picture of a QA run; `n` is the state's `frame` number (it only avoids the browser's cache). */
+  qaLiveFrameUrl: (id: string, task: string, n: number) =>
+    repoPath(
+      `/api/chats/${encodeURIComponent(id)}/qa-live/${encodeURIComponent(task)}/frame?n=${n}`,
+    ),
   /** One folder of the checkout: folders first, then files. `dir` is repo-relative ('' is the root). */
   filesTree: (dir: string) =>
     repoRequest<FilesTree>('GET', `/api/files/tree?dir=${encodeURIComponent(dir)}`),
@@ -684,6 +696,11 @@ export const api = {
       `/api/chats/${encodeURIComponent(id)}/continue`,
       sendQueued ? { sendQueued: true } : undefined,
     ),
+  /** The commands card: Save (Mac only) or Not now. A refused value answers 400 `bad-command` with `{ field, message }` in `details`. */
+  answerCommands: (
+    promptId: string,
+    body: { action: 'save'; commands: Partial<MachineCommands> } | { action: 'decline' },
+  ) => repoRequest<{ ok: true }>('POST', '/api/commands/answer', { promptId, ...body }),
   answerPrompt: (id: string, answer: PromptAnswer) =>
     repoRequest<{ ok: true }>('POST', `/api/prompts/${encodeURIComponent(id)}`, answer),
   /** The header's "Make this a project": opens the "Create a project" card of the folderless chat on screen. */

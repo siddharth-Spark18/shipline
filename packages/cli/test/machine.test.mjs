@@ -28,6 +28,7 @@ import {
   renderMachineText as renderMachineTextOf,
   renderSettings,
   renderSystemPrompt,
+  commandProblem,
   setMachineCommands,
   terminalApplied,
   touchMachineRepo,
@@ -207,6 +208,31 @@ describe('the machine setup', { skip }, () => {
     d = readMachineData(repo);
     assert.equal(d.commandsEdited, false);
     assert.notEqual(d.commands.test, 'make check');
+  });
+
+  test('commands.qa: saving only it leaves detection on, and a later detection and "Detect again" keep it', () => {
+    setMachineCommands(repo, { commands: { qa: 'node qa-server.js' } });
+    let d = readMachineData(repo);
+    assert.equal(d.commandsEdited, false, 'the other commands are still detected');
+    refreshMachineData(repo);
+    assert.equal(readMachineData(repo).commands.qa, 'node qa-server.js');
+    setMachineCommands(repo, { commands: { test: 'make check' } });
+    setMachineCommands(repo, { redetect: true });
+    d = readMachineData(repo);
+    assert.equal(d.commandsEdited, false);
+    assert.equal(d.commands.qa, 'node qa-server.js');
+    setMachineCommands(repo, { commands: { qa: '' } });
+    assert.equal(readMachineData(repo).commands.qa, '');
+  });
+
+  test('commandProblem: one line, at most 500 characters, no control characters; the QA command must pass the guardrails', () => {
+    for (const ok of ['PORT=4000 node src/server.js', 'HOME="$(mktemp -d)" node src/server.js', '', '  ']) assert.equal(commandProblem(repo, 'qa', ok), null, ok);
+    assert.match(commandProblem(repo, 'test', 'a\nb'), /one line/);
+    assert.match(commandProblem(repo, 'test', 'a\u0007b'), /control characters/);
+    assert.match(commandProblem(repo, 'test', 'x'.repeat(501)), /longer than 500/);
+    assert.match(commandProblem(repo, 'test', 5), /text/);
+    assert.match(commandProblem(repo, 'qa', 'npm install left-pad && npm start'), /guardrails would stop QA/);
+    assert.equal(commandProblem(repo, 'test', 'npm install left-pad && npm test'), null, 'only the QA command starts on its own');
   });
 
   test('the terminal toggle: plan writes nothing; apply adds the hooks, rule, marketplace and plugin; remove takes exactly those out', () => {

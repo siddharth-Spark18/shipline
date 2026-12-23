@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { isDesktop } from '@/lib/desktop';
 import type { DevCommandNeeded, PromptEvent } from '@/lib/types';
+import { CommandsCard } from '@/pages/chat/commands-card';
 import { DevCommandCard } from '@/pages/chat/dev-command-card';
 import {
   Countdown,
@@ -209,6 +210,7 @@ export function DecisionDock({
   const questions = current.tool === 'AskUserQuestion' ? parseQuestions(current.input) : null;
   const isProject = current.kind === 'project';
   const isWorkflow = current.kind === 'workflow-export';
+  const isCommands = current.kind === 'commands';
   return (
     // One card joined to the composer: the dev-command card (when Claude also asked for the dev server) sits above the
     // waiting prompt inside the same border, so two cards never stack with clashing corners.
@@ -225,9 +227,11 @@ export function DecisionDock({
             ? 'Create a project: this chat needs a folder to work with files.'
             : isWorkflow
               ? 'Commit the workflow: Claude wants to add the Shipline workflow to this repo through a pull request.'
-              : questions
-                ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
-                : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
+              : isCommands
+                ? 'Commands for this project: Claude suggests commands to save. Edit them, then Save or Not now.'
+                : questions
+                  ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
+                  : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
         </div>
         {isProject ? (
           <ProjectCard key={current.id} prompt={current} chatTitle={chatTitle} counter={counter} />
@@ -239,6 +243,8 @@ export function DecisionDock({
             repoName={projectName}
             onReview={onReviewWorkflow}
           />
+        ) : isCommands ? (
+          <CommandsCard key={current.id} prompt={current} counter={counter} />
         ) : questions ? (
           <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />
         ) : (

@@ -608,7 +608,38 @@ export interface TaskChecks {
   } | null;
 }
 
-export type TestCaseStatus = 'passed' | 'failed' | 'not-run';
+/** `running`: the case QA is on now (only while the run is alive; it counts as not run). */
+export type TestCaseStatus = 'passed' | 'failed' | 'not-run' | 'running';
+
+/** This run's own progress (`lastRun` of test-cases.json): `interrupted` is a run that was killed before it ended. */
+export interface TestRun {
+  state: 'running' | 'finished' | 'interrupted';
+  total: number;
+  done: number;
+  /** The id of the case QA is on, or null. */
+  current: string | null;
+  passed: number;
+  failed: number;
+  notRun: number;
+}
+
+/** GET .../chats/:id/qa-live/:task: the run, and what the runner last wrote for the live view (null: nothing yet). */
+export interface QaLiveState {
+  run: TestRun | null;
+  live: {
+    /** `starting`: the QA copy of the app is starting. */
+    phase: 'starting' | 'case';
+    caseId: string | null;
+    title: string | null;
+    type: string | null;
+    stepIndex: number;
+    steps: { text: string; ok: boolean | null }[];
+    command: string | null;
+    output: string;
+    /** Grows with each picture; 0: none yet. */
+    frame: number;
+  } | null;
+}
 
 /** One piece of evidence of a test case, recorded by the QA runner. A screenshot's `path` is absolute, inside the task folder. */
 export type TestCaseEvidence =
@@ -637,6 +668,8 @@ export type TaskTestCases =
       rounds: number;
       note: string;
       counts: { passed: number; failed: number; notRun: number };
+      /** The run in progress or the last one; null (or absent in an older workflow) when there is none. */
+      run?: TestRun | null;
       adjusted: { id: string; field: string; from: string; to: string }[];
       cases: TestCase[];
     }
@@ -1266,9 +1299,10 @@ export interface PromptEvent extends Partial<RepoTagged> {
   /**
    * 'project': a "Create a project" card of a folderless chat (`input` is { name, reason }). `offer` is true when the header
    * button opened it, so no Claude call waits on it. 'workflow-export': a "Commit the workflow" card of an app repo chat (Claude
-   * called `commit_workflow`; its dialog is the preview). Absent on a permission or question prompt.
+   * called `commit_workflow`; its dialog is the preview). 'commands': a "Commands for this project" card (Claude called
+   * `propose_commands`; `input` is { reason, commands, current }). Absent on a permission or question prompt.
    */
-  kind?: 'project' | 'workflow-export';
+  kind?: 'project' | 'workflow-export' | 'commands';
   offer?: boolean;
 }
 
@@ -1783,7 +1817,14 @@ export type MachineSettingsEntry =
   | { kind: 'rules'; text: string; baseHash: string | null };
 
 /** The commands of a machine project (a subset of config.yml's `commands`). */
-export type MachineCommands = Record<'test' | 'lint' | 'build' | 'dev', string>;
+export type MachineCommands = Record<'test' | 'lint' | 'build' | 'dev' | 'qa', string>;
+
+/** The commands card's `input`: what Claude proposed, and what is saved now (all five keys). */
+export interface CommandsProposal {
+  reason: string;
+  commands: Partial<MachineCommands>;
+  current: MachineCommands;
+}
 
 /** GET /api/projects/:repoId/machine. */
 export interface MachineRepo {

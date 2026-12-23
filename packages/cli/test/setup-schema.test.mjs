@@ -64,7 +64,7 @@ describe('known fields and layout', () => {
     assert.deepEqual(KNOWN_FIELDS.config.rails, RAIL_IDS);
     assert.deepEqual(KNOWN_FIELDS.config.rails_commands, ['deploy', 'migrate', 'install_packages']);
     assert.deepEqual(KNOWN_FIELDS.config.scope_check, ['enabled', 'sensitive_extra']);
-    assert.deepEqual(KNOWN_FIELDS.config.commands, ['test', 'lint', 'build', 'dev']);
+    assert.deepEqual(KNOWN_FIELDS.config.commands, ['test', 'lint', 'build', 'dev', 'qa']);
     assert.deepEqual(RAIL_LEVELS, ['deny', 'ask', 'off']);
   });
 

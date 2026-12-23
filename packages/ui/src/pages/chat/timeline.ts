@@ -110,6 +110,7 @@ export function mcpServerLabel(toolName: string): string {
 const SHIPLINE_TOOL_LABELS: Record<string, string> = {
   mcp__shipline_ui__request_project: 'Asked to create a project',
   mcp__shipline_ui__commit_workflow: 'Asked to commit the workflow',
+  mcp__shipline_ui__propose_commands: 'Suggested commands for the project',
 };
 
 const spaced = (s: string) => s.replace(/[_-]+/g, ' ').trim();

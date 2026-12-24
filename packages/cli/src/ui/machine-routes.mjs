@@ -2,11 +2,12 @@
 // own commands and terminal toggle. All are server-wide (not under /api/repos/:id) and
 // use the normal session auth. Node 22+, no dependencies.
 import crypto from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import {
   LOCAL_SETTINGS,
   applyTerminal,
+  commandProblem,
   detectedCommands,
   ensureMachineSetup,
   machinePaths,
@@ -17,10 +18,14 @@ import {
   terminalApplied,
   writeMachineRules,
 } from '../machine.mjs';
+import { MODEL_DEFAULTS } from '../../templates/shipline/bin/lib.mjs';
 import { agentDescription, shippedAgents, shippedSkills } from '../install.mjs';
+import { readRegistry } from '../registry.mjs';
+import { canReadFiles, personalLists, projectLists, readTools } from './agents-skills.mjs';
+import { TEMPLATES } from '../hashes.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { textDiff } from './git.mjs';
-import { HttpError } from './http.mjs';
+import { HttpError, laptopOnly } from './http.mjs';
 import { loadRepoLib, MACHINE } from './repo.mjs';
 import { loadFile, preview as previewConfig, save as saveConfig } from './setup.mjs';
 
@@ -62,7 +67,17 @@ export function routes(app) {
 
   const rulesOf = () => {
     const raw = readText(machinePaths().rules);
-    return { kind: 'rules', raw, hash: raw === null ? null : sha256(raw) };
+    return { kind: 'rules', raw, hash: raw === null ? null : sha256(raw), notice: noticeOf() };
+  };
+
+  // Set while rules-notice.json exists: 4.2.0 merged its new step rules into the user's edited rules.md.
+  const noticeOf = () => {
+    try {
+      const n = JSON.parse(readFileSync(machinePaths().rulesNotice, 'utf8'));
+      return isObj(n) && typeof n.version === 'string' ? { version: n.version } : null;
+    } catch {
+      return null;
+    }
   };
 
   // GET /api/machine/settings
@@ -102,7 +117,10 @@ export function routes(app) {
     const files = [];
     if (parts.config.length) {
       const sApp = await settingsApp();
-      files.push(...(await previewConfig(sApp, { files: parts.config })).files);
+      files.push(
+        ...(await previewConfig(sApp, { files: parts.config }, { rulesText: rulesTextFor(parts) }))
+          .files,
+      );
     }
     if (parts.rules) {
       const r = prepareRules(parts.rules);
@@ -122,8 +140,20 @@ export function routes(app) {
     return { files };
   }
 
+  // The rules.md the config is validated against: the draft saved with it, else the saved file.
+  function rulesTextFor(parts) {
+    return parts.rules && typeof parts.rules.text === 'string'
+      ? parts.rules.text
+      : readText(machinePaths().rules);
+  }
+
   // PUT /api/machine/settings: the hashes are all checked before the first write.
   async function saveSettings(body) {
+    // dismissNotice: true removes the rules notice; the other fields are then optional.
+    if (isObj(body) && body.dismissNotice === true) {
+      rmSync(machinePaths().rulesNotice, { force: true });
+      if (!Array.isArray(body.files) || body.files.length === 0) return { written: [] };
+    }
     const parts = split(body);
     let rules = null;
     if (parts.rules) {
@@ -141,7 +171,10 @@ export function routes(app) {
     const written = [];
     if (parts.config.length) {
       const sApp = await settingsApp();
-      written.push(...(await saveConfig(sApp, { files: parts.config })).written);
+      written.push(
+        ...(await saveConfig(sApp, { files: parts.config }, { rulesText: rulesTextFor(parts) }))
+          .written,
+      );
     }
     if (rules && rules.text !== rules.current) {
       writeMachineRules(rules.text);
@@ -149,6 +182,38 @@ export function routes(app) {
       app.serverLogger.log('save', { kind: 'rules', file: 'machine/rules.md' });
     }
     return { written };
+  }
+
+  // GET /api/machine/agents: Shipline's agents and skills, the personal ones (~/.claude) and each registered project's own,
+  // for the pickers of Settings > Workflow > Steps, and the default model of each use of Shipline's agents. Names, descriptions,
+  // an agent's tool names (null: no `tools:` line) and whether an item is a link; never file text.
+  function agentsAndSkills() {
+    const shipped = shippedAgents();
+    const seen = new Set();
+    const projects = [];
+    const entries = [...readRegistry().projects, ...readMachineRepos()];
+    for (const e of entries) {
+      if (!isObj(e) || typeof e.id !== 'string' || typeof e.root !== 'string' || seen.has(e.id))
+        continue;
+      seen.add(e.id);
+      if (e.worktreeOf || e.chatWorktree || !existsSync(e.root)) continue;
+      const lists = projectLists(e.root, shipped);
+      if (lists.agents.length || lists.skills.length)
+        projects.push({ id: e.id, name: path.basename(e.root), ...lists });
+    }
+    return {
+      agents: shipped.map((name) => {
+        const tools = readTools(path.join(TEMPLATES, 'claude', 'agents', `${name}.md`));
+        return { name, description: agentDescription(name), tools, canRead: canReadFiles(tools) };
+      }),
+      // The model Shipline's own agent of each use runs on unless Steps says otherwise (the Steps tab keeps no copy).
+      modelDefaults: { ...MODEL_DEFAULTS },
+      skills: shippedSkills(),
+      personal: personalLists(),
+      projects,
+      // Delete moves to the Trash, which only the desktop app can ask for (server.mjs's `trash` option).
+      canDelete: typeof app.trash === 'function',
+    };
   }
 
   // ---------- a machine project ----------
@@ -202,6 +267,11 @@ export function routes(app) {
       if (!isObj(body.commands)) throw badRequest('commands must be an object');
       for (const [k, v] of Object.entries(body.commands))
         if (typeof v !== 'string') throw badRequest(`commands.${k} must be a string`);
+      // The QA command is the one that must pass the guardrails' check: it runs on its own when QA starts.
+      if (typeof body.commands.qa === 'string') {
+        const message = commandProblem(entry.root, 'qa', body.commands.qa);
+        if (message) throw new HttpError(400, 'bad-command', message, { field: 'qa', message });
+      }
       setMachineCommands(entry.root, { commands: body.commands });
     }
     reloaded(entry);
@@ -245,10 +315,7 @@ export function routes(app) {
     {
       method: 'GET',
       path: '/api/machine/agents',
-      handler: () => ({
-        agents: shippedAgents().map((name) => ({ name, description: agentDescription(name) })),
-        skills: shippedSkills(),
-      }),
+      handler: () => agentsAndSkills(),
     },
     {
       method: 'POST',
@@ -264,7 +331,11 @@ export function routes(app) {
     {
       method: 'PUT',
       path: '/api/projects/:repoId/machine/commands',
-      handler: ({ params, body }) => putCommands(machineProject(params.repoId), body),
+      handler: ({ params, body, who }) => {
+        // A saved command runs on this computer: only the person at it may save one.
+        laptopOnly(who);
+        return putCommands(machineProject(params.repoId), body);
+      },
     },
     {
       method: 'PUT',

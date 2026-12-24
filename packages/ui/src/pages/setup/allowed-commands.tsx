@@ -42,7 +42,7 @@ export function AllowedCommands({ bare = false }: { bare?: boolean } = {}) {
   const rules = allowed.data?.rules ?? [];
   return (
     <section
-      className="flex max-w-4xl flex-col gap-3"
+      className="flex flex-col gap-3"
       aria-labelledby={bare ? undefined : 'allowed-title'}
       aria-label={bare ? 'Allowed commands' : undefined}
     >

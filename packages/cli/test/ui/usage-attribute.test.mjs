@@ -1,12 +1,12 @@
 // Attribution of requests to tasks and steps (src/ui/usage/attribute.mjs, and through the report): the step log, one session
 // across two tasks, the request that started a task, the older-task fallback and the "No task" bucket. Node 20+.
 import { test, describe, before, after } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { branchAt, makeAttributor, readTasks } from '../../src/ui/usage/attribute.mjs';
 import { createUsageIndex, listRepos, loadAll } from '../../src/ui/usage/index.mjs';
-import { explore, prepare } from '../../src/ui/usage/report.mjs';
+import { explore, prepare, taskSummary } from '../../src/ui/usage/report.mjs';
 import { loadRepoLib } from '../../src/ui/repo.mjs';
 import { finishTaskFromUi } from '../../src/ui/tasks.mjs';
 import { stage, storeOf } from '../helpers.mjs';
@@ -157,5 +157,98 @@ describe('a finish done by the UI server', () => {
     assert.deepEqual(m.sessions, [session], 'the null session is not listed');
     assert.equal(m.complete, true);
   });
+
+  test('a task whose path ends at Commit & PR (PR follow-up off) is logged as finished at its last step, not at followup', async () => {
+    const session = 'ui-finish-session-2';
+    assert.equal(stage(env.dir, ['start', '--title', 'finish without followup'], session).code, 0);
+    const taskDir = path.join(storeOf(env.dir), 'tasks', 'finish-without-followup');
+    const file = path.join(taskDir, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    manifest.steps = manifest.steps.filter((x) => x.id !== 'followup');
+    writeFileSync(file, JSON.stringify(manifest, null, 2));
+    const lib = await loadRepoLib(env.root);
+    assert.equal(finishTaskFromUi({ id: env.repoId, repo: { root: env.root, lib } }, taskDir), true);
+    const m = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(m.step_log.at(-1).step, 'pr');
+    assert.equal(m.complete, true);
+  });
 });
 
+
+describe('the six-step path (4.2.0)', () => {
+  test('a version 3 task is attributed; a version 2 (nine-step) task is read as version 3 and its explore, test and review log entries fold into plan, build and verify', () => {
+    const S3 = 'six-session';
+    env.task('six-steps', {
+      sessions: [S3],
+      step_log: [entry('understand', '2026-12-02T09:00:00.000Z', 'start', S3), entry('plan', '2026-12-02T09:10:00.000Z', 'step', S3), entry('verify', '2026-12-02T09:50:00.000Z', 'step', S3), entry('verify', '2026-12-02T10:30:00.000Z', 'finish', S3)],
+    });
+    const S2 = 'nine-session';
+    const dir = env.task('nine-steps', {
+      sessions: [S2],
+      step_log: [
+        entry('understand', '2026-12-03T09:00:00.000Z', 'start', S2),
+        entry('explore', '2026-12-03T09:10:00.000Z', 'step', S2),
+        entry('test', '2026-12-03T09:40:00.000Z', 'step', S2),
+        entry('review', '2026-12-03T09:50:00.000Z', 'step', S2),
+        entry('review', '2026-12-03T10:30:00.000Z', 'finish', S2),
+      ],
+    });
+    // Make the second one a manifest written by 4.1.0: version 2, nine steps.
+    const file = path.join(dir, 'manifest.json');
+    const m = JSON.parse(readFileSync(file, 'utf8'));
+    m.version = 2;
+    m.steps = ['understand', 'explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup'].map((id, i) => ({ id, status: i === 0 ? 'current' : 'pending', updated: m.task.created }));
+    writeFileSync(file, JSON.stringify(m));
+    const attribute = attributor();
+    const day = (d, t) => Date.parse(`2026-12-0${d}T${t}.000Z`);
+    assert.equal(attribute(S3, day(2, '09:20:00')).step, 'plan');
+    assert.equal(attribute(S2, day(3, '09:20:00')).step, 'plan', 'explore is part of plan');
+    assert.equal(attribute(S2, day(3, '09:45:00')).step, 'build', 'test is part of build');
+    assert.equal(attribute(S2, day(3, '09:55:00')).step, 'verify', 'review is part of verify');
+    assert.ok(readTasks(env.root).some((t) => t.slug === 'nine-steps'));
+  });
+});
+
+describe('a task with custom steps', () => {
+  const A = 'aaaaaaaa-0000-4000-8000-0000000000c1';
+  const B = 'aaaaaaaa-0000-4000-8000-0000000000c2';
+  const steps = ['understand', 'plan', 'design-review', 'build', 'verify', 'pr', 'followup'].map((id, i) => ({
+    id,
+    name: id === 'design-review' ? 'Design review' : id === 'pr' ? 'Commit & PR' : id === 'followup' ? 'PR follow-up' : id[0].toUpperCase() + id.slice(1),
+    status: 'pending',
+    updated: '2026-12-01T09:00:00.000Z',
+    mode: 'run',
+    ...(id === 'design-review' ? { custom: true } : {}),
+    ...(i === 0 ? { status: 'current' } : {}),
+  }));
+
+  test('readTasks carries the task\'s own step order and names', () => {
+    env.task('custom-task', { sessions: [A], steps, step_log: [entry('understand', '2026-12-01T12:59:00.000Z', 'start', A)] });
+    const t = readTasks(env.root).find((x) => x.slug === 'custom-task');
+    assert.deepEqual(t.stepOrder, ['understand', 'plan', 'design-review', 'build', 'verify', 'pr', 'followup']);
+    assert.equal(t.stepNames['design-review'], 'Design review');
+    assert.equal(t.stepNames.pr, 'Commit & PR');
+  });
+
+  test('the task summary lists its steps in the task\'s own order, with their names (a custom step is not last)', async () => {
+    env.task('custom-task', {
+      sessions: [A, B],
+      steps,
+      step_log: [
+        entry('understand', '2026-12-01T12:59:00.000Z', 'start', A),
+        entry('design-review', '2026-12-01T13:00:01.000Z', 'step', A),
+        entry('build', '2026-12-01T13:09:00.000Z', 'step', A),
+      ],
+    });
+    // The same fixture twice (the second ten minutes later), each with its own request id (an id is counted once across all files).
+    const fileA = env.install('subagent-main', A);
+    writeFileSync(fileA, readFileSync(fileA, 'utf8').replaceAll('mreq_1', 'mreq_c1'));
+    const fileB = env.install('subagent-main', B, { shiftToNow: 10 * 60 * 1000 });
+    writeFileSync(fileB, readFileSync(fileB, 'utf8').replaceAll('mreq_1', 'mreq_c2'));
+    await createUsageIndex().refresh();
+    const prep = prepare({ repos: listRepos(), sessions: loadAll() });
+    const sum = taskSummary(prep, env.repoId, 'custom-task');
+    assert.deepEqual(sum.steps.map((s) => [s.step, s.name]), [['design-review', 'Design review'], ['build', 'Build']]);
+    assert.deepEqual(sum.byStep.map((r) => r.label).sort(), ['Build', 'Design review']);
+  });
+});

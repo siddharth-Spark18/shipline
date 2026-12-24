@@ -7,19 +7,7 @@ import {
 } from '@/components/sidebar-chat-row';
 import { useAllChats, useFolderlessChats } from '@/lib/queries';
 import { chatHash } from '@/lib/routes';
-
-/** "now", "5m", "2h", "yesterday", "3d": how long ago, as short as it goes. */
-export function relativeTime(iso: string | null, now = Date.now()): string {
-  const t = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(t)) return '';
-  const min = Math.max(0, Math.floor((now - t) / 60_000));
-  if (min < 1) return 'now';
-  if (min < 60) return `${min}m`;
-  const h = Math.floor(min / 60);
-  if (h < 24) return `${h}h`;
-  const d = Math.floor(h / 24);
-  return d === 1 ? 'yesterday' : `${d}d`;
-}
+import { relativeTime } from '@/lib/time';
 
 const stamp = (r: ChatRowData) => (r.updatedAt ? Date.parse(r.updatedAt) || 0 : 0);
 

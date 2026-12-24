@@ -1,6 +1,6 @@
-// Shipline 1.0 (docs/plans/shipline-1.0.md), items 4-7: the strict command line (help, version, -y, --dir, exit 2 on
-// unknown options, positional arguments or commands), `init --dry-run` without a terminal, init's warnings (no git, a
-// detected tool not on PATH) and its file count. Runs the real bin (children have no terminal). Node 18+.
+// `init --dry-run` without a terminal, init's warnings (no git, a detected tool not on PATH), its file count and the
+// message in an already-set-up repo. Runs init through the dev entry (scripts/dev-cli.mjs; children have no terminal).
+// The command-line handling of the old `shipline` command is gone with it. Node 18+.
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,9 +8,6 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { BIN, CLI_ROOT, git, makeRepo, removeDir, run, storeOf, tmpDir } from './helpers.mjs';
 import { toolOnPath } from '../src/detect-commands.mjs';
-import { createUsageIndex, listRepos, loadAll } from '../src/ui/usage/index.mjs';
-import { explore, prepare } from '../src/ui/usage/report.mjs';
-import { SESSIONS, installExplorer, useUsageEnv } from './ui/usage-helpers.mjs';
 
 const VERSION = JSON.parse(readFileSync(path.join(CLI_ROOT, 'package.json'), 'utf8')).version;
 const dirs = [];
@@ -37,130 +34,6 @@ function files(dir) {
   return out.sort();
 }
 
-describe('help and version', () => {
-  test('--help, -h, `help` and no arguments print the usage and exit 0', () => {
-    for (const args of [['--help'], ['-h'], ['help'], []]) {
-      const r = cli(args);
-      assert.equal(r.code, 0, args.join(' '));
-      assert.match(r.stdout, /^shipline - repo-installed Claude Code workflow\n/, args.join(' '));
-      assert.match(r.stdout, /-v, --version {3}Print the version/);
-      assert.equal(r.stderr, '');
-    }
-  });
-
-  test('each command\'s --help / -h prints that command\'s usage, exit 0, and runs nothing', () => {
-    const dir = fresh('shipline-cli-help-');
-    for (const c of ['init', 'upgrade', 'uninstall', 'ui']) {
-      for (const h of ['--help', '-h']) {
-        const r = cli([c, h], dir);
-        assert.equal(r.code, 0, `${c} ${h}`);
-        const dirArg = c === 'upgrade' ? '[--dir <path> | --all]' : '[--dir <path>]';
-        assert.ok(r.stdout.startsWith(`Usage: npx @forgeyard/shipline ${c} ${dirArg}`), r.stdout);
-        assert.match(r.stdout, /--dir <path> {3}Target folder/);
-      }
-    }
-    // init's help: no questions, no --terminal.
-    const init = cli(['init', '--help'], dir);
-    assert.ok(init.stdout.startsWith('Usage: npx @forgeyard/shipline init [--dir <path>] [--dry-run]\n'), init.stdout);
-    assert.match(init.stdout, /It asks nothing/);
-    assert.match(init.stdout, /^ {2}-y, --yes {6}Accepted and does nothing/m);
-    assert.doesNotMatch(init.stdout, /--terminal/);
-    // init --help used to run init: nothing was written.
-    assert.deepEqual(readdirSync(dir), []);
-  });
-
-  test('--version and -v print the version, alone or after a command', () => {
-    for (const args of [['--version'], ['-v'], ['init', '--version'], ['upgrade', '-v'], ['uninstall', '--version']]) {
-      const r = cli(args);
-      assert.equal(r.code, 0, args.join(' '));
-      assert.equal(r.stdout, `${VERSION}\n`, args.join(' '));
-    }
-    assert.equal(VERSION, '4.1.0');
-  });
-});
-
-describe('usage errors exit 2 and write nothing', () => {
-  test('an unknown option, globally and per command', () => {
-    const dir = fresh('shipline-cli-bad-');
-    for (const [args, msg] of [
-      [['--bogus'], 'shipline: unknown option --bogus (see shipline --help)\n'],
-      [['init', '--bogus'], 'shipline: unknown option --bogus (see shipline init --help)\n'],
-      [['init', '--yes', '--force'], 'shipline: unknown option --force (see shipline init --help)\n'],
-      [['upgrade', '--terminal'], 'shipline: unknown option --terminal (see shipline upgrade --help)\n'],
-      [['upgrade', '--purge'], 'shipline: unknown option --purge (see shipline upgrade --help)\n'],
-      [['uninstall', '-f'], 'shipline: unknown option -f (see shipline uninstall --help)\n'],
-    ]) {
-      const r = cli(args, dir);
-      assert.equal(r.code, 2, args.join(' '));
-      assert.equal(r.stderr, msg, args.join(' '));
-      assert.equal(r.stdout, '');
-    }
-    assert.deepEqual(readdirSync(dir), []);
-  });
-
-  test('a bare folder argument is an error: use --dir', () => {
-    const dir = fresh('shipline-cli-pos-');
-    for (const c of ['init', 'upgrade', 'uninstall']) {
-      const r = cli([c, 'some/dir', '--yes'], dir);
-      assert.equal(r.code, 2, c);
-      assert.equal(r.stderr, 'shipline: unexpected argument some/dir (use --dir)\n', c);
-    }
-    // `upgrade -y` once targeted a folder named "-y"; now it is --yes, and a positional after it is still an error.
-    const y = cli(['init', '-y', '.'], dir);
-    assert.equal(y.code, 2);
-    assert.equal(y.stderr, 'shipline: unexpected argument . (use --dir)\n');
-    assert.deepEqual(readdirSync(dir), []);
-  });
-
-  test('--dir without a path', () => {
-    for (const args of [['init', '--dir'], ['init', '--dir='], ['upgrade', '--yes', '--dir']]) {
-      const r = cli(args);
-      assert.equal(r.code, 2, args.join(' '));
-      assert.match(r.stderr, /^shipline: --dir needs a path \(see shipline (init|upgrade) --help\)\n$/, args.join(' '));
-    }
-  });
-
-  test('an unknown command prints the help on stdout and exits 2', () => {
-    const r = cli(['instal']);
-    assert.equal(r.code, 2);
-    assert.equal(r.stderr, 'shipline: unknown command instal\n\n');
-    assert.match(r.stdout, /^shipline - repo-installed Claude Code workflow\n/);
-  });
-});
-
-describe('--dir and -y', () => {
-  test('init --dir <path> -y installs there, from any cwd; --dir=<path> works too', () => {
-    const cwd = fresh('shipline-cli-cwd-');
-    const a = fresh('shipline-cli-a-');
-    const b = fresh('shipline-cli-b-');
-    const r = cli(['init', '--dir', a, '-y'], cwd);
-    assert.equal(r.code, 0, r.stderr);
-    assert.ok(files(a).includes('.shipline/config.yml'));
-    const r2 = cli(['init', `--dir=${b}`, '--yes'], cwd);
-    assert.equal(r2.code, 0, r2.stderr);
-    assert.ok(files(b).includes('.shipline/bin/VERSION'));
-    assert.deepEqual(readdirSync(cwd), [], 'nothing in the cwd');
-  });
-
-  test('upgrade -y and uninstall -y take -y as --yes', () => {
-    const dir = makeRepo({ commitInit: true });
-    dirs.push(dir);
-    const u = cli(['upgrade', '-y', '--dir', dir], dir);
-    assert.equal(u.code, 0, u.stderr);
-    assert.equal(u.stdout, 'Already up to date.\n');
-    const x = cli(['uninstall', '-y', '--dir', dir], dir);
-    assert.equal(x.code, 0, x.stderr);
-    assert.ok(!files(dir).some((f) => f.startsWith('.shipline/')));
-  });
-
-  test('the cwd is the default target', () => {
-    const dir = fresh('shipline-cli-default-');
-    const r = cli(['init', '--yes'], dir);
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, new RegExp(`^Shipline initialized in ${dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n`, 'm'));
-  });
-});
-
 describe('init asks no questions', () => {
   test('--dry-run previews the files and the detected commands, exits 0 and writes nothing (repo or store)', () => {
     const dir = fresh('shipline-cli-dry-');
@@ -171,7 +44,8 @@ describe('init asks no questions', () => {
     assert.match(r.stdout, /\+ \.claude\/skills\/shipline-workflow\/rules\.md/);
     assert.match(r.stdout, /= \.claude\/agents\/wireframe-proposer\.md \(not installed; recorded as excluded\)/, 'no UI detected');
     assert.match(r.stdout, /test: npm test \(from package\.json\)/);
-    assert.doesNotMatch(r.stdout, /workflows\/|\.shipline\/rules|researcher|shipline-workflow-designer|\.github/);
+    assert.doesNotMatch(r.stdout, /workflows\/|\.shipline\/rules|shipline-workflow-designer|\.github/);
+    assert.match(r.stdout, /\+ \.claude\/agents\/researcher\.md/, 'the researcher is a shipped agent again (4.2.0)');
     assert.deepEqual(files(dir), ['package.json']);
     assert.ok(!existsSync(storeOf(dir)), 'the store was not created');
     // --yes changes nothing.
@@ -190,15 +64,8 @@ describe('init asks no questions', () => {
     assert.ok(!written.includes('.shipline/bin/ci-check.mjs') && !written.includes('.shipline/bin/workflow-check.mjs'));
     assert.ok(!written.some((f) => f.startsWith('.github/')), 'no CI file');
     assert.ok(!written.some((f) => f.includes('shipline-workflow-designer')), 'no designer skill');
-    assert.ok(!written.includes('.claude/agents/researcher.md'));
+    for (const a of ['researcher', 'debugger', 'plan-reviewer', 'security-reviewer', 'docs-writer']) assert.ok(written.includes(`.claude/agents/${a}.md`), a);
     assert.match(r.stdout, /Next step/);
-  });
-
-  test('--terminal is gone', () => {
-    const dir = fresh('shipline-cli-terminal-');
-    const r = cli(['init', '--dir', dir, '--terminal'], dir);
-    assert.equal(r.code, 2);
-    assert.match(r.stderr, /unknown option --terminal/);
   });
 });
 
@@ -275,151 +142,15 @@ describe('init: the file count and the warnings', () => {
   });
 });
 
-describe('help for every command (Plan E, E7)', () => {
-  const COMMANDS = ['init', 'upgrade', 'uninstall', 'ui', 'prune', 'relink', 'usage'];
-
-  test('`help`, `--help` and `-h` print the overview and then every command\'s help under a heading', () => {
-    for (const args of [['help'], ['--help'], ['-h'], []]) {
-      const r = cli(args);
-      assert.equal(r.code, 0, args.join(' '));
-      assert.match(r.stdout, /^shipline - repo-installed Claude Code workflow\n/);
-      for (const c of COMMANDS) {
-        assert.ok(r.stdout.includes(`----- npx @forgeyard/shipline ${c} -----\n${cli([c, '--help']).stdout.trimEnd()}`), `${args.join(' ')}: ${c}`);
-      }
-    }
-  });
-
-  test('`help <command>` prints that command\'s help only, the same text as `<command> --help`', () => {
-    for (const c of COMMANDS) {
-      const r = cli(['help', c]);
-      assert.equal(r.code, 0, c);
-      assert.equal(r.stdout, cli([c, '--help']).stdout);
-      assert.ok(r.stdout.startsWith(`Usage: npx @forgeyard/shipline ${c}`), r.stdout);
-      assert.ok(!r.stdout.includes('shipline - repo-installed'));
-    }
-  });
-
-  test('`help <unknown>` is an error with the overview, exit 2', () => {
-    const r = cli(['help', 'frobnicate']);
-    assert.equal(r.code, 2);
-    assert.equal(r.stderr, 'shipline: unknown command frobnicate\n\n');
-    assert.match(r.stdout, /^shipline - repo-installed Claude Code workflow\n/);
-  });
-
-  test('the overview lists prune, relink and help', () => {
-    const r = cli(['--help']);
-    assert.match(r.stdout, /^ {2}prune {7}Remove the task data of repos that no longer exist$/m);
-    assert.match(r.stdout, /^ {2}relink {6}Give a moved repo back the task data of its old path$/m);
-  });
-
-  test('prune takes no --dir; relink needs a value for --from', () => {
-    assert.equal(cli(['prune', '--dir', '/x']).code, 2);
-    const r = cli(['relink', '--from']);
-    assert.equal(r.code, 2);
-    assert.match(r.stderr, /--from needs a value/);
-  });
-
-  test('init in an initialized repo exits 0 with the already-set-up message and the @latest upgrade command', () => {
+describe('init in an initialized repo', () => {
+  test('exits 0 with the already-set-up message and where to update it', () => {
     const repo = makeRepo({ commitInit: true });
     try {
       const r = cli(['init', '--dir', repo, '--yes'], repo);
       assert.equal(r.code, 0);
-      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version 4\\.1\\.0\\)\\. Nothing was written\\.\\nTo update it, run: npx @forgeyard/shipline@latest upgrade\\n`));
+      assert.match(r.stdout, new RegExp(`^Shipline is already set up in ${repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(version ${VERSION.replace(/\./g, '\\.')}\\)\\. Nothing was written\\.\\nTo update it, use the Shipline desktop app \\(All projects, the repo's ⋯ menu, Update workflow…\\)\\.\\n`));
     } finally {
       removeDir(repo);
     }
   });
 });
-
-describe('shipline usage', () => {
-  let env;
-  const withEnv = (fn) => async () => {
-    env = useUsageEnv();
-    try {
-      await fn();
-    } finally {
-      env.cleanup();
-    }
-  };
-  const json = (args) => {
-    const r = cli(['usage', '--json', ...args], env.dir);
-    assert.equal(r.code, 0, r.stderr);
-    return JSON.parse(r.stdout);
-  };
-
-  test('is in the overview, has its own help, and takes no --dir', () => {
-    assert.match(cli(['--help']).stdout, /^ {2}usage {7}Token use and API-equivalent cost/m);
-    const h = cli(['usage', '--help']);
-    assert.equal(h.code, 0);
-    assert.match(h.stdout, /^Usage: npx @forgeyard\/shipline usage \[--range today\|7d\|30d\|all\] \[--repo <path>\] \[--group project\|task\|step\|agent\|tool\] \[--json\]/);
-    assert.match(h.stdout, /never\s+runs a review/);
-    assert.doesNotMatch(h.stdout, /finding/i);
-    const r = cli(['usage', '--dir', '/x']);
-    assert.equal(r.code, 2);
-    assert.match(r.stderr, /unknown option --dir/);
-  });
-
-  test('--json prints the explorer\'s report for the grouping: rows, totals, trend, and no findings', withEnv(() => {
-    installExplorer(env);
-    const j = json(['--range', '30d']);
-    assert.equal(j.range, '30d');
-    assert.equal(j.group, 'task', 'task is the default grouping');
-    assert.deepEqual(Object.keys(j).sort(), ['filters', 'group', 'previous', 'pricesAsOf', 'range', 'rows', 'totals', 'trend']);
-    assert.equal(j.totals.requests, 12);
-    assert.deepEqual(j.rows.map((r) => r.label).sort(), ['Export one', 'Export two', 'No task']);
-    assert.equal(j.trend.length, 30);
-    assert.ok(!('findings' in j) && !('mode' in j));
-  }));
-
-  test('--group picks the grouping, --range all has no start, and the rows are the ones the explorer shows', withEnv(async () => {
-    installExplorer(env);
-    const tool = json(['--group', 'tool', '--range', 'all']);
-    assert.equal(tool.group, 'tool');
-    assert.equal(tool.range, 'all');
-    assert.deepEqual(tool.rows.map((r) => [r.label, r.toolCalls]).sort(), [['Agent', 2], ['Bash', 1], ['Grep', 1], ['Read', 6]]);
-    assert.equal(json(['--group', 'agent']).rows.find((r) => r.label === 'plan-reviewer').runs, 1);
-    for (const group of ['project', 'step']) assert.equal(json(['--group', group]).group, group);
-    // The same function the route calls, over the same index.
-    await createUsageIndex().refresh();
-    const direct = explore(prepare({ repos: listRepos(), sessions: loadAll() }), { range: 'all', group: 'tool' });
-    assert.deepEqual(tool.rows.map((r) => [r.key, r.totals.input, r.toolCalls, r.estResultTokens]), direct.rows.map((r) => [r.key, r.totals.input, r.toolCalls, r.estResultTokens]));
-  }));
-
-  test('prints the totals and one line per row; the default is the last 7 days by task, with no findings', withEnv(() => {
-    installExplorer(env);
-    const r = cli(['usage'], env.dir);
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /^Usage for the last 7 days, by task \(cost is API-equivalent, prices as of \d{4}-\d{2}-\d{2}\)\n/);
-    assert.match(r.stdout, /^Total: [\d.]+[kM]? tokens \(input .*output .*cache read .*cache write .*\) · \$[\d.]+ API-eq · 12 requests$/m);
-    assert.match(r.stdout, /^By task$/m);
-    assert.match(r.stdout, /^ {2}Export one \(.*\): [\d.]+[kM]? tokens \(input .*\), \$[\d.]+, 5 tool calls, 6 requests$/m);
-    assert.match(r.stdout, /^ {2}No task \(.*\): .*, 4 requests$/m);
-    assert.doesNotMatch(r.stdout, /finding|flag/i);
-    const agents = cli(['usage', '--group', 'agent'], env.dir).stdout;
-    assert.match(agents, /^ {2}plan-reviewer \(Review the plan\): .*, 1 run$/m);
-    const tools = cli(['usage', '--group', 'tool', '--range', 'all'], env.dir).stdout;
-    assert.match(tools, /^Usage for all time, by tool/);
-    assert.match(tools, /^ {2}Bash: .*, 1 tool call, 1 request, 1 error, ~1 est\. result tokens$/m);
-  }));
-
-  test('no usage says so; a bad --range or --group is exit 2; --repo outside every registered project is exit 1', withEnv(() => {
-    assert.equal(cli(['usage'], env.dir).stdout.trim(), 'No Claude usage in this range.');
-    const bad = cli(['usage', '--range', 'year'], env.dir);
-    assert.equal(bad.code, 2);
-    assert.match(bad.stderr, /--range must be one of today, 7d, 30d, all/);
-    const group = cli(['usage', '--group', 'target'], env.dir);
-    assert.equal(group.code, 2);
-    assert.match(group.stderr, /--group must be one of task, project, step, agent, tool/);
-    const out = cli(['usage', '--repo', tmpDir('shipline-elsewhere-')], env.dir);
-    assert.equal(out.code, 1);
-    assert.match(out.stderr, /is not in a project registered with Shipline/);
-  }));
-
-  test('--repo limits the report to one registered project', withEnv(() => {
-    env.install('clean', SESSIONS.clean, { shiftToNow: true });
-    const j = json(['--repo', env.dir, '--group', 'project']);
-    assert.equal(j.rows.length, 1);
-    assert.deepEqual(j.filters, { repo: env.repoId });
-  }));
-});
-

@@ -1,5 +1,5 @@
 // Cleanup and rollout plan, section C (Windows), the parts that run on every OS: line endings (detectEol, toEol,
-// CRLF config saves, the CRLF CLAUDE.md block through init, upgrade and uninstall), path rules
+// CRLF config saves, the CRLF CLAUDE.md block through init and upgrade), path rules
 // with an injected platform (isInside, sameRoot), the store path encoding of a drive-letter path, and how the
 // UI starts a Windows `claude` (startSpec). Node 18+ (runs in test:hooks); the UI parts need Node 20.
 import { test, describe, after } from 'node:test';
@@ -166,10 +166,9 @@ describe('Setup saves keep the file\'s line ending', { skip: NEEDS_UI }, () => {
 describe('a CRLF CLAUDE.md', () => {
   const TEAM = '# Team\r\n\r\nShip small.\r\n';
   const upgrade = (dir, ...flags) => run(process.execPath, [BIN, 'upgrade', '--dir', dir, ...flags], { cwd: dir });
-  const uninstall = (dir, ...flags) => run(process.execPath, [BIN, 'uninstall', '--dir', dir, ...flags], { cwd: dir });
   const md = (dir) => readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8');
 
-  test('init adds the block with CRLF; uninstall removes it and leaves the team text exactly as it was', () => {
+  test('init adds the block with CRLF; removing the block leaves the team text exactly as it was', () => {
     const dir = keep(makeRepo({ init: false }));
     writeFileSync(path.join(dir, 'CLAUDE.md'), TEAM);
     const r = runInit(dir);
@@ -178,8 +177,7 @@ describe('a CRLF CLAUDE.md', () => {
     assertAllCrlf(text, 'after init');
     assert.ok(text.startsWith('# Team\r\n\r\nShip small.\r\n\r\n' + START));
     assert.ok(text.includes(END));
-    const u = uninstall(dir, '--yes');
-    assert.equal(u.code, 0, u.stderr);
+    writeFileSync(path.join(dir, 'CLAUDE.md'), removeClaudeMdBlock(text));
     assert.equal(md(dir), TEAM);
   });
 

@@ -3,6 +3,7 @@ import { ShieldQuestionIcon } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
+import { railName } from '@/lib/rails';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { ChoiceRows, type ChoiceOption } from '@/components/choice-rows';
@@ -29,7 +30,7 @@ function useCountdown(expiresAt: number | string): number | null {
 }
 
 /** What happens to the prompt when the time runs out: a permission is denied, a question skipped, and so on. */
-export type CountdownOutcome = 'Deny' | 'Skip' | 'Not now' | 'Cancel';
+export type CountdownOutcome = 'Deny' | 'Skip' | 'Not now' | 'Not yet' | 'Cancel';
 
 // The countdown only shows in the last two minutes, and turns amber in the last 30 seconds.
 const SHOW_COUNTDOWN_MS = 120_000;
@@ -196,6 +197,28 @@ export function PermissionSummary({ prompt }: { prompt: PromptEvent }) {
         {inputSummary(prompt.tool, prompt.input)}
       </span>
     </span>
+  );
+}
+
+/** Why the card is there when a Shipline guardrail asked: guardrails ask in every mode, so Auto doesn't look broken. */
+export function AskedBy({ prompt }: { prompt: PromptEvent }) {
+  if (!prompt.askedBy) return null;
+  const { kind, id } = prompt.askedBy;
+  return (
+    <p className="text-xs text-muted-foreground">
+      {kind === 'rail' ? (
+        <>
+          Asked by the Shipline guardrail{' '}
+          <span className="font-medium text-foreground">{railName(id)}</span>
+        </>
+      ) : (
+        <>
+          Asked by Shipline: <span className="font-mono text-foreground">{id}</span> is a protected
+          path
+        </>
+      )}
+      , in every mode. Change it in Settings &gt; Workflow.
+    </p>
   );
 }
 

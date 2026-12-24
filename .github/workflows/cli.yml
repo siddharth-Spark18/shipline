@@ -2,7 +2,7 @@ name: cli
 
 on:
   # Only pull requests: with "Require branches to be up to date" on main (ruleset), every merged result has passed
-  # here first, so main isn't built again on push, and the publish workflow tests once more before publishing.
+  # here first, so main isn't built again on push.
   # No path filter on the trigger: the `ci` job below is the required check and must report on every PR, so the
   # `changes` job decides whether the test matrix runs.
   pull_request:
@@ -25,13 +25,14 @@ jobs:
     outputs:
       code: ${{ steps.files.outputs.code }}
       app: ${{ steps.files.outputs.app }}
+      hooks: ${{ steps.files.outputs.hooks }}
     steps:
       - id: files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" -q '.[].filename')
-          if printf '%s\n' "$files" | grep -qE '^(packages/cli/|packages/ui/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|scripts/a11y|\.github/workflows/(cli|publish)\.yml$)'; then
+          if printf '%s\n' "$files" | grep -qE '^(packages/cli/|packages/ui/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|scripts/a11y|\.github/workflows/cli\.yml$)'; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
@@ -42,10 +43,16 @@ jobs:
           else
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
+          # The hook scripts and what writes or tests them: run on Windows too (teammates in a terminal may be on Windows).
+          if printf '%s\n' "$files" | grep -qE '^(packages/cli/templates/shipline/bin/|packages/cli/templates/settings-hooks\.json$|packages/cli/src/(install|upgrade)\.mjs$|packages/cli/test/(windows\.test|helpers)\.mjs$|\.github/workflows/cli\.yml$)'; then
+            echo "hooks=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hooks=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # The server and UI tests on Linux, Node 22 (the oldest supported Node; the app ships its own). The UI typecheck,
-  # format check, UI build and the accessibility check run here too. Windows and Node 26 matter only to the npm CLI,
-  # which is released separately: they run in publish.yml before a CLI release, not on every PR.
+  # format check, UI build and the accessibility check run here too. Windows is covered by hooks-windows below, only
+  # when a PR changes the hook scripts.
   test:
     name: test (Node 22, ubuntu-latest)
     needs: changes
@@ -63,7 +70,7 @@ jobs:
       - run: pnpm --filter @shipline/ui typecheck
       # Limited to new code so it doesn't reformat the templates or fail on existing files.
       - run: pnpm format:check # the folder list lives in package.json, shared with the pre-commit hook
-      # Build plus the 400 KB gzip size check (check-ui.mjs).
+      # Build plus the 450 KB gzip size check (check-ui.mjs).
       - run: node packages/cli/scripts/build-ui.mjs
       # The accessibility check (scripts/a11y.mjs): axe-core over every page and state in headless Chromium, WCAG 2.1 AA.
       # Chromium is installed with the playwright-core already in the lockfile (about 150 MB; add a cache of
@@ -114,16 +121,44 @@ jobs:
       - run: '"$SHIPLINE_TEST_HOOK_NODE" --version && node --version && node scripts/run-tests.mjs hooks'
         working-directory: packages/cli
 
+  # The non-UI suite (test/*.test.mjs) on Windows, with every vendored hook script on Node 18, like hooks-node18. Only
+  # when a PR changes the hook scripts or what writes or tests them (it takes several minutes on Windows).
+  hooks-windows:
+    name: hooks (Node 18, windows-latest)
+    needs: changes
+    if: needs.changes.outputs.hooks == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Keep LF in the checkout so the fixtures and templates match byte for byte (before checkout).
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 18
+      # A Windows path (C:\...) for spawnSync, not Git Bash's /c/... form.
+      - run: echo "SHIPLINE_TEST_HOOK_NODE=$(cygpath -w "$(command -v node)")" >> "$GITHUB_ENV" && node --version
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - run: '"$SHIPLINE_TEST_HOOK_NODE" --version && node --version && node scripts/run-tests.mjs hooks'
+        working-directory: packages/cli
+
   # The one required status check (main's ruleset): passes when the tests and the app job passed or were skipped,
   # fails when any test job failed or was cancelled.
   ci:
     if: always()
-    needs: [changes, test, hooks-node18, app]
+    needs: [changes, test, hooks-node18, hooks-windows, app]
     runs-on: ubuntu-latest
     steps:
       - run: |
-          echo "changes: ${{ needs.changes.result }}, test: ${{ needs.test.result }}, hooks-node18: ${{ needs.hooks-node18.result }}, app: ${{ needs.app.result }}"
+          echo "changes: ${{ needs.changes.result }}, test: ${{ needs.test.result }}, hooks-node18: ${{ needs.hooks-node18.result }}, hooks-windows: ${{ needs.hooks-windows.result }}, app: ${{ needs.app.result }}"
           [ "${{ needs.changes.result }}" = success ] || exit 1
           case "${{ needs.test.result }}" in success|skipped) ;; *) exit 1 ;; esac
           case "${{ needs.hooks-node18.result }}" in success|skipped) ;; *) exit 1 ;; esac
+          case "${{ needs.hooks-windows.result }}" in success|skipped) ;; *) exit 1 ;; esac
           case "${{ needs.app.result }}" in success|skipped) ;; *) exit 1 ;; esac

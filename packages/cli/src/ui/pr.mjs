@@ -1,4 +1,4 @@
-// The pull request for the repo's current branch, for the chat's top bar: `gh pr view --json number,url,state`
+// The pull request for the repo's current branch, for the chat's top bar: `gh pr view --json number,url,state,baseRefName`
 // (GET /api/pr). Read-only, cached for 2 minutes per repo and branch, with a 10 s timeout. It answers null when gh is
 // missing or signed out, or finds no PR. Node 20+, no dependencies.
 import { execFile } from 'node:child_process';
@@ -28,21 +28,33 @@ export function ghVersion(timeoutMs = PR_TIMEOUT_MS) {
   });
 }
 
-// { number, url, state } from `gh pr view --json` output, or null for anything else.
+// { number, url, state, baseRefName? } from `gh pr view --json` output, or null for anything else. baseRefName (the branch
+// the PR merges into) is kept only when it looks like a branch name; the panel's Changes use it as the comparison base.
 export function parsePr(stdout) {
   try {
     const j = JSON.parse(String(stdout));
     if (!j || typeof j !== 'object' || !Number.isInteger(j.number) || typeof j.url !== 'string')
       return null;
     if (!/^https?:\/\//i.test(j.url)) return null;
-    return { number: j.number, url: j.url, state: typeof j.state === 'string' ? j.state : 'OPEN' };
+    const out = {
+      number: j.number,
+      url: j.url,
+      state: typeof j.state === 'string' ? j.state : 'OPEN',
+    };
+    if (
+      typeof j.baseRefName === 'string' &&
+      /^[\w][\w./-]{0,200}$/.test(j.baseRefName) &&
+      !j.baseRefName.includes('..')
+    )
+      out.baseRefName = j.baseRefName;
+    return out;
   } catch {
     return null;
   }
 }
 
 function runGh(root, timeoutMs) {
-  const spec = startSpec(ghBin(), ['pr', 'view', '--json', 'number,url,state']);
+  const spec = startSpec(ghBin(), ['pr', 'view', '--json', 'number,url,state,baseRefName']);
   return new Promise((resolve) => {
     execFile(
       spec.command,
@@ -91,8 +103,20 @@ export function createPr(app, opts = {}) {
     return pending.get(key);
   }
 
+  // The base branch of the cached PR for the current branch, or null: never runs gh (the task view calls it on every
+  // refresh), so it knows only what GET /api/pr has already fetched.
+  function cachedBase() {
+    const root = app.repo.root;
+    const branch = gitBranch(root);
+    if (!branch) return null;
+    const hit = cache.get(`${root}\0${branch}`);
+    const name = hit && hit.value ? hit.value.baseRefName : null;
+    return typeof name === 'string' && name ? name : null;
+  }
+
   return {
     lookup,
+    cachedBase,
     routes: () => [
       {
         method: 'GET',

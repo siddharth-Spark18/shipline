@@ -16,6 +16,7 @@ import {
 import path from 'node:path';
 import { projectId, registerWorktree, unregisterProject } from '../registry.mjs';
 import { addMachineWorktree, removeMachineRepo } from '../machine.mjs';
+import { gitEnv } from './git.mjs';
 import { HttpError } from './http.mjs';
 import { MACHINE, loadRepoLib } from './repo.mjs';
 
@@ -30,7 +31,7 @@ function tryGit(cwd, args, timeout = 60_000) {
     execFile(
       'git',
       args,
-      { cwd, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      { cwd, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: gitEnv() },
       (err, stdout, stderr) =>
         resolve({
           ok: !err,

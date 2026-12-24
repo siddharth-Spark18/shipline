@@ -41,6 +41,8 @@ export const keysFor = (repoId: string) => ({
   chat: (id: string) => ['chat', repoId, id] as const,
   /** Every message you sent in a chat (the minimap's ticks); refetched when a user entry arrives. */
   chatAnchors: (id: string) => ['chat-anchors', repoId, id] as const,
+  /** Is the fresh-chat line due for a chat (polled once a minute, and on focus). */
+  chatFresh: (id: string) => ['chat-fresh', repoId, id] as const,
   /** A chat's agents (the `agents` SSE event writes it). */
   chatAgents: (id: string) => ['chat-agents', repoId, id] as const,
   /** A chat's background tasks (the `background` SSE event writes it). */
@@ -48,6 +50,7 @@ export const keysFor = (repoId: string) => ({
   /** One agent's steps (loaded when its row is opened). */
   chatAgentSteps: (id: string, agentId: string) =>
     ['chat-agent-steps', repoId, id, agentId] as const,
+  /** `mode` is 'content', 'diff' (against HEAD) or 'diff-base' (against the branch's merge-base). */
   file: (path: string, mode: string) => ['file', repoId, path, mode] as const,
 });
 
@@ -84,6 +87,7 @@ export const queryKeys = {
   },
   chat: (id: string) => cur().chat(id),
   chatAnchors: (id: string) => cur().chatAnchors(id),
+  chatFresh: (id: string) => cur().chatFresh(id),
   chatAgents: (id: string) => cur().chatAgents(id),
   chatBackground: (id: string) => cur().chatBackground(id),
   chatAgentSteps: (id: string, agentId: string) => cur().chatAgentSteps(id, agentId),

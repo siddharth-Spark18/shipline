@@ -1,5 +1,7 @@
 import { isDesktop } from '@/lib/desktop';
 import type {
+  FreshChatView,
+  QaCommandsAnswerResult,
   AccessIssue,
   AgentSteps,
   AgentsChange,
@@ -25,6 +27,7 @@ import type {
   WorktreeResult,
   WorktreeRow,
   HealthData,
+  DiffAgainst,
   FileMode,
   FileResponse,
   ImageData,
@@ -34,6 +37,11 @@ import type {
   MachineCommands,
   MachineRepo,
   MachineAgents,
+  LibraryDeletePlan,
+  LibraryDraft,
+  LibraryItem,
+  LibraryKind,
+  LibrarySaveBody,
   MachineSettings,
   MachineSettingsEntry,
   OpenFolderResult,
@@ -45,6 +53,7 @@ import type {
   PreviewResponse,
   PickedControls,
   PromptAnswer,
+  QaLiveState,
   PrFollowup,
   QueueResponse,
   RemoteInfo,
@@ -172,11 +181,13 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   return send<T>(path, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
 }
 
@@ -189,10 +200,10 @@ async function send<T>(path: string, init: RequestInit): Promise<T> {
     throw new ApiError(
       0,
       'network',
-      // The desktop app runs its own server: never point its users at the npm CLI.
+      // The desktop app wording is above; a phone or browser tab reaches the app's server, so it asks to restart the app.
       isDesktop()
         ? 'Lost the connection to Shipline. Try again in a moment; if it keeps happening, quit and reopen the app.'
-        : 'Could not reach the Shipline UI server. Is `npx @forgeyard/shipline ui` still running?',
+        : 'Could not reach Shipline. Restart the app.',
     );
   }
   if (!res.ok) {
@@ -222,7 +233,13 @@ function repoRequest<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  return request<T>(method, repoPath(path), body);
+  // No project selected (a chat without a folder, New chat with No folder): a rejected promise, never a synchronous
+  // throw, so a caller's .catch (or React Query) handles it instead of it escaping a render or an effect.
+  try {
+    return request<T>(method, repoPath(path), body);
+  } catch (e) {
+    return Promise.reject(e);
+  }
 }
 
 /** The explorer's query: a range, a grouping and the filters (its chips). */
@@ -336,11 +353,45 @@ export const api = {
   /** The machine-wide config.yml and rules.md (Settings > Shipline rules & config). */
   machineSettings: () => request<MachineSettings>('GET', '/api/machine/settings'),
   machineAgents: () => request<MachineAgents>('GET', '/api/machine/agents'),
+  /** Drafts an agent or a skill from a description (laptop only). Aborting `signal` cancels the run on the server. */
+  libraryDraft: (kind: LibraryKind, description: string, signal?: AbortSignal) =>
+    request<LibraryDraft>('POST', '/api/machine/library/draft', { kind, description }, signal),
+  /** One item's file for editing; `scope` is `personal`, a project id, or `shipline` (an agent, for Duplicate). */
+  libraryItem: (kind: LibraryKind, scope: string, name: string) =>
+    request<LibraryItem>(
+      'GET',
+      `/api/machine/library/item?${new URLSearchParams({ kind, scope, name }).toString()}`,
+    ),
+  /** Creates (`baseHash: null`) or edits one item. */
+  librarySave: (body: LibrarySaveBody) =>
+    request<{ hash: string }>('PUT', '/api/machine/library/item', body),
+  /** What deleting would do (writes nothing). */
+  libraryDeletePlan: (kind: LibraryKind, scope: string, name: string, hash: string) =>
+    request<LibraryDeletePlan>('DELETE', '/api/machine/library/item', {
+      kind,
+      scope,
+      name,
+      hash,
+      dryRun: true,
+    }),
+  /** Moves the item to the Trash and cleans up the steps that name it. */
+  libraryDelete: (kind: LibraryKind, scope: string, name: string, hash: string) =>
+    request<{ removedFrom: string[] }>('DELETE', '/api/machine/library/item', {
+      kind,
+      scope,
+      name,
+      hash,
+    }),
   previewMachineSettings: (files: MachineSettingsEntry[]) =>
     request<PreviewResponse>('POST', '/api/machine/settings/preview', { files }),
   saveMachineSettings: (files: MachineSettingsEntry[]) =>
     request<{ written: { kind: string; hash: string }[] }>('PUT', '/api/machine/settings', {
       files,
+    }),
+  /** Dismisses the notice that 4.2.0 merged its new step rules into edited rules. */
+  dismissRulesNotice: () =>
+    request<{ written: { kind: string; hash: string }[] }>('PUT', '/api/machine/settings', {
+      dismissNotice: true,
     }),
   preferences: () => request<Preferences>('GET', '/api/preferences'),
   setPreferences: (
@@ -443,8 +494,11 @@ export const api = {
     repoRequest<PrFollowup>('POST', `/api/chats/${encodeURIComponent(chatId)}/pr/close`, {
       finish,
     }),
-  file: (path: string, mode: FileMode) =>
-    repoRequest<FileResponse>('GET', `/api/file?path=${encodeURIComponent(path)}&mode=${mode}`),
+  file: (path: string, mode: FileMode, against: DiffAgainst = 'head') =>
+    repoRequest<FileResponse>(
+      'GET',
+      `/api/file?path=${encodeURIComponent(path)}&mode=${mode}${against === 'base' ? '&against=base' : ''}`,
+    ),
   chats: () => repoRequest<ChatsResponse>('GET', '/api/chats'),
   /** The chat and the last page (200) of its log. */
   chat: (id: string) => repoRequest<ChatDetail>('GET', `/api/chats/${encodeURIComponent(id)}`),
@@ -484,6 +538,17 @@ export const api = {
       'GET',
       `/api/chats/${encodeURIComponent(id)}/background/${encodeURIComponent(taskId)}/output?since=${since}`,
     ),
+  /** The live view of a QA run: the run's progress and what the runner last wrote. Mac only (a phone gets 403). */
+  qaLive: (id: string, task: string) =>
+    repoRequest<QaLiveState>(
+      'GET',
+      `/api/chats/${encodeURIComponent(id)}/qa-live/${encodeURIComponent(task)}`,
+    ),
+  /** The latest picture of a QA run; `n` is the state's `frame` number (it only avoids the browser's cache). */
+  qaLiveFrameUrl: (id: string, task: string, n: number) =>
+    repoPath(
+      `/api/chats/${encodeURIComponent(id)}/qa-live/${encodeURIComponent(task)}/frame?n=${n}`,
+    ),
   /** One folder of the checkout: folders first, then files. `dir` is repo-relative ('' is the root). */
   filesTree: (dir: string) =>
     repoRequest<FilesTree>('GET', `/api/files/tree?dir=${encodeURIComponent(dir)}`),
@@ -506,16 +571,19 @@ export const api = {
    */
   uploadAttachment: (file: File, repoId?: string) => {
     const query = `?name=${encodeURIComponent(file.name || 'file')}`;
-    return send<UploadedFile>(
-      repoId
+    let url: string;
+    try {
+      url = repoId
         ? `/api/repos/${encodeURIComponent(repoId)}/attachments${query}`
-        : repoPath(`/api/attachments${query}`),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-      },
-    );
+        : repoPath(`/api/attachments${query}`);
+    } catch (e) {
+      return Promise.reject(e); // no project selected: a failed upload, not a throw
+    }
+    return send<UploadedFile>(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
   },
   /** The download URL of an attached file (a phone's chip, or any browser's), from the chat's own project. */
   attachmentUrl: (repoId: string, chatId: string, uploadId: string, name: string) =>
@@ -630,6 +698,29 @@ export const api = {
       `/api/chats/${encodeURIComponent(id)}/continue`,
       sendQueued ? { sendQueued: true } : undefined,
     ),
+  /** The commands card: Save (Mac only) or Not now. A refused value answers 400 `bad-command` with `{ field, message }` in `details`. */
+  answerCommands: (
+    promptId: string,
+    body: { action: 'save'; commands: Partial<MachineCommands> } | { action: 'decline' },
+  ) => repoRequest<{ ok: true }>('POST', '/api/commands/answer', { promptId, ...body }),
+  /** The test-commands card: Run them (`approve`) or Not yet. `changed`: the commands changed while the card was open. */
+  answerQaCommands: (promptId: string, action: 'approve' | 'decline') =>
+    repoRequest<QaCommandsAnswerResult>('POST', '/api/qa-commands/answer', { promptId, action }),
+  /** The fresh-chat card at Verify: Continue in a fresh chat (`accept`: Claude writes the handover note first) or Not now. */
+  answerFreshChat: (promptId: string, action: 'accept' | 'decline') =>
+    repoRequest<{ ok: true }>('POST', '/api/fresh-chat/answer', { promptId, action }),
+  /** Is the fresh-chat line due for this chat? */
+  freshChat: (id: string) =>
+    repoRequest<FreshChatView>('GET', `/api/chats/${encodeURIComponent(id)}/fresh`),
+  /** Continue in a fresh chat (the line after a break): the new chat's id. */
+  continueFresh: (id: string) =>
+    repoRequest<{ id: string; repoId: string }>(
+      'POST',
+      `/api/chats/${encodeURIComponent(id)}/fresh`,
+    ),
+  /** "Not now" on the fresh-chat line. */
+  dismissFresh: (id: string) =>
+    repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/fresh/dismiss`),
   answerPrompt: (id: string, answer: PromptAnswer) =>
     repoRequest<{ ok: true }>('POST', `/api/prompts/${encodeURIComponent(id)}`, answer),
   /** The header's "Make this a project": opens the "Create a project" card of the folderless chat on screen. */

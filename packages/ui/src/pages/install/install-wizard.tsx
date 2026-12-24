@@ -51,7 +51,7 @@ export function InstallWizard() {
           <AlertDescription>
             Shipline is partly installed here (found{' '}
             {info.found.map((f) => FOUND_TEXT[f]).join(' and ')}
-            ). Run <code>npx @forgeyard/shipline uninstall</code>, then set up again.
+            ). Remove the files listed, then set up again.
           </AlertDescription>
         </Alert>
       </Shell>

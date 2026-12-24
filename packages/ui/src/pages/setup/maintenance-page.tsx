@@ -213,7 +213,7 @@ function ProjectsSection() {
               </Button>
             </>
           ) : (
-            <p>No projects yet. Run `shipline init` or `shipline ui` in a repo.</p>
+            <p>No projects yet. Open a folder in the Shipline app on your Mac.</p>
           )}
         </div>
       ) : (
@@ -249,7 +249,7 @@ function ProjectsSection() {
             <DialogDescription>
               {isDesktop()
                 ? 'The folder and its task data stay. Open the folder again to add it back.'
-                : 'The folder and its task data stay. Run `shipline ui` in it again to add it back.'}
+                : 'The folder and its task data stay. Open it again in the Shipline app to add it back.'}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -308,7 +308,7 @@ function VersionSection({ uiVersion }: { uiVersion: string | undefined }) {
   const version = desktop()?.version || uiVersion;
   return (
     <Section title="Version">
-      <SettingsGroup>
+      <SettingsGroup className="bg-background">
         <SettingsRow
           label="App version"
           control={
@@ -342,12 +342,12 @@ function DiagnosticsSection({ machine }: { machine: HealthData['machine'] }) {
     ? 'not installed'
     : `${c.version ?? 'unknown version'}${c.meetsMinVersion ? '' : ` (needs ${c.minVersion} or newer)`}, ${c.signedIn ? 'signed in' : 'not signed in'}`;
   return (
-    <details className="group">
+    <details open className="group">
       <summary className="text-section-title cursor-pointer list-none marker:hidden [&::-webkit-details-marker]:hidden">
         <span className="group-open:hidden">Diagnostics ›</span>
         <span className="hidden group-open:inline">Diagnostics ⌄</span>
       </summary>
-      <SettingsGroup className="mt-2">
+      <SettingsGroup className="mt-2 bg-background">
         <DiagRow label="Claude" value={claudeText} />
         <DiagRow label="Claude path" value={c.path ?? 'not found'} />
         <DiagRow label="Node" value={machine.node} />
@@ -362,17 +362,29 @@ function DiagnosticsSection({ machine }: { machine: HealthData['machine'] }) {
 /** The server log, collapsed. */
 function LogSection({ machine }: { machine: HealthData['machine'] }) {
   return (
-    <details className="rounded-xl bg-muted/50 p-4 text-sm">
-      <summary className="cursor-pointer">Server log (last {machine.logTail.length} lines)</summary>
+    <details open className="text-sm">
+      <summary className="text-section-title cursor-pointer">
+        Server log (last {machine.logTail.length} lines)
+      </summary>
       {machine.logTail.length === 0 ? (
         <p className="pt-2 text-muted-foreground">The log is empty.</p>
       ) : (
-        <pre className="mt-2 max-h-72 overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap">
+        <pre
+          tabIndex={0}
+          role="region"
+          aria-label="Server log"
+          className="mt-2 max-h-72 overflow-auto rounded-md bg-background p-2 font-mono text-xs break-all whitespace-pre-wrap outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {machine.logTail.join('\n')}
         </pre>
       )}
     </details>
   );
+}
+
+/** One of the four cards of About & diagnostics: a tinted block that holds its own section. */
+function AboutCard({ children }: { children: ReactNode }) {
+  return <div className="min-w-0 rounded-xl bg-muted/50 p-4">{children}</div>;
 }
 
 /**
@@ -382,9 +394,14 @@ function LogSection({ machine }: { machine: HealthData['machine'] }) {
 export function AboutDiagnostics() {
   const health = useHealth();
   return (
-    <div className="flex flex-col gap-6">
-      <VersionSection uiVersion={health.data?.machine.uiVersion} />
-      <WorktreesSection />
+    // Two by two from 760px of content width (container query), one column below. Diagnostics and the log start open.
+    <div className="grid items-start gap-4 @[760px]:grid-cols-2">
+      <AboutCard>
+        <VersionSection uiVersion={health.data?.machine.uiVersion} />
+      </AboutCard>
+      <AboutCard>
+        <WorktreesSection />
+      </AboutCard>
       {health.isPending ? (
         <p className="text-sm text-muted-foreground">Loading...</p>
       ) : health.error || !health.data ? (
@@ -393,8 +410,12 @@ export function AboutDiagnostics() {
         </p>
       ) : (
         <>
-          <DiagnosticsSection machine={health.data.machine} />
-          <LogSection machine={health.data.machine} />
+          <AboutCard>
+            <DiagnosticsSection machine={health.data.machine} />
+          </AboutCard>
+          <AboutCard>
+            <LogSection machine={health.data.machine} />
+          </AboutCard>
         </>
       )}
     </div>

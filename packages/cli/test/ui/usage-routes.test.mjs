@@ -320,6 +320,7 @@ describe('GET /api/usage/export.csv', () => {
       'requests',
       'errors',
       'est_result_tokens',
+      'stops',
     ]);
     assert.deepEqual(
       rows.slice(1).map((c) => c[0]),
@@ -385,9 +386,17 @@ describe('GET /api/usage/task', () => {
     assert.deepEqual(Object.keys(r.json.steps[0]).sort(), [
       'entryCount',
       'errors',
+      'name',
       'step',
+      'stops',
       'totals',
     ]);
+    assert.deepEqual(r.json.steps[0].stops, {
+      guardrail: 0,
+      unanswered: 0,
+      declined: 0,
+      interrupted: 0,
+    });
     assert.equal(
       r.json.steps.reduce((n, s) => n + s.errors, 0),
       0,
@@ -668,6 +677,7 @@ describe('the session page and its transcript', () => {
         }),
       );
     writeFileSync(env.install('clean', id), lines.join('\n') + '\n');
+    await createUsageIndex().refresh(); // a GET right after another one doesn't scan
     const r = await api(
       ui,
       'GET',
@@ -682,6 +692,7 @@ describe('the session page and its transcript', () => {
   test('a session whose file Claude Code deleted keeps its numbers and shows a note instead of a transcript', async () => {
     const id = SESSIONS.clean;
     const file = env.install('clean', id, { shiftToNow: true });
+    await createUsageIndex().refresh(); // a GET right after another one doesn't scan
     assert.equal(
       (await api(ui, 'GET', `/api/usage/session?repoId=${env.repoId}&sessionId=${id}`)).json.totals
         .requests,

@@ -17,7 +17,8 @@ export function repoPath(ui, pathname) {
     : pathname;
 }
 
-export async function startUi(dir, { env = {}, desktop = false } = {}) {
+// `trash`: the desktop app's "move to the Trash" function (a fake in tests); without it the server can't delete library items.
+export async function startUi(dir, { env = {}, desktop = false, trash = null } = {}) {
   process.env.SHIPLINE_HOME = homeFor(dir);
   const saved = {};
   for (const [k, v] of Object.entries(env)) {
@@ -29,7 +30,7 @@ export async function startUi(dir, { env = {}, desktop = false } = {}) {
   console.log = () => {};
   let handle;
   try {
-    handle = await startServer({ dir, port: 0, open: false, ...(desktop ? { desktop: true } : {}) });
+    handle = await startServer({ dir, port: 0, open: false, ...(desktop ? { desktop: true } : {}), ...(trash ? { trash } : {}) });
   } finally {
     console.log = log;
     for (const [k, v] of Object.entries(saved)) {

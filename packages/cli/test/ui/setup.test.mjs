@@ -74,7 +74,7 @@ describe('GET /api/setup', () => {
     assert.equal(s.config.hash, sha256(s.config.raw));
     for (const k of ['tracker', 'confirmations', 'fail_first', 'ci', 'setup', 'artifact_root']) assert.ok(!(k in s.config.model), k);
     // agents is { shipline: [{ name, installed, excluded, hash }], repo: [name] }; no UI here, so wireframe-proposer is left out.
-    assert.deepEqual(s.agents.shipline.map((a) => a.name), ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer']);
+    assert.deepEqual(s.agents.shipline.map((a) => a.name), ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
     for (const a of s.agents.shipline.filter((x) => x.name !== 'wireframe-proposer')) {
       assert.deepEqual(a, { name: a.name, installed: true, excluded: false, hash: sha256(read(`.claude/agents/${a.name}.md`)) });
     }
@@ -154,7 +154,7 @@ describe('saving', () => {
     assert.equal(s3.config.model.team_owner, 'platform');
     assert.equal(s3.config.model.commands.typecheck, 'pnpm tsc');
     assert.equal(s3.config.model.tracker, 'jira');
-    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Where a task's plan[^]*?\n# plans_dir: docs\/plans\n\n# Optional[^\n]*\nskills: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
+    assert.match(read('.shipline/config.yml'), /\n {2}typecheck: pnpm tsc\n\n# Where a task's plan[^]*?\n# plans_dir: docs\/plans\n\n# Optional[^\n]*\nskills: \[\]\n\n# The flow of a task[^]*?\nsteps:\n[^]*?\n {2}custom: \[\]\n\n# Guardrails:[^]*\nprotected_paths:\n {2}- migrations\/\*\*\n[^]*\n {2}- composer\.lock\n\n# `stage\.mjs check`[^]*\nscope_check:\n {2}enabled: true\n {2}sensitive_extra: \[\]\n\n# Session start[^\n]*\nstale_task_days: [0-9]+\n\n# Optional\. Show only[^\n]*\n# jira_project: PROJ\n\n(?:team_owner: platform\ntracker: jira|tracker: jira\nteam_owner: platform)\n$/);
     assert.equal(s3.config.model.branch_pattern, '{type}/{slug}');
   });
 
@@ -544,7 +544,7 @@ describe('version contract', () => {
   // 409 repo-newer; nothing is written and other repos keep working.
   test('a "repo newer" VERSION is listed with the restart card; every per-repo route answers 409 repo-newer', async () => {
     const x = await scratchRepo((d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), '{"package":"9.9.9","interface":99}\n'));
-    const message = 'This repo uses Shipline 9.9.9. Stop this server (Ctrl+C) and run `npx @forgeyard/shipline@9.9.9 ui`.';
+    const message = 'This repo was set up with Shipline 9.9.9, newer than this app. Update the Shipline app.';
     const listed = (await api(x.ui, 'GET', '/api/projects')).json.find((p) => p.id === x.ui.repoId);
     assert.equal(listed.state, 'repo-newer');
     assert.equal(listed.message, message);
@@ -572,9 +572,9 @@ describe('version contract', () => {
     ['no VERSION', (d) => rmSync(path.join(d, '.shipline/bin/VERSION')), 'unknown version'],
     ['an unreadable VERSION', (d) => writeFileSync(path.join(d, '.shipline/bin/VERSION'), 'not json\n'), 'unknown version'],
   ]) {
-    test(`a pre-1.0 repo (${label}): listed with the uninstall-then-init card, every per-repo route answers 409 repo-too-old`, async () => {
+    test(`a pre-1.0 repo (${label}): listed with the update-the-workflow card, every per-repo route answers 409 repo-too-old`, async () => {
       const x = await scratchRepo(prepare);
-      const message = `This repo was set up with a pre-1.0 Shipline (${shown}). Run \`npx @forgeyard/shipline uninstall --yes\` then \`init\`; task data in ~/.shipline is kept.`;
+      const message = `This repo was set up with a pre-1.0 Shipline (${shown}). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept.`;
       const listed = (await api(x.ui, 'GET', '/api/projects')).json.find((p) => p.id === x.ui.repoId);
       assert.equal(listed.state, 'pre-1.0');
       assert.equal(listed.message, message);

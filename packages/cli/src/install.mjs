@@ -96,8 +96,9 @@ function hasShiplineHooks(settingsText) {
 const AGENT_PATH = (name) => `.claude/agents/${name}.md`;
 const ID_RE = /^[A-Za-z0-9_-]+$/;
 const COMMAND_KEYS = ['test', 'lint', 'build'];
-// What config.yml's `commands` gets: the check commands plus `dev` (the Preview tab's; `check` never runs it).
-const CONFIG_COMMAND_KEYS = [...COMMAND_KEYS, 'dev'];
+// What config.yml's `commands` gets: the check commands plus `dev` (the Preview tab's; `check` never runs it) and `qa` (a separate
+// copy of the app for QA; detection never finds it, so it is only filled in from the app's saved commands).
+const CONFIG_COMMAND_KEYS = [...COMMAND_KEYS, 'dev', 'qa'];
 const pickCommands = (detected) => Object.fromEntries(CONFIG_COMMAND_KEYS.map((k) => [k, (detected && detected[k]) || '']));
 // The agent that only makes sense for UI work: installed only when a UI is detected.
 export const UI_AGENT = 'wireframe-proposer';
@@ -112,8 +113,8 @@ export function listNames(dir, { dirs = false } = {}) {
     .sort();
 }
 
-// The default order of Shipline's agents.
-const AGENT_ORDER = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
+// The default order of Shipline's agents (the order of the Steps tab's roles).
+const AGENT_ORDER = ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer'];
 export function shippedAgents() {
   const names = listNames(path.join(TEMPLATES, 'claude', 'agents'));
   return [...AGENT_ORDER.filter((n) => names.includes(n)), ...names.filter((n) => !AGENT_ORDER.includes(n))];
@@ -176,7 +177,7 @@ export function installInfo(root) {
   };
 }
 
-// A config.yml text with `commands` (test, lint, build, dev) filled in; left as it is when none is set.
+// A config.yml text with `commands` (test, lint, build, dev, qa) filled in; left as it is when none is set.
 export function fillCommands(text, detected) {
   const commands = pickCommands(detected);
   if (!CONFIG_COMMAND_KEYS.some((k) => commands[k])) return text;
@@ -217,7 +218,7 @@ export function nextSteps() {
     'Next step',
     '  Commit the setup (git add .shipline .claude CLAUDE.md && git commit -m "Add Shipline"), open Claude Code in this folder (`claude`)',
     '  and trust it when asked, so the hooks run, then ask for a change: Shipline guides it along the standard path.',
-    '  To tailor the rules to this repo, run /shipline-setup in Claude Code (or `npx @forgeyard/shipline ui`, then Setup).',
+    '  To tailor the rules to this repo, run /shipline-setup in Claude Code (or Setup in the Shipline app).',
   ];
 }
 

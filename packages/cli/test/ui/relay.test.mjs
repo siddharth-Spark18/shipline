@@ -10,7 +10,7 @@ import net from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
-import { CLI_ROOT, makeRepo, removeDir } from '../helpers.mjs';
+import { CLI_ROOT, hook, makeRepo, removeDir } from '../helpers.mjs';
 import { api, openEvents, rawRequest, sleep, startUi } from './helpers.mjs';
 import {
   isEventType,
@@ -265,7 +265,8 @@ describe('POST /api/relay', () => {
     const pending = relayPost(ui, secret, { tool_name: 'Bash', input: { command: 'npm test' }, tool_use_id: 'toolu_a' });
     const p = await ev.waitFor(isPrompt, WAIT_MS, since);
     // allowForChat and rule (C1.7): whether "Allow for this chat" is offered, and the rule options 2 and 3 would remember.
-    assert.deepEqual(Object.keys(p.data).sort(), ['allowForChat', 'chatId', 'expiresAt', 'fixed', 'id', 'input', 'repoId', 'rule', 'tool']);
+    assert.deepEqual(Object.keys(p.data).sort(), ['allowForChat', 'askedBy', 'chatId', 'expiresAt', 'fixed', 'id', 'input', 'repoId', 'rule', 'tool']);
+    assert.equal(p.data.askedBy, null, 'no guardrail asked');
     assert.equal(p.data.allowForChat, ALLOW_FOR_CHAT_SUPPORTED);
     assert.equal(p.data.rule, 'Bash(npm test:*)');
     assert.equal(p.data.chatId, id);
@@ -287,6 +288,19 @@ describe('POST /api/relay', () => {
     const again = await api(ui, 'POST', `/api/prompts/${p.data.id}`, { body: { decision: 'deny' } });
     assert.equal(again.status, 404);
     assert.equal(again.json.error.code, 'not-found');
+  });
+
+  test('a card names the Shipline guardrail that asked, from the guard hook\'s own record of this very call', async () => {
+    const input = { file_path: path.join(dir, '.claude', 'settings.json'), content: '{}' };
+    hook(dir, 'guard.mjs', { session_id: id, cwd: dir, hook_event_name: 'PreToolUse', tool_name: 'Write', tool_use_id: 'toolu_rail', tool_input: input });
+    for (const [toolUseId, askedBy] of [['toolu_rail', { kind: 'rail', id: 'agent_config' }], ['toolu_other', null]]) {
+      const since = ev.mark();
+      const pending = relayPost(ui, secret, { tool_name: 'Write', input, tool_use_id: toolUseId });
+      const p = await ev.waitFor(isPrompt, WAIT_MS, since);
+      assert.deepEqual(p.data.askedBy, askedBy, toolUseId);
+      await api(ui, 'POST', `/api/prompts/${p.data.id}`, { body: { decision: 'deny' } });
+      await pending;
+    }
   });
 
   test('any Origin header gives 403 bad-origin, even with the right secret, and creates no prompt', async () => {
@@ -381,7 +395,7 @@ describe('round trips through claude and the relay', () => {
       assert.deepEqual(rec.answer, { behavior: 'allow', updatedInput: { command: 'npm test' } });
       // The relay the fake started is the one in the MCP config, and it did the handshake.
       assert.equal(rec.handshake.init.result.serverInfo.name, 'shipline_ui');
-      assert.deepEqual(rec.handshake.list.result.tools.map((t) => t.name), ['approve']);
+      assert.deepEqual(rec.handshake.list.result.tools.map((t) => t.name), ['approve', 'request_test_run', 'offer_fresh_chat']);
       const toolResult = ev.events.slice(since).find(isEventType(id, 'user'));
       assert.equal(toolResult.data.notices, undefined);
     } finally {

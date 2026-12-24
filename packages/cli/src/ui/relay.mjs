@@ -3,7 +3,11 @@
 // policy: it reads no task progress or config. A folderless chat (the desktop app) also lists `request_project`
 // (SHIPLINE_UI_RELAY_TOOLS names it), which goes to its own URL (SHIPLINE_UI_PROJECT_URL) and answers with
 // { result: 'created' | 'declined' | 'unavailable' }. A chat in an app repo lists `commit_workflow` instead (it goes to
-// SHIPLINE_UI_WORKFLOW_URL; the user sees the files and confirms) and gets back "created PR <url>", "cancelled" or the error.
+// SHIPLINE_UI_WORKFLOW_URL; the user sees the files and confirms) and gets back "created PR <url>", "cancelled" or the error, and
+// `propose_commands` (SHIPLINE_UI_COMMANDS_URL; the user edits and saves the commands on a card) which answers
+// { result: 'saved', commands } or { result: 'declined' }. A chat with a project (either kind) also lists `request_test_run`
+// (SHIPLINE_UI_QA_COMMANDS_URL; the user approves QA's test commands on one card, or Auto mode does) and `offer_fresh_chat`
+// (SHIPLINE_UI_FRESH_CHAT_URL; at Verify, the user may continue in a fresh chat). Neither takes arguments.
 // Node 20+, no dependencies.
 //
 // The wait uses node:http with no timeout, because the built-in global request API stops waiting for response
@@ -51,9 +55,44 @@ const COMMIT_WORKFLOW_TOOL = {
   inputSchema: { type: 'object', properties: {} },
 };
 
+const PROPOSE_COMMANDS_TOOL = {
+  name: 'propose_commands',
+  description:
+    'Asks the user, on a card in the Shipline app, to save the commands this project needs (the test, lint, build, dev or QA command). The user can edit each one first. Returns { result: "saved", commands } with the values as saved, or { result: "declined" }. Use it instead of asking the user to open Settings.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      test: { type: 'string', description: 'The command that runs the tests' },
+      lint: { type: 'string', description: 'The command that runs the linter' },
+      build: { type: 'string', description: 'The command that builds the project' },
+      dev: { type: 'string', description: 'The command that starts the app for Preview' },
+      qa: {
+        type: 'string',
+        description:
+          'A command that starts a separate copy of the app for QA, for example with test data',
+      },
+      reason: { type: 'string', description: 'One sentence on why these commands are needed' },
+    },
+  },
+};
+
+const REQUEST_TEST_RUN_TOOL = {
+  name: 'request_test_run',
+  description:
+    'Asks the user, on one card in the Shipline app, to approve the test commands QA will run for this task (in Auto mode it is approved without a card). Takes no arguments: Shipline reads the commands from the task itself. Call it after the test cases are matched to the code and before QA runs them. Returns { result: "approved", count }, { result: "declined" } (the command cases stay not-run), { result: "changed" } (the commands changed while the card was open: call it again) or { result: "error", message }.',
+  inputSchema: { type: 'object', properties: {} },
+};
+
+const OFFER_FRESH_CHAT_TOOL = {
+  name: 'offer_fresh_chat',
+  description:
+    'At the start of the Verify step, offers the user to continue in a fresh chat when this chat is large. Takes no arguments. Returns { result: "continue" } (go on in this chat) or { result: "handover", file } (write the handover note to that file, at most 40 lines, then end your turn: Shipline continues in a fresh chat).',
+  inputSchema: { type: 'object', properties: {} },
+};
+
 const UNAVAILABLE = { result: 'unavailable' };
 
-// The tools this relay lists: `approve` always, `request_project` or `commit_workflow` when SHIPLINE_UI_RELAY_TOOLS names it.
+// The tools this relay lists: `approve` always, `request_project`, or `commit_workflow` and `propose_commands`, when SHIPLINE_UI_RELAY_TOOLS names them.
 const toolNames = (env = process.env) =>
   String(env.SHIPLINE_UI_RELAY_TOOLS || 'approve')
     .split(',')
@@ -170,6 +209,63 @@ export function askWorkflow(
   return askProject(args, url, secret);
 }
 
+// POSTs the propose_commands call; resolves with { result, commands?, message? }, 'unavailable' when the UI can't be reached.
+export function askCommands(
+  args,
+  url = process.env.SHIPLINE_UI_COMMANDS_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return askProject(args, url, secret);
+}
+
+// POSTs the request_test_run call; resolves with { result, count?, message? }, 'unavailable' when the UI can't be reached.
+export function askTestRun(
+  args,
+  url = process.env.SHIPLINE_UI_QA_COMMANDS_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return askProject(args, url, secret);
+}
+
+// POSTs the offer_fresh_chat call; resolves with { result, file? }. When the UI can't be reached the answer is `continue`.
+export function askFreshChat(
+  args,
+  url = process.env.SHIPLINE_UI_FRESH_CHAT_URL,
+  secret = process.env.SHIPLINE_UI_RELAY_SECRET,
+) {
+  return askProject(args, url, secret).then((a) =>
+    a && a.result === 'unavailable' ? { result: 'continue' } : a,
+  );
+}
+
+// What the request_test_run tool answers Claude with: the answer as JSON, except an error, which is its reason.
+export function testRunText(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.result === 'approved') return JSON.stringify({ result: 'approved', count: a.count });
+  if (a.result === 'declined') return JSON.stringify({ result: 'declined' });
+  if (a.result === 'changed') return JSON.stringify({ result: 'changed' });
+  return (
+    a.message ||
+    'The test commands could not be approved from here. Ask the question `stage.mjs cases --commands` prints instead.'
+  );
+}
+
+// What the offer_fresh_chat tool answers Claude with.
+export function freshChatText(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.result === 'handover' && typeof a.file === 'string')
+    return JSON.stringify({ result: 'handover', file: a.file });
+  return JSON.stringify({ result: 'continue' });
+}
+
+// What the propose_commands tool answers Claude with: the answer as JSON for saved and declined, else the reason.
+export function commandsText(answer) {
+  const a = answer && typeof answer === 'object' ? answer : {};
+  if (a.result === 'saved') return JSON.stringify({ result: 'saved', commands: a.commands || {} });
+  if (a.result === 'declined') return JSON.stringify({ result: 'declined' });
+  return a.message || 'The commands could not be proposed from here.';
+}
+
 // What the commit_workflow tool answers Claude with.
 export function workflowText(answer) {
   const a = answer && typeof answer === 'object' ? answer : {};
@@ -187,6 +283,9 @@ export async function handleMessage(
   ask = askUi,
   askAboutProject = askProject,
   askAboutWorkflow = askWorkflow,
+  askAboutCommands = askCommands,
+  askAboutTestRun = askTestRun,
+  askAboutFreshChat = askFreshChat,
 ) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg))
     return failure(null, -32600, 'Invalid Request');
@@ -208,6 +307,9 @@ export async function handleMessage(
           APPROVE_TOOL,
           ...(toolNames().includes('request_project') ? [REQUEST_PROJECT_TOOL] : []),
           ...(toolNames().includes('commit_workflow') ? [COMMIT_WORKFLOW_TOOL] : []),
+          ...(toolNames().includes('propose_commands') ? [PROPOSE_COMMANDS_TOOL] : []),
+          ...(toolNames().includes('request_test_run') ? [REQUEST_TEST_RUN_TOOL] : []),
+          ...(toolNames().includes('offer_fresh_chat') ? [OFFER_FRESH_CHAT_TOOL] : []),
         ],
       });
     case 'tools/call': {
@@ -223,6 +325,26 @@ export async function handleMessage(
           content: [{ type: 'text', text: workflowText(answer) }],
           ...(fine ? {} : { isError: true }),
         });
+      }
+      if (p.name === 'propose_commands' && toolNames().includes('propose_commands')) {
+        const answer = await askAboutCommands(p.arguments || {});
+        const fine = answer && (answer.result === 'saved' || answer.result === 'declined');
+        return reply(msg.id, {
+          content: [{ type: 'text', text: commandsText(answer) }],
+          ...(fine ? {} : { isError: true }),
+        });
+      }
+      if (p.name === 'request_test_run' && toolNames().includes('request_test_run')) {
+        const answer = await askAboutTestRun({});
+        const fine = answer && ['approved', 'declined', 'changed'].includes(answer.result);
+        return reply(msg.id, {
+          content: [{ type: 'text', text: testRunText(answer) }],
+          ...(fine ? {} : { isError: true }),
+        });
+      }
+      if (p.name === 'offer_fresh_chat' && toolNames().includes('offer_fresh_chat')) {
+        const answer = await askAboutFreshChat({});
+        return reply(msg.id, { content: [{ type: 'text', text: freshChatText(answer) }] });
       }
       if (p.name !== 'approve') return failure(msg.id, -32602, `Unknown tool: ${p.name}`);
       const answer = await ask(p.arguments || {});

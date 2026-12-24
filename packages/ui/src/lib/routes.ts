@@ -3,13 +3,15 @@
  *   #/chat/<chatId>     a chat (the server maps the id to its project)
  *   #/new               the new-chat screen (`#/new/<repoId>` presets its project). In the desktop app a bare `#/new` is the
  *                       screen with No folder; the browser UI presets the last-used project
- *   #/all               All projects
+ *   #/all[?tab=projects|needs&project=<repoId>]   All projects, on its Board (default), Projects or Needs you tab; `project`
+ *                       filters the Board. An unknown tab opens Board; an unknown project is checked against the list (app code)
  *   #/chats             the phone's Chats tab (the flat chat list)
  *   #/onboarding        the desktop app's first-run flow (full window)
  *   #/settings          the desktop app's Settings, at the section last used (General the first time)
  *   #/settings/general | /accounts | /workflow | /review | /agents | /phone | /about   one section of Settings (an unknown section
  *                       opens General; the old /shipline opens Workflow and the old /maintenance opens About; /workflow/guardrails
- *                       opens Workflow on its Guardrails tab)
+ *                       opens Workflow on its Guardrails tab; /workflow/steps and /workflow/steps/<step id> open its Steps tab, on
+ *                       that step (an unknown id opens Build; on a phone a bare /steps is the path))
  *   #/settings/project/<repoId>/commands | /allowed | /terminal   the settings of one project (a bare `#/settings/project/<repoId>`
  *                       opens Commands; an unknown project opens the last-used one, see app.tsx)
  *   #/setup/<repoId>    Setup of one project (the CLI's browser UI; the desktop app redirects every Setup address to Settings)
@@ -48,10 +50,14 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 export const PROJECT_SUBS = ['commands', 'allowed', 'terminal'] as const;
 export type ProjectSub = (typeof PROJECT_SUBS)[number];
 
+/** The tabs of All projects, as they are in the hash (`tab=projects`, `tab=needs`; the Board is the bare address). */
+export const ALL_TABS = ['board', 'projects', 'needs'] as const;
+export type AllTab = (typeof ALL_TABS)[number];
+
 export type Route =
   | { kind: 'chat'; chatId: string }
   | { kind: 'new'; repoId: string | null }
-  | { kind: 'all' }
+  | { kind: 'all'; tab: AllTab; project: string | null }
   /** The phone's Chats tab (the chat list). */
   | { kind: 'chats' }
   /** The desktop app's first-run flow. */
@@ -64,7 +70,9 @@ export type Route =
       kind: 'settings';
       section: SettingsSection | null;
       project?: { repoId: string | null; sub: ProjectSub };
-      tab?: 'guardrails';
+      tab?: 'guardrails' | 'steps';
+      /** The step of the Steps tab the address names (`#/settings/workflow/steps/<id>`). */
+      step?: string;
     }
   | { kind: 'setup'; repoId: string; sub: SetupSub }
   /** The Usage explorer; `search` is its view as a query string (no `?`). */
@@ -87,12 +95,23 @@ export const ALL_HASH = '#/all';
 export const NEW_HASH = '#/new';
 export const USAGE_HASH = '#/usage';
 export const REVIEW_HASH = '#/review';
+/** All projects on a tab, with the Board's project filter: `#/all?tab=needs`, `#/all?project=<id>`. */
+export function allHash(tab: AllTab = 'board', project: string | null = null): string {
+  const q = new URLSearchParams();
+  if (tab !== 'board') q.set('tab', tab);
+  if (project) q.set('project', project);
+  const s = q.toString();
+  return s ? `${ALL_HASH}?${s}` : ALL_HASH;
+}
 /** The removed Health page's address: it redirects to Usage (see app.tsx). */
 export const OLD_HEALTH_HASH = '#/health';
 export const CHATS_HASH = '#/chats';
 export const ONBOARDING_HASH = '#/onboarding';
 export const SETTINGS_HASH = '#/settings';
 export const settingsSectionHash = (section: SettingsSection) => `${SETTINGS_HASH}/${section}`;
+/** The Steps tab of Workflow, on one step (none: the path, which is the first screen on a phone). */
+export const settingsStepsHash = (stepId?: string) =>
+  `${settingsSectionHash('workflow')}/steps${stepId ? `/${encodeURIComponent(stepId)}` : ''}`;
 export const settingsProjectHash = (repoId: string, sub: ProjectSub = 'commands') =>
   `${SETTINGS_HASH}/project/${encodeURIComponent(repoId)}/${sub}`;
 
@@ -162,7 +181,12 @@ const decode = (v: string | undefined): string | null => {
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#/, '');
   let m: RegExpExecArray | null;
-  if (h === '/all') return { kind: 'all' };
+  if (h === '/all' || h.startsWith('/all?')) {
+    const q = new URLSearchParams(h.slice('/all?'.length));
+    // Values are matched against the known tabs; anything else is the Board. The project id is matched by the page.
+    const tab = ALL_TABS.find((t) => t === q.get('tab')) ?? 'board';
+    return { kind: 'all', tab, project: q.get('project') || null };
+  }
   if (h === '/usage' || h.startsWith('/usage?'))
     return { kind: 'usage', search: h.slice('/usage'.length + 1) };
   let u = /^\/usage\/task\/([^/?]+)\/([^/?]+)/.exec(h);
@@ -204,7 +228,7 @@ export function parseHash(hash: string): Route {
       project: { repoId: decode(m[1]), sub: sub ?? 'commands' },
     };
   }
-  m = /^\/settings\/([^/?]*)(?:\/([^/?]*))?/.exec(h);
+  m = /^\/settings\/([^/?]*)(?:\/([^/?]*))?(?:\/([^/?]*))?/.exec(h);
   if (m) {
     // The old "Shipline rules & config" section is Workflow now, and Maintenance is About & diagnostics.
     const id = m[1] === 'shipline' ? 'workflow' : m[1] === 'maintenance' ? 'about' : m[1];
@@ -213,6 +237,9 @@ export function parseHash(hash: string): Route {
       kind: 'settings',
       section: section ?? 'general',
       ...(section === 'workflow' && m[2] === 'guardrails' ? { tab: 'guardrails' as const } : {}),
+      ...(section === 'workflow' && m[2] === 'steps'
+        ? { tab: 'steps' as const, ...(decode(m[3]) ? { step: decode(m[3]) as string } : {}) }
+        : {}),
     };
   }
   if (h === '/setup' || h === '/setup/')

@@ -1,3 +1,4 @@
+import { agentName } from '@/lib/flow';
 import { useChatAgents } from '@/lib/queries';
 import { AgentSteps } from '@/pages/chat/agent-steps';
 import { Gone } from '@/components/side-panel/tab-strip';
@@ -28,7 +29,7 @@ export function AgentView({
       <header className="flex shrink-0 flex-col gap-1 border-b px-3 py-2 text-sm">
         <div className="flex min-w-0 items-center gap-2">
           <StateMark state={state} />
-          <h3 className="font-semibold">{agent.type}</h3>
+          <h3 className="font-semibold">{agentName(agent.type)}</h3>
           <span className="text-xs text-muted-foreground" aria-live="off">
             {[state, elapsed].filter(Boolean).join(' · ')}
           </span>

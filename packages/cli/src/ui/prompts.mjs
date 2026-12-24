@@ -5,12 +5,30 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { safeEqual } from './auth.mjs';
-import { HttpError } from './http.mjs';
+import { HttpError, laptopOnly } from './http.mjs';
 import { appendAllowRule, ruleFor, splitRule } from './local-settings.mjs';
 import { log } from './log.mjs';
-import { uiStateDir } from './sessions.mjs';
+import { HANDOVER_FILE } from './fresh-chat.mjs';
+import { DENY_MESSAGE } from './tool-stops.mjs';
+import { getChat, uiStateDir } from './sessions.mjs';
+import { stateDir } from '../store.mjs';
+import {
+  commandsLib,
+  markNewCommands,
+  recordCommandsApproval,
+  revokeCommandsApproval,
+  storeTaskDir,
+  taskCommands,
+} from './tasks.mjs';
 import { AUTO_ALLOWED_TOOLS } from './scratch-chats.mjs';
 import { FIXED_QUESTIONS as PACKAGED_FIXED_QUESTIONS } from '../../templates/shipline/bin/lib.mjs';
+import {
+  COMMAND_MAX_LENGTH,
+  commandProblem,
+  hasCommittedShipline,
+  readMachineData,
+  setMachineCommands,
+} from '../machine.mjs';
 
 // How long a prompt waits for the developer: 25 minutes.
 // Checked in the claude 2.1.331 binary (not with a live 30-minute call): a stdio MCP server's tool call has no
@@ -27,7 +45,7 @@ export const ALLOW_FOR_CHAT_SUPPORTED = true;
 
 const REASON_LIMIT = 2000;
 
-export const DENY_MESSAGE = 'Denied by the developer in Shipline UI';
+export { DENY_MESSAGE };
 // Verified 2026-11-04 (claude 2.1.317): AskUserQuestion arrives here and is answered through updatedInput.answers.
 export const ASK_USER_QUESTION = 'AskUserQuestion';
 const MCP_SERVER_NAME = 'shipline_ui';
@@ -43,6 +61,19 @@ export const REQUEST_PROJECT = 'request_project';
 // the user's approval, so the permission relay answers the call itself (relayHandler).
 export const COMMIT_WORKFLOW = 'commit_workflow';
 export const COMMIT_WORKFLOW_TOOL = `mcp__shipline_ui__${COMMIT_WORKFLOW}`;
+// The tool an app repo chat calls to propose the project's commands (relay.mjs), and what a card of that kind is ('commands').
+// Like commit_workflow, the card is the user's approval, so the permission relay lets the call through itself.
+export const PROPOSE_COMMANDS = 'propose_commands';
+export const PROPOSE_COMMANDS_TOOL = `mcp__shipline_ui__${PROPOSE_COMMANDS}`;
+// The tool an app chat calls to have the developer approve QA's test commands on one card (relay.mjs), and what a card of that
+// kind is ('qa-commands'). The card is the approval, so the permission relay lets the call through itself. Nothing is approved
+// before the developer presses Run them (or the chat runs in Auto mode: then the server records it, see qaCommandsRequestHandler).
+export const REQUEST_TEST_RUN = 'request_test_run';
+export const REQUEST_TEST_RUN_TOOL = `mcp__shipline_ui__${REQUEST_TEST_RUN}`;
+// The tool an app chat calls at the start of Verify to offer a fresh chat (relay.mjs); its card is of kind 'fresh-chat'.
+export const OFFER_FRESH_CHAT = 'offer_fresh_chat';
+export const OFFER_FRESH_CHAT_TOOL = `mcp__shipline_ui__${OFFER_FRESH_CHAT}`;
+const COMMAND_KEYS = ['test', 'lint', 'build', 'dev', 'qa'];
 const NAME_HINT_LIMIT = 200;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -89,30 +120,37 @@ export function createPrompts(app) {
     allowForChat: false,
     rule: null,
   });
-  // A "Commit the workflow" card (an app repo chat) is a prompt of kind 'workflow-export'.
+  // A "Commit the workflow" card (an app repo chat) is a prompt of kind 'workflow-export'; a "Commands for this project" card
+  // is one of kind 'commands'.
   const view = (p) =>
     p.kind === 'workflow-export'
       ? cardView(p, 'workflow-export', false)
-      : p.kind === 'project'
-        ? cardView(p, 'project', p.offer)
-        : {
-            fixed: fixedKindOf(p),
-            id: p.id,
-            chatId: p.chatId,
-            tool: p.tool,
-            input: p.input,
-            expiresAt: p.expiresAt,
-            allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
-            rule: ruleFor(p.tool, p.input),
-          };
+      : p.kind === 'commands' || p.kind === 'qa-commands' || p.kind === 'fresh-chat'
+        ? cardView(p, p.kind, false)
+        : p.kind === 'project'
+          ? cardView(p, 'project', p.offer)
+          : {
+              fixed: fixedKindOf(p),
+              id: p.id,
+              chatId: p.chatId,
+              tool: p.tool,
+              input: p.input,
+              expiresAt: p.expiresAt,
+              allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
+              rule: ruleFor(p.tool, p.input),
+              askedBy: p.askedBy || null,
+            };
 
-  // What a prompt's waiting caller gets when nobody answers it: a permission denial, or `declined` for a project card.
+  // What a prompt's waiting caller gets when nobody answers it: a permission denial, `declined` for a project, commands or test
+  // commands card, `continue` for a fresh-chat card, `cancelled` for a workflow card.
   const refusal = (p, message) =>
-    p.kind === 'project'
+    p.kind === 'project' || p.kind === 'commands' || p.kind === 'qa-commands'
       ? { result: 'declined' }
-      : p.kind === 'workflow-export'
-        ? { result: 'cancelled' }
-        : { behavior: 'deny', message };
+      : p.kind === 'fresh-chat'
+        ? { result: 'continue' }
+        : p.kind === 'workflow-export'
+          ? { result: 'cancelled' }
+          : { behavior: 'deny', message };
 
   // Pending prompts are sent again on every SSE connect, so reloading the tab doesn't lose them.
   app.hub.onConnect((reply) => {
@@ -160,6 +198,17 @@ export function createPrompts(app) {
     if (app.projectMode === 'machine' && body.tool_name === COMMIT_WORKFLOW_TOOL)
       return { behavior: 'allow', updatedInput: body.input || {} };
 
+    // Likewise propose_commands: its card is the approval, and nothing is saved before the user presses Save.
+    if (app.projectMode === 'machine' && body.tool_name === PROPOSE_COMMANDS_TOOL)
+      return { behavior: 'allow', updatedInput: body.input || {} };
+
+    // The two tools of a chat with a project (never a folderless chat): their cards are the approval, so nothing asks first.
+    if (
+      app.projectMode !== 'scratch' &&
+      (body.tool_name === REQUEST_TEST_RUN_TOOL || body.tool_name === OFFER_FRESH_CHAT_TOOL)
+    )
+      return { behavior: 'allow', updatedInput: body.input || {} };
+
     return new Promise((resolve) => {
       const p = {
         id: crypto.randomUUID(),
@@ -167,6 +216,7 @@ export function createPrompts(app) {
         tool: body.tool_name,
         input: body.input || {},
         toolUseId: body.tool_use_id || null,
+        askedBy: guardAsk(chatId, body.tool_use_id),
         expiresAt: Date.now() + timeoutMs,
         byUser: false,
         resolve,
@@ -213,6 +263,21 @@ export function createPrompts(app) {
           'A workflow card is answered with deny or by the export',
         );
       settle(p, 'declined', { result: 'cancelled' });
+      return { ok: true };
+    }
+    if (p.kind === 'commands') {
+      // The card is answered here only with "Not now"; Save is POST /api/commands/answer.
+      if (body.decision !== 'deny')
+        throw new HttpError(400, 'bad-request', 'A commands card is answered with deny or saved');
+      settle(p, 'declined', { result: 'declined' });
+      return { ok: true };
+    }
+    if (p.kind === 'qa-commands' || p.kind === 'fresh-chat') {
+      // The card is answered here only with "Not yet" / "Not now"; the other button is its own route (the approval re-checks the
+      // list, the fresh chat starts a handover).
+      if (body.decision !== 'deny')
+        throw new HttpError(400, 'bad-request', 'This card is answered on its own buttons');
+      settle(p, 'declined', refusal(p));
       return { ok: true };
     }
     if (p.kind === 'project') {
@@ -286,8 +351,8 @@ export function createPrompts(app) {
     return p;
   }
 
-  const textOf = (v) =>
-    typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, NAME_HINT_LIMIT) : '';
+  const textOf = (v, limit = NAME_HINT_LIMIT) =>
+    typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
 
   // POST /api/project/request (the relay's request_project call): holds a project card until it is answered. A card the
   // header button opened is replaced by this one, which has a call waiting on it.
@@ -374,6 +439,322 @@ export function createPrompts(app) {
     });
   }
 
+  // ----- the "Commands for this project" card (app repo chats) -----
+
+  function commandsPending(chatId) {
+    return [...pending.values()].find((p) => p.kind === 'commands' && p.chatId === chatId) || null;
+  }
+
+  // The card's own refusal of a value: 400 with the field and the reason in the details.
+  const badCommand = (field, message) =>
+    new HttpError(400, 'bad-command', message, { field, message });
+
+  // POST /api/commands/request (the relay's propose_commands call): checks the proposal (one line, at most 500 characters,
+  // the QA command against the guardrails), then holds a card until it is saved or declined. No card is shown for a bad
+  // proposal: Claude gets { result: 'error', message }. Nothing is saved here. The answer is { result: 'saved', commands },
+  // { result: 'declined' }, { result: 'error', message } or { result: 'unavailable' }.
+  function commandsRequestHandler({ req, res, body }) {
+    if (req.headers.origin !== undefined)
+      throw new HttpError(403, 'bad-origin', 'Origin not allowed');
+    const supplied = req.headers['x-shipline-relay'];
+    const chatId = typeof supplied === 'string' && supplied ? chatForSecret(supplied) : null;
+    if (!chatId) throw new HttpError(403, 'bad-secret', 'Wrong relay secret');
+    if (app.projectMode !== 'machine') return { result: 'unavailable' };
+    if (hasCommittedShipline(root))
+      return {
+        result: 'unavailable',
+        message:
+          "This project's commands are in its committed .shipline/config.yml and are changed in Setup, not on a card. Say which commands are missing and go on.",
+      };
+    const b = isObject(body) ? body : {};
+    const proposed = {};
+    for (const key of COMMAND_KEYS) {
+      if (b[key] === undefined || b[key] === null) continue;
+      if (typeof b[key] !== 'string')
+        return { result: 'error', message: `The ${key} command must be text.` };
+      const value = b[key].trim();
+      if (!value) continue;
+      const problem = commandProblem(root, key, value);
+      if (problem)
+        return { result: 'error', message: `The ${key} command was refused. ${problem}` };
+      proposed[key] = value;
+    }
+    if (!Object.keys(proposed).length)
+      return {
+        result: 'error',
+        message: `Propose at least one command (one line, at most ${COMMAND_MAX_LENGTH} characters).`,
+      };
+    const saved = readMachineData(root).commands;
+    const current = Object.fromEntries(COMMAND_KEYS.map((k) => [k, saved[k] || '']));
+    return new Promise((resolve) => {
+      const old = commandsPending(chatId);
+      if (old) settle(old, 'replaced', refusal(old));
+      const p = {
+        id: crypto.randomUUID(),
+        chatId,
+        kind: 'commands',
+        tool: PROPOSE_COMMANDS,
+        input: { reason: textOf(b.reason, 400), commands: proposed, current },
+        toolUseId: null,
+        expiresAt: Date.now() + timeoutMs,
+        byUser: false,
+        resolve,
+        timer: null,
+      };
+      p.timer = setTimeout(() => settle(p, 'timeout', refusal(p)), timeoutMs);
+      pending.set(p.id, p);
+      log('prompt', { id: p.id, chatId, tool: p.tool, toolUseId: null });
+      app.hub.send('prompt', view(p));
+      if (app.changed) app.changed();
+      // The relay went away (claude was killed): drop the card.
+      res.on('close', () => settle(p, 'declined', refusal(p)));
+    });
+  }
+
+  // POST /api/commands/answer: { promptId, action: 'save', commands } or { promptId, action: 'decline' }. Save stores what the
+  // card's fields hold now (never the original proposal), only from this computer; an emptied field keeps what is saved. A value
+  // that is refused answers 400 bad-command and the card stays open. Decline is also allowed from a paired phone.
+  function commandsAnswerHandler({ body, who }) {
+    if (!isObject(body) || typeof body.promptId !== 'string')
+      throw new HttpError(400, 'bad-request', 'promptId is required');
+    if (body.action !== 'save' && body.action !== 'decline')
+      throw new HttpError(400, 'bad-request', 'action must be "save" or "decline"');
+    const p = pending.get(body.promptId);
+    if (!p || p.kind !== 'commands')
+      throw new HttpError(404, 'not-found', 'No such card, or it is already answered');
+    if (body.action === 'decline') {
+      settle(p, 'declined', { result: 'declined' });
+      return { ok: true };
+    }
+    laptopOnly(who);
+    if (!isObject(body.commands))
+      throw new HttpError(400, 'bad-request', 'commands must be an object');
+    const first = Object.keys(p.input.commands)[0] || COMMAND_KEYS[0];
+    const commands = {};
+    for (const [key, raw] of Object.entries(body.commands)) {
+      if (!COMMAND_KEYS.includes(key))
+        throw badCommand(key, 'This is not a command Shipline knows.');
+      if (typeof raw !== 'string') throw badCommand(key, 'It must be text.');
+      const value = raw.trim();
+      if (!value) continue; // an emptied field keeps what is saved
+      const problem = commandProblem(root, key, value);
+      if (problem) throw badCommand(key, problem);
+      commands[key] = value;
+    }
+    if (!Object.keys(commands).length) throw badCommand(first, 'Enter at least one command.');
+    setMachineCommands(root, { commands });
+    if (app.repo.reloadConfig) app.repo.reloadConfig();
+    log('commands-saved', { chatId: p.chatId, keys: Object.keys(commands) });
+    settle(p, 'saved', { result: 'saved', commands });
+    return { ok: true };
+  }
+
+  // ----- the "Run these test commands?" card and the fresh-chat offer (chats of a project) -----
+
+  // The chat a relay call comes from: no Origin, and the per-spawn secret. Never the body.
+  function chatOfRelay(req) {
+    if (req.headers.origin !== undefined)
+      throw new HttpError(403, 'bad-origin', 'Origin not allowed');
+    const supplied = req.headers['x-shipline-relay'];
+    const chatId = typeof supplied === 'string' && supplied ? chatForSecret(supplied) : null;
+    if (!chatId) throw new HttpError(403, 'bad-secret', 'Wrong relay secret');
+    return chatId;
+  }
+
+  // The task folder this chat is on now: its session state (written by stage.mjs), else its entry in sessions.json.
+  function chatTaskDir(chatId) {
+    try {
+      const j = JSON.parse(readFileSync(path.join(stateDir(root), `${chatId}.json`), 'utf8'));
+      if (j && typeof j.task_dir === 'string' && j.task_dir) return j.task_dir;
+    } catch {
+      // No state file: the chat has no task yet.
+    }
+    const entry = getChat(root, chatId);
+    return entry && typeof entry.task_dir === 'string' ? entry.task_dir : null;
+  }
+
+  // Why a permission card is there, when a Shipline guardrail asked for it: { kind: 'rail' | 'protected', id }, else null. The guard
+  // hook records its last decision per session; only the record of this very call counts.
+  function guardAsk(chatId, toolUseId) {
+    if (!toolUseId) return null;
+    try {
+      const d = JSON.parse(
+        readFileSync(path.join(stateDir(root), `${chatId}.decision.json`), 'utf8'),
+      );
+      if (d.toolUseId !== toolUseId || d.decision !== 'ask' || typeof d.id !== 'string')
+        return null;
+      return d.kind === 'rail' || d.kind === 'protected' ? { kind: d.kind, id: d.id } : null;
+    } catch {
+      return null; // no record: Claude Code itself asked
+    }
+  }
+
+  const cardOf = (kind, chatId) =>
+    [...pending.values()].find((p) => p.kind === kind && p.chatId === chatId) || null;
+
+  // Opens a card of `kind` for the chat (a card of that kind that is open is settled as replaced) and holds the call until
+  // it is answered. `extra` is kept on the prompt for the answer route.
+  function holdCard({ chatId, kind, tool, input, extra, res, resolve }) {
+    const old = cardOf(kind, chatId);
+    if (old) settle(old, 'replaced', refusal(old));
+    const p = {
+      id: crypto.randomUUID(),
+      chatId,
+      kind,
+      tool,
+      input,
+      ...extra,
+      toolUseId: null,
+      expiresAt: Date.now() + timeoutMs,
+      byUser: false,
+      resolve,
+      timer: null,
+    };
+    p.timer = setTimeout(() => settle(p, 'timeout', refusal(p)), timeoutMs);
+    pending.set(p.id, p);
+    log('prompt', { id: p.id, chatId, tool: p.tool, toolUseId: null });
+    app.hub.send('prompt', view(p));
+    if (app.changed) app.changed();
+    // The relay went away (claude was killed): drop the card.
+    res.on('close', () => settle(p, 'declined', refusal(p)));
+    return p;
+  }
+
+  // POST /api/qa-commands/request (the relay's request_test_run call, relay secret only). The server finds the chat's task from its
+  // session state and reads test-cases.json itself: Claude never supplies the list. Answers { result: 'approved', count } (the user
+  // approved exactly this list before, or the chat runs in Auto mode: then the server records it), { result: 'declined' },
+  // { result: 'changed' }, { result: 'error', message } or { result: 'unavailable' }. Otherwise any earlier approval is replaced by
+  // "Not yet" (so the runner refuses while the card is open) and the card holds the call.
+  function qaCommandsRequestHandler({ req, res }) {
+    const chatId = chatOfRelay(req);
+    if (app.projectMode === 'scratch') return { result: 'unavailable' };
+    const c = commandsLib(app);
+    if (!c) return { result: 'unavailable' };
+    const t = taskCommands(app, chatTaskDir(chatId));
+    if (!t.ok) return { result: 'error', message: t.message };
+    const count = t.lines.length;
+    // Approved by the user for exactly this list (a record Auto mode made doesn't count: the runner is given no session here).
+    if (c.lib.commandsApproval(t.manifest, t.cases).ok) return { result: 'approved', count };
+    try {
+      // Auto mode: Claude may already run these commands there without asking, so the card would only be noise. The mode is what
+      // Claude Code reported for this chat, never anything the request says; an unknown mode is not Auto. A repo lib that can't
+      // tie the record to the chat gets the card.
+      if (c.sessionAware && app.chats && app.chats.observedMode(chatId) === 'auto') {
+        const saved = recordCommandsApproval(app, t.dir, {
+          lines: t.lines,
+          hash: t.hash,
+          via: 'auto-mode',
+          session: chatId,
+        });
+        if (!saved)
+          return { result: 'error', message: "The task's manifest could not be updated." };
+        log('qa-commands-auto', { chatId, count });
+        return { result: 'approved', count };
+      }
+      revokeCommandsApproval(app, t.dir);
+    } catch (e) {
+      return { result: 'error', message: `The approval could not be saved (${e && e.message}).` };
+    }
+    const { commands, hasPrevious } = markNewCommands(t.lines, t.manifest);
+    return new Promise((resolve) => {
+      holdCard({
+        chatId,
+        kind: 'qa-commands',
+        tool: REQUEST_TEST_RUN,
+        input: { taskTitle: textOf(t.title, 200), commands, hasPrevious },
+        extra: { qa: { dir: t.dir, hash: t.hash } },
+        res,
+        resolve,
+      });
+    });
+  }
+
+  // POST /api/qa-commands/answer: { promptId, action: 'approve' | 'decline' }, from the browser session or a paired phone (never the
+  // relay secret). Approve reads the cases again: when their commands changed while the card was open nothing is recorded and the
+  // call gets { result: 'changed' } (the response says so too, for the card's note). A write that fails leaves the card open.
+  function qaCommandsAnswerHandler({ body }) {
+    if (!isObject(body) || typeof body.promptId !== 'string')
+      throw new HttpError(400, 'bad-request', 'promptId is required');
+    if (body.action !== 'approve' && body.action !== 'decline')
+      throw new HttpError(400, 'bad-request', 'action must be "approve" or "decline"');
+    const p = pending.get(body.promptId);
+    if (!p || p.kind !== 'qa-commands')
+      throw new HttpError(404, 'not-found', 'No such card, or it is already answered');
+    if (body.action === 'decline') {
+      settle(p, 'declined', { result: 'declined' });
+      return { ok: true, result: 'declined' };
+    }
+    const t = taskCommands(app, p.qa.dir);
+    if (!t.ok || t.hash !== p.qa.hash) {
+      settle(p, 'changed', { result: 'changed' });
+      return { ok: true, result: 'changed' };
+    }
+    let saved = false;
+    try {
+      saved = recordCommandsApproval(app, t.dir, {
+        lines: t.lines,
+        hash: t.hash,
+        via: 'app',
+        session: p.chatId,
+      });
+    } catch (e) {
+      throw new HttpError(
+        500,
+        'write-failed',
+        `The approval could not be saved (${e && e.message}).`,
+      );
+    }
+    if (!saved)
+      throw new HttpError(500, 'write-failed', "The task's manifest could not be updated.");
+    log('qa-commands-approved', { chatId: p.chatId, count: t.lines.length });
+    settle(p, 'approved', { result: 'approved', count: t.lines.length });
+    return { ok: true, result: 'approved', count: t.lines.length };
+  }
+
+  // POST /api/fresh-chat/request (the relay's offer_fresh_chat call, relay secret only): { result: 'continue' } at once when no offer
+  // is due (fresh-chat.mjs decides), else a card whose answer is { result: 'handover', file } (the user said yes) or
+  // { result: 'continue' } (Not now, or the timeout).
+  function freshChatRequestHandler({ req, res }) {
+    const chatId = chatOfRelay(req);
+    if (app.projectMode === 'scratch' || !app.freshChat) return { result: 'continue' };
+    const due = app.freshChat.offerAtVerify(chatId, chatTaskDir(chatId));
+    if (!due) return { result: 'continue' };
+    return new Promise((resolve) => {
+      holdCard({
+        chatId,
+        kind: 'fresh-chat',
+        tool: OFFER_FRESH_CHAT,
+        input: { tokens: due.tokens, at: 'verify' },
+        extra: { fresh: { dir: due.dir } },
+        res,
+        resolve,
+      });
+    });
+  }
+
+  // POST /api/fresh-chat/answer: { promptId, action: 'accept' | 'decline' }, from the session or a paired phone. Accept tells Claude to
+  // write the handover note; the switch itself happens when that turn ends (chat.mjs).
+  function freshChatAnswerHandler({ body }) {
+    if (!isObject(body) || typeof body.promptId !== 'string')
+      throw new HttpError(400, 'bad-request', 'promptId is required');
+    if (body.action !== 'accept' && body.action !== 'decline')
+      throw new HttpError(400, 'bad-request', 'action must be "accept" or "decline"');
+    const p = pending.get(body.promptId);
+    if (!p || p.kind !== 'fresh-chat')
+      throw new HttpError(404, 'not-found', 'No such card, or it is already answered');
+    if (body.action === 'decline') {
+      settle(p, 'declined', { result: 'continue' });
+      return { ok: true };
+    }
+    const dir = storeTaskDir(root, p.fresh.dir);
+    app.freshChat.armHandover(p.chatId);
+    settle(p, 'accepted', {
+      result: 'handover',
+      file: dir ? path.join(dir, HANDOVER_FILE) : HANDOVER_FILE,
+    });
+    return { ok: true };
+  }
+
   return {
     timeoutMs,
     pendingCount: () => pending.size,
@@ -394,6 +775,14 @@ export function createPrompts(app) {
       { method: 'POST', path: '/api/relay', handler: relayHandler },
       { method: 'POST', path: '/api/prompts/:id', handler: answerHandler },
       { method: 'POST', path: '/api/project/request', handler: projectRequestHandler },
+      ...(app.projectMode !== 'scratch'
+        ? [
+            { method: 'POST', path: '/api/qa-commands/request', handler: qaCommandsRequestHandler },
+            { method: 'POST', path: '/api/qa-commands/answer', handler: qaCommandsAnswerHandler },
+            { method: 'POST', path: '/api/fresh-chat/request', handler: freshChatRequestHandler },
+            { method: 'POST', path: '/api/fresh-chat/answer', handler: freshChatAnswerHandler },
+          ]
+        : []),
       ...(app.projectMode === 'machine'
         ? [
             {
@@ -401,12 +790,33 @@ export function createPrompts(app) {
               path: '/api/workflow-export/request',
               handler: workflowRequestHandler,
             },
+            { method: 'POST', path: '/api/commands/request', handler: commandsRequestHandler },
+            { method: 'POST', path: '/api/commands/answer', handler: commandsAnswerHandler },
           ]
         : []),
       ...(app.projectMode === 'scratch'
         ? [{ method: 'POST', path: '/api/project/offer', handler: projectOfferHandler }]
         : []),
     ],
+
+    // The chat's mode is anything but Auto (what Claude Code reported): an approval Auto mode made for this chat's session, in any
+    // task folder the chat worked on, is replaced by "Not yet" at once. A run that has already started finishes.
+    revokeAutoApprovals(chatId, taskDirs) {
+      // The session's own task first: a task just started may not be in the chat's list yet.
+      const dirs = new Set([chatTaskDir(chatId), ...(taskDirs || [])].filter(Boolean));
+      for (const dir of dirs) {
+        const real = storeTaskDir(root, dir);
+        if (!real) continue;
+        try {
+          if (
+            revokeCommandsApproval(app, real, (a) => a.via === 'auto-mode' && a.session === chatId)
+          )
+            log('qa-commands-auto-revoked', { chatId });
+        } catch (e) {
+          log('qa-commands-revoke-failed', { chatId, message: e && e.message });
+        }
+      }
+    },
 
     // The project card of a chat that is waiting, or null.
     projectCardOf: (chatId) => {
@@ -471,11 +881,20 @@ export function createPrompts(app) {
                     SHIPLINE_UI_PROJECT_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/project/request`,
                   }
                 : {}),
-              // An app repo chat lists commit_workflow, which has its own route too.
+              // A chat with a project (a committed repo or an app repo) also lists request_test_run and offer_fresh_chat.
+              ...(app.projectMode !== 'scratch'
+                ? {
+                    SHIPLINE_UI_RELAY_TOOLS: `approve,${REQUEST_TEST_RUN},${OFFER_FRESH_CHAT}`,
+                    SHIPLINE_UI_QA_COMMANDS_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/qa-commands/request`,
+                    SHIPLINE_UI_FRESH_CHAT_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/fresh-chat/request`,
+                  }
+                : {}),
+              // An app repo chat lists commit_workflow and propose_commands, which have their own routes too.
               ...(app.projectMode === 'machine'
                 ? {
-                    SHIPLINE_UI_RELAY_TOOLS: `approve,${COMMIT_WORKFLOW}`,
+                    SHIPLINE_UI_RELAY_TOOLS: `approve,${COMMIT_WORKFLOW},${PROPOSE_COMMANDS},${REQUEST_TEST_RUN},${OFFER_FRESH_CHAT}`,
                     SHIPLINE_UI_WORKFLOW_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/workflow-export/request`,
+                    SHIPLINE_UI_COMMANDS_URL: `http://127.0.0.1:${port}/api/repos/${app.id}/commands/request`,
                   }
                 : {}),
               // In the desktop app, process.execPath is the app's own binary: without this it would start the app,
@@ -507,7 +926,13 @@ export function createPrompts(app) {
         if (p.chatId === chatId)
           settle(
             p,
-            p.kind === 'project' || p.kind === 'workflow-export' ? 'declined' : 'deny',
+            p.kind === 'project' ||
+              p.kind === 'workflow-export' ||
+              p.kind === 'commands' ||
+              p.kind === 'qa-commands' ||
+              p.kind === 'fresh-chat'
+              ? 'declined'
+              : 'deny',
             refusal(p, 'The chat was stopped'),
           );
       }

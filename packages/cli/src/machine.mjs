@@ -3,11 +3,15 @@
 // repos using it (repos.json) and each repo's own machine data (machine.json in its store), and plans the optional
 // terminal toggle. Node 22+, no dependencies.
 //
-//   <machine>/config.yml, rules.md       the one global config and project rules (yours: kept across launches)
+//   <machine>/config.yml, rules.md       the one global config and project rules (yours: kept across launches; an edited rules.md
+//                                        written for the nine-step path is merged into the new one once, with rules-notice.json)
+//   <machine>/security/                  the security rule files (core, stacks, appsec checklist, requirements): replaced on a
+//                                        launch while unedited, kept once edited
 //   <machine>/bin/                       the hook scripts (rendered copies of templates/shipline/bin) and the sh wrappers
 //   <machine>/plugin/                    the Claude Code plugin `shipline` (agents and skills)
 //   <machine>/.claude-plugin/            the local marketplace that lists plugin/ (for the terminal toggle)
 //   <machine>/settings.json              the hooks and allow rule, passed to chats the app starts
+//   <machine>/chat-settings/<chat>.json  one chat's own settings while it runs: the read rules for its personal skills (chatSettings)
 //   <machine>/system-prompt.md           what the CLAUDE.md block says in a repo
 //   <machine>/repos.json, version
 import { execFileSync } from 'node:child_process';
@@ -17,6 +21,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -25,17 +30,29 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, templateSettings } from './hashes.mjs';
+import { fileURLToPath } from 'node:url';
+import { PACKAGE_VERSION, TEMPLATES, claudeMdSection, sha256, templateSettings } from './hashes.mjs';
+import { mergeRules } from './rules-migration.mjs';
 import { detectCommands } from './detect-commands.mjs';
 import { readRepoVersion, semverGt } from './interface.mjs';
 import { gitCommonDir, gitRootOf } from './ui/repo.mjs';
-import { pickCommands } from './install.mjs';
+import { log } from './ui/log.mjs';
+import { readOpenTasks } from './ui/tasks.mjs';
+import {
+  bashDecision,
+  claudeConfigDir,
+  defaultConfig,
+  isSkillName,
+  makeMatchCtx,
+} from '../templates/shipline/bin/lib.mjs';
+import { pickCommands, shippedAgents } from './install.mjs';
 import { projectId, realRootOf } from './registry.mjs';
 import {
   machineConfigFile,
   machineDir,
   machineRepoFile,
   machineRulesFile,
+  loadMachineConfig,
   markMachineRoot,
   shiplineHome,
 } from './store.mjs';
@@ -55,10 +72,15 @@ export function machinePaths() {
     bin: path.join(dir, 'bin'),
     runHook: path.join(dir, 'bin', 'run-hook'),
     stage: path.join(dir, 'bin', 'stage'),
+    qaRun: path.join(dir, 'bin', 'qa-run'),
+    security: path.join(dir, 'security'),
+    rulesNotice: path.join(dir, 'rules-notice.json'),
     plugin: path.join(dir, 'plugin'),
+    contracts: path.join(dir, 'plugin', 'skills', 'shipline-workflow', 'contracts'),
     marketplace: dir,
     marketplaceFile: path.join(dir, '.claude-plugin', 'marketplace.json'),
     settings: path.join(dir, 'settings.json'),
+    chatSettings: path.join(dir, 'chat-settings'),
     systemPrompt: path.join(dir, 'system-prompt.md'),
     systemPromptCommitted: path.join(dir, 'system-prompt-committed.md'),
     repos: path.join(dir, 'repos.json'),
@@ -85,10 +107,21 @@ function homeForRule() {
 // A text as it can sit inside a JS string or template literal of any quote style.
 const jsEscape = (t) => t.replace(/[\\'"`$]/g, (c) => `\\${c}`);
 
-const AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer'];
+// Shipline's agents, read from the agent files the templates ship (so plan 4's agents join when their files exist).
+const AGENTS = shippedAgents();
 
+// The committed-repo wording of the templates' hook messages (run-hook.mjs, stage.mjs), which the app words for itself.
+const UPDATE_HINT =
+  "Update the workflow from the Shipline desktop app \\(All projects, the repo's ⋯ menu, Update workflow…\\), or ask whoever added Shipline to this repo to update it";
+const UPDATE_RE_CRASH = new RegExp(`${UPDATE_HINT}, or fix \\.shipline/bin\\.`, 'g');
+const UPDATE_RE = new RegExp(UPDATE_HINT, 'g');
+const SETUP_RE =
+  /Set the repo up from the Shipline desktop app \(Commit workflow to repo\), or ask whoever added Shipline to this repo to do it/g;
 // Rewrites text written for a committed repo (the templates) for the machine setup. The replacement table, in order:
-//   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run)
+//   0. the hook messages' committed-repo wording ("Update the workflow from the Shipline desktop app...") -> app-side wording
+//   1. `node .shipline/bin/stage.mjs`                  -> the stage wrapper (a command the model can run); `qa-run.mjs` likewise
+//      `.claude/skills/shipline-workflow/security/`    -> <machine>/security/
+//      `.claude/skills/shipline-workflow/contracts/`   -> <machine>/plugin/skills/shipline-workflow/contracts/ (the agents' contracts)
 //   2. `.claude/skills/shipline-workflow/rules.md`     -> <machine>/rules.md
 //   3. `.shipline/config.yml`                          -> <machine>/config.yml
 //   4. `.shipline/bin/` (and a bare `.shipline/bin`)    -> <machine>/bin/
@@ -106,11 +139,16 @@ export function renderMachineText(text, { code = false } = {}) {
   };
   // The store lives under this app's own data folder, not under ~/.shipline (the hook scripts keep their own literal).
   if (!code) rep(/~\/\.shipline(?![\w-])/g, homeForModel());
+  // The committed-repo wording becomes the app-side wording; before the path rewrites below.
+  rep(UPDATE_RE_CRASH, 'Open the Shipline app once to repair the setup.');
+  rep(UPDATE_RE, 'Update the Shipline app');
+  rep(SETUP_RE, 'Open the Shipline app once to repair the setup');
   rep(/node \.shipline\/bin\/stage\.mjs/g, fit(shQuote(p.stage)));
+  rep(/node \.shipline\/bin\/qa-run\.mjs/g, fit(shQuote(p.qaRun)));
+  rep(/\.claude\/skills\/shipline-workflow\/security\//g, fit(`${p.security}/`));
+  rep(/\.claude\/skills\/shipline-workflow\/contracts\//g, fit(`${p.contracts}/`));
   rep(/\.claude\/skills\/shipline-workflow\/rules\.md/g, fit(p.rules));
   rep(/\.shipline\/config\.yml/g, fit(p.config));
-  rep(/run \\?`npx @forgeyard\/shipline upgrade\\?` or fix \.shipline\/bin/g, 'open the Shipline app once to repair the setup');
-  rep(/Run \\?`npx @forgeyard\/shipline upgrade\\?`\./g, 'Update the Shipline app.');
   rep(/\.shipline\/bin\//g, fit(`${p.bin}/`));
   rep(/\.shipline\/bin(?![\w/])/g, fit(p.bin));
   rep(/Config lives in `\.shipline\/` \(config\.yml\)/g, fit(`Config lives in \`${p.dir}/\` (config.yml)`));
@@ -127,18 +165,25 @@ export function renderMachineText(text, { code = false } = {}) {
   return out;
 }
 
+// "a, b and c".
+const listOf = (items) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+
 // The CLAUDE.md block's text as a system prompt for chats: the block without its markers, worded for the machine setup.
 export function renderSystemPrompt() {
   let text = claudeMdSection()
     .replace(/<!-- shipline:(start|end) -->\n?/g, '')
     .replace('This repo uses Shipline:', 'Shipline is set up on this machine (nothing is installed in this repo):')
-    .replace(' or `npx @forgeyard/shipline ui`', ' or the Shipline app (Setup)')
-    .replace(' The hooks need Node 18+; the `shipline` CLI and UI need Node 22+.', '');
+    .replace(" or the Shipline desktop app's Settings", ' or the Shipline app (Setup)')
+    .replace(' The hooks need Node 18+.', '');
   text = renderMachineText(text);
   return (
     text.trimEnd() +
-    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are `shipline:planner`, `shipline:builder`, `shipline:reviewer`, `shipline:qa-bug-hunter` and `shipline:wireframe-proposer`.\n' +
-    '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n'
+    '\n- Shipline\'s agents and skills come from the `shipline` plugin, so they are named with its prefix: the skill is `shipline:shipline-workflow`; the agents are ' +
+      listOf(AGENTS.map((a) => `\`shipline:${a}\``)) +
+      '.\n' +
+    '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n' +
+    "- If this project's test, lint, build, dev or QA command is missing or can't work, call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit it: the app shows them on a card, the user edits and saves them, and you carry on. Never ask the user to type commands into Settings, and never edit the project's saved commands yourself.\n" +
+    '- At Verify, QA\'s test commands are approved with request_test_run and a large chat may be offered a fresh one with offer_fresh_chat (the `mcp__shipline_ui__request_test_run` and `mcp__shipline_ui__offer_fresh_chat` tools, no arguments): the workflow tells you when to call each.\n'
   );
 }
 
@@ -161,13 +206,77 @@ export function renderSettings() {
   const allow = t.permissions.allow.map((r) =>
     r === 'Bash(node .shipline/bin/stage.mjs:*)'
       ? `Bash(${shQuote(p.stage)}:*)`
-      : r.replace(/^(Read|Edit)\(~\/\.shipline\/\*\*\)$/, (_m, tool) => `${tool}(${homeForRule()}/**)`),
+      : r === 'Bash(node .shipline/bin/qa-run.mjs:*)'
+        ? `Bash(${shQuote(p.qaRun)}:*)`
+        : r.replace(/^(Read|Edit)\(~\/\.shipline\/\*\*\)$/, (_m, tool) => `${tool}(${homeForRule()}/**)`),
   );
   return { permissions: { allow }, hooks };
 }
 
 // True for a hook entry that the machine settings added (it calls the run-hook wrapper).
 const isMachineHookEntry = (entry) => JSON.stringify(entry).includes(machinePaths().runHook);
+
+// ---------- rules.md and the security files: written once, then kept or moved on ----------
+
+const SECURITY_SRC = path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'security');
+const RELEASED = path.join(path.dirname(fileURLToPath(import.meta.url)), 'released');
+const OLD_RULES_HEADINGS = /^##[ \t]+(Explore|Test|Self-review)[ \t]*$/m;
+
+const readText = (file) => {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+const securityFileNames = () => (existsSync(SECURITY_SRC) ? readdirSync(SECURITY_SRC).filter((n) => n.endsWith('.md')).sort() : []);
+
+// rules.md: written when missing. A file written for the nine-step path (4.0.0 and 4.1.0 wrote the 3.1.0 text) becomes the new
+// one when it is unedited; when it was edited, its edits are merged into the new one (marked "(review)") and
+// rules-notice.json tells Settings to show a notice until it is dismissed. Anything else is the user's and stays.
+function syncMachineRules(p) {
+  const shipped = renderMachineText(
+    readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'),
+  );
+  const cur = readText(p.rules);
+  if (cur === null) {
+    writeIfMissing(p.rules, shipped);
+    return;
+  }
+  if (cur === shipped) return;
+  const previous = (readText(p.version) || '').trim();
+  const oldVersion = previous !== '' && semverGt('4.2.0', previous);
+  if (!oldVersion && !OLD_RULES_HEADINGS.test(cur)) return;
+  const old = renderMachineText(readFileSync(path.join(RELEASED, 'rules-3.1.0.md'), 'utf8'));
+  const r = mergeRules(cur, old, shipped);
+  writeIfChanged(p.rules, r.text);
+  if (r.merged) writeIfChanged(p.rulesNotice, JSON.stringify({ version: '4.2.0', at: new Date().toISOString() }) + '\n');
+}
+
+// <machine>/security/*.md: the shipped files worded for the machine. Written when missing; on a later launch replaced when
+// the file is still what was written last time (.shipped.json holds the hash), kept when edited.
+function syncSecurityFiles(p) {
+  const recordFile = path.join(p.security, '.shipped.json');
+  let record = {};
+  try {
+    record = JSON.parse(readFileSync(recordFile, 'utf8')) || {};
+  } catch {
+    record = {};
+  }
+  const next = {};
+  for (const name of securityFileNames()) {
+    const target = path.join(p.security, name);
+    const shipped = renderMachineText(readFileSync(path.join(SECURITY_SRC, name), 'utf8'));
+    const cur = readText(target);
+    if (cur === null) writeIfMissing(target, shipped);
+    else if (cur !== shipped && record[name] && sha256(cur) === record[name]) writeIfChanged(target, shipped);
+    const now = readText(target);
+    // Unedited (the shipped text, or the text written last time): remember it. Edited: forget, so it stays the user's.
+    if (now === shipped || (record[name] && sha256(now) === record[name])) next[name] = sha256(now);
+  }
+  if (Object.keys(next).length || existsSync(recordFile)) writeIfChanged(recordFile, JSON.stringify(next, null, 2) + '\n');
+}
 
 // ---------- writing ----------
 
@@ -215,12 +324,12 @@ const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function wrapper({ runtime, script, missing }) {
   return `#!/bin/sh
-# Written by Shipline (the app, or \`shipline ui\`) on every launch. Do not edit.
+# Written by Shipline (the Shipline app) on every launch. Do not edit.
 APP=${sh(runtime)}
 if [ ! -x "$APP" ]; then
 ${missing}
 fi
-# SHIPLINE_HOME: the hooks use the store of the app (or \`shipline ui\`) that wrote this wrapper.
+# SHIPLINE_HOME: the hooks use the store of the app that wrote this wrapper.
 ELECTRON_RUN_AS_NODE=1 SHIPLINE_MACHINE=1 SHIPLINE_HOME=${sh(shiplineHome())} exec "$APP" ${sh(script)} "$@"
 `;
 }
@@ -248,15 +357,12 @@ export function materializeMachineSetup({ runtime }) {
   if (!runtime) throw new Error('materializeMachineSetup needs the runtime binary');
   const p = machinePaths();
   mkdirSync(p.dir, { recursive: true });
+  clearChatSettings(); // leftovers of chats that were running when the app last stopped
 
   // The user's files.
   writeIfMissing(p.config, machineConfigText());
-  writeIfMissing(
-    p.rules,
-    renderMachineText(
-      readFileSync(path.join(TEMPLATES, 'claude', 'skills', 'shipline-workflow', 'rules.md'), 'utf8'),
-    ),
-  );
+  syncMachineRules(p);
+  syncSecurityFiles(p);
 
   // bin/: the hook scripts and the wrappers.
   const binSrc = path.join(TEMPLATES, 'shipline', 'bin');
@@ -275,6 +381,11 @@ export function materializeMachineSetup({ runtime }) {
   writeIfChanged(
     p.stage,
     wrapper({ runtime, script: path.join(p.bin, 'stage.mjs'), missing: STAGE_MISSING }),
+    0o755,
+  );
+  writeIfChanged(
+    p.qaRun,
+    wrapper({ runtime, script: path.join(p.bin, 'qa-run.mjs'), missing: STAGE_MISSING }),
     0o755,
   );
 
@@ -297,6 +408,11 @@ export function materializeMachineSetup({ runtime }) {
     plugin[rel] = renderMachineText(readFileSync(path.join(claude, rel), 'utf8'));
   }
   plugin['skills/shipline-workflow/rules.md'] = readFileSync(p.rules, 'utf8');
+  // The security files are the machine's own copies (edited or not), like rules.md.
+  for (const name of securityFileNames()) {
+    const mine = readText(path.join(p.security, name));
+    if (mine !== null) plugin[`skills/shipline-workflow/security/${name}`] = mine;
+  }
   syncDir(p.plugin, plugin);
 
   writeIfChanged(
@@ -325,7 +441,7 @@ export function materializeMachineSetup({ runtime }) {
   return p;
 }
 
-// The server needs the machine folder before it opens a machine project. The app writes it at launch; a `shipline ui` that
+// The server needs the machine folder before it opens a machine project. The app writes it at launch; a dev-cli `ui` that
 // is asked to open one without the app having run writes it here (hooks then run with this process's own binary).
 export function ensureMachineSetup() {
   const p = machinePaths();
@@ -454,7 +570,10 @@ export function removeMachineRepo(id) {
 
 // ---------- a repo's machine data (<store>/machine.json) ----------
 
-const COMMAND_KEYS = ['test', 'lint', 'build', 'dev'];
+const COMMAND_KEYS = ['test', 'lint', 'build', 'dev', 'qa'];
+// The keys detection can find. `qa` is only ever set by hand (or by the card), so detection never touches it.
+const DETECTED_KEYS = ['test', 'lint', 'build', 'dev'];
+export const COMMAND_MAX_LENGTH = 500;
 
 // { version: 1, commands, commandsEdited, terminal }; the defaults when the file is missing.
 export function readMachineData(root) {
@@ -482,28 +601,69 @@ export function writeMachineData(root, data) {
   });
 }
 
-export const detectedCommands = (root) => pickCommands(detectCommands(root));
+export const detectedCommands = (root) => ({ ...pickCommands(detectCommands(root)), qa: '' });
 
-// First open, and every later one while the commands were never edited: the commands are what detection finds now.
+// The commands of data with what detection finds now, except `qa`: the QA command is never found, so it is carried over.
+const detectedKeepingQa = (root, data) => ({ ...detectedCommands(root), qa: data.commands.qa });
+
+// First open, and every later one while the commands were never edited: the commands are what detection finds now (the QA command stays).
 export function refreshMachineData(root) {
   const data = readMachineData(root);
-  if (!data.commandsEdited) data.commands = detectedCommands(root);
+  if (!data.commandsEdited) data.commands = detectedKeepingQa(root, data);
   writeMachineData(root, data);
   return data;
 }
 
-// Sets the commands by hand (commandsEdited stays on), or back to what is detected (`redetect`).
+// Sets the commands by hand (commandsEdited goes on when a command detection can find changes; saving only `qa` leaves detection on),
+// or back to what is detected (`redetect`; the QA command stays).
 export function setMachineCommands(root, { commands, redetect = false }) {
   const data = readMachineData(root);
   if (redetect) {
-    data.commands = detectedCommands(root);
+    data.commands = detectedKeepingQa(root, data);
     data.commandsEdited = false;
   } else {
-    for (const k of COMMAND_KEYS) if (typeof commands[k] === 'string') data.commands[k] = commands[k].trim();
-    data.commandsEdited = true;
+    for (const k of COMMAND_KEYS) {
+      if (typeof commands[k] !== 'string') continue;
+      const v = commands[k].trim();
+      if (DETECTED_KEYS.includes(k) && v !== data.commands[k]) data.commandsEdited = true;
+      data.commands[k] = v;
+    }
   }
   writeMachineData(root, data);
   return data;
+}
+
+// The guardrails' reason for a person at a form field: its first sentence, without the rail's name and how to change the rail.
+function shortReason(reason) {
+  const text = String(reason || '').replace(/\s+/g, ' ').trim().replace(/^Shipline rail \w+: /, '');
+  const first = /^.*?\.(?= |$)/.exec(text);
+  return first ? first[0] : `${text || 'it needs your OK'}.`;
+}
+
+// Why a command can't be saved, or null. One line, at most 500 characters, no control characters; the QA command must also pass
+// the guardrails' Bash check (what qa-run.mjs does before it starts it), so a saved command is no surprise at run time.
+export function commandProblem(root, key, value) {
+  if (typeof value !== 'string') return 'It must be text.';
+  const v = value.trim();
+  if (!v) return null;
+  if (v.length > COMMAND_MAX_LENGTH) return `It is longer than ${COMMAND_MAX_LENGTH} characters.`;
+  if (/[\u0000-\u001f\u007f]/.test(v)) return 'It must be one line, with no control characters.';
+  if (key === 'qa') {
+    try {
+      let cfg;
+      try {
+        cfg = loadMachineConfig(root);
+      } catch {
+        cfg = defaultConfig();
+      }
+      const d = bashDecision(v, makeMatchCtx(root, root, cfg));
+      if (d.decision !== 'allow')
+        return `The guardrails would stop QA from starting it: ${shortReason(d.reason)}`;
+    } catch {
+      // A check that can't be made does not block the save: qa-run.mjs checks again before it starts the command.
+    }
+  }
+  return null;
 }
 
 // What a chat the app starts is given for a machine project: { settings, pluginDir, systemPrompt }. With the terminal toggle on,
@@ -515,6 +675,126 @@ export function machineChatFlags(root) {
     pluginDir: p.plugin,
     systemPrompt: hasCommittedShipline(root) ? p.systemPromptCommitted : p.systemPrompt,
   };
+}
+
+// ---------- the read rules of the skills a chat's agents are given ----------
+
+// A character that means something inside a permission rule: a folder holding one gets no rule (Claude Code asks instead).
+const RULE_SPECIAL = /[*?[\](){}!]/;
+// Names that can't be turned into a rule path: more than this many are dropped (a task store is writable by a chat).
+const MAX_SKILL_NAMES = 200;
+
+// The personal skills the current settings and the project's unfinished tasks name: steps.skills of the machine config and
+// manifest.skills (and, for a task from before it, the skills of its steps). Only names that pass isSkillName count.
+function chosenSkillNames(root) {
+  const names = new Set();
+  const take = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const n of list) if (names.size < MAX_SKILL_NAMES && isSkillName(n)) names.add(n);
+  };
+  const takeMap = (map) => {
+    if (map && typeof map === 'object' && !Array.isArray(map)) for (const list of Object.values(map)) take(list);
+  };
+  try {
+    const flow = loadMachineConfig(root).steps;
+    takeMap(flow && flow.skills);
+  } catch {
+    // An unreadable config names no skills.
+  }
+  try {
+    for (const t of readOpenTasks(root)) {
+      const m = t.manifest;
+      if (!m || typeof m !== 'object') continue;
+      takeMap(m.skills);
+      if (Array.isArray(m.steps)) for (const st of m.steps) if (st && typeof st === 'object') take(st.skills);
+    }
+  } catch {
+    // Tasks that can't be read name no skills.
+  }
+  return [...names];
+}
+
+// The Read rules for the personal skills in `names`: one per skill folder, and one for its real path when that is different (a
+// linked skill). A skill is dropped when its folder isn't directly under the personal skills folder, has no SKILL.md, or when the
+// folder or its real path holds a rule character or is the home folder or a parent of it. -> [rule].
+function skillReadRules(names) {
+  const skillsDir = path.join(claudeConfigDir(), 'skills');
+  // The home folder as named and as resolved: HOME can itself be a link.
+  const homes = [os.homedir()];
+  try {
+    homes.push(realpathSync(homes[0]));
+  } catch {
+    // Only the named one.
+  }
+  const rules = [];
+  const add = (dir) => {
+    if (RULE_SPECIAL.test(dir) || !path.isAbsolute(dir)) return false;
+    if (homes.some((h) => dir === h || h.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep))) return false;
+    const rule = `Read(/${dir}/**)`;
+    if (!rules.includes(rule)) rules.push(rule);
+    return true;
+  };
+  for (const name of names) {
+    if (!isSkillName(name)) continue;
+    const dir = path.join(skillsDir, name);
+    if (path.dirname(dir) !== skillsDir || !existsSync(path.join(dir, 'SKILL.md'))) continue;
+    let real;
+    try {
+      real = realpathSync(dir);
+    } catch {
+      continue;
+    }
+    const before = rules.length;
+    if (!add(dir)) continue;
+    if (real !== dir && !add(real)) rules.length = before; // keep both or neither
+  }
+  return rules;
+}
+
+// The settings file one chat is started with, when it has personal skills to read: `Read(/<skill folder>/**)` for each personal
+// skill named in the current steps.skills or in an unfinished task of the project (worked out at every chat start, so a setting
+// changed by hand or by /shipline-setup, and a task started before a change, are covered). The file is the machine settings plus
+// those rules; with the project's terminal toggle on it holds only the rules (the hooks already come from the project's
+// settings.local.json), unless `full` (a chat worktree has no such file). -> the file's path, or null when there is nothing to
+// allow or it can't be written (the chat then starts as it always did, and Claude Code asks). Remove it with removeChatSettings.
+export function chatSettings(root, chatId, { full = false } = {}) {
+  if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(chatId)) return null;
+  try {
+    const rules = skillReadRules(chosenSkillNames(root));
+    if (!rules.length) return null;
+    const p = machinePaths();
+    const own = full || !readMachineData(root).terminal;
+    const base = own ? readJson(p.settings) : null;
+    const settings = base && typeof base === 'object' && !Array.isArray(base) ? base : {};
+    const perms = settings.permissions && typeof settings.permissions === 'object' && !Array.isArray(settings.permissions) ? settings.permissions : {};
+    settings.permissions = { ...perms, allow: [...(Array.isArray(perms.allow) ? perms.allow : []), ...rules] };
+    const file = path.join(p.chatSettings, `${chatId}.json`);
+    mkdirSync(p.chatSettings, { recursive: true });
+    writeIfChanged(file, JSON.stringify(settings, null, 2) + '\n', 0o600);
+    return file;
+  } catch (e) {
+    log('chat-settings-failed', { chatId, message: e && e.message });
+    return null;
+  }
+}
+
+// Removes one chat's settings file (when its process ended). Never throws.
+export function removeChatSettings(chatId) {
+  if (typeof chatId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(chatId)) return;
+  try {
+    rmSync(path.join(machinePaths().chatSettings, `${chatId}.json`), { force: true });
+  } catch {
+    // Already gone, or not ours to remove.
+  }
+}
+
+// Removes the settings files no chat uses: run when the app starts, before any chat does.
+export function clearChatSettings() {
+  try {
+    rmSync(machinePaths().chatSettings, { recursive: true, force: true });
+  } catch {
+    // Nothing to remove.
+  }
 }
 
 // True when the repo has Shipline committed (a CLI install): its .shipline/config.yml exists.

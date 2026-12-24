@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ApiError } from '@/lib/api';
+import { cn } from '@/lib/cn';
 import { useIsApp } from '@/lib/desktop';
 import { useRemote, useRemoteMutations } from '@/lib/queries';
 import type { PairResponse, TailscaleState } from '@/lib/types';
@@ -51,7 +52,7 @@ function QrCode({ text }: { text: string }) {
       role="img"
       aria-label="QR code to pair a phone"
       viewBox={`0 0 ${svg.size} ${svg.size}`}
-      className="size-56 rounded-md border bg-white"
+      className="size-56 shrink-0 rounded-md border bg-white @[400px]:size-40 @[480px]:size-56"
       shapeRendering="crispEdges"
     >
       <rect width={svg.size} height={svg.size} fill="#fff" />
@@ -90,33 +91,38 @@ function Pairing({ pairing, onClose }: { pairing: PairResponse; onClose: () => v
     }
   };
   return (
-    <div className="flex flex-col items-start gap-3">
-      <QrCode text={pairing.url} />
-      <p className="text-xs text-muted-foreground">
-        Scan with the phone's camera. The phone must be on your Tailscale network. The link works
-        once and expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.
-      </p>
-      <div className="flex flex-col gap-1">
-        <p className="text-xs text-muted-foreground">
-          Or, on the phone, choose &quot;Enter pairing code&quot; and type:
-        </p>
-        <p
-          className="font-mono text-3xl font-semibold tracking-widest select-all"
-          aria-label={`Pairing code ${pairing.shortCode.split('').join(' ')}`}
-        >
-          {pairing.shortCode}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          Using the link or the code uses up both. After 5 wrong codes the pairing is cancelled.
-        </p>
-      </div>
-      <div className="flex gap-2">
-        <Button variant="outline" size="sm" onClick={() => void copy()}>
-          Copy link
-        </Button>
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          Done
-        </Button>
+    // The QR code beside the text and the code when the card is wide enough, stacked when it is narrow.
+    <div className="@container">
+      <div className="flex flex-col items-start gap-4 @[400px]:flex-row">
+        <QrCode text={pairing.url} />
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-3">
+          <p className="text-xs text-muted-foreground">
+            Scan with the phone's camera. The phone must be on your Tailscale network. The link
+            works once and expires in {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}.
+          </p>
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-muted-foreground">
+              Or, on the phone, choose &quot;Enter pairing code&quot; and type:
+            </p>
+            <p
+              className="font-mono text-3xl font-semibold tracking-widest select-all"
+              aria-label={`Pairing code ${pairing.shortCode.split('').join(' ')}`}
+            >
+              {pairing.shortCode}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Using the link or the code uses up both. After 5 wrong codes the pairing is cancelled.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => void copy()}>
+              Copy link
+            </Button>
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Done
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -130,6 +136,8 @@ export function PhoneAccess({ bare = false }: { bare?: boolean } = {}) {
   const inApp = useIsApp();
   // The app's sections use the type scale's section title; the CLI's Setup page keeps its small headings.
   const sub = inApp ? 'text-section-title' : 'text-sm font-medium';
+  // In the app each part is a tinted card; the CLI's Setup page keeps its plain sections.
+  const card = inApp ? 'rounded-xl bg-muted/50 p-4' : '';
 
   if (isPending) return <p className="text-sm text-muted-foreground">Loading...</p>;
   if (!data)
@@ -148,95 +156,98 @@ export function PhoneAccess({ bare = false }: { bare?: boolean } = {}) {
     toast.error(e instanceof ApiError ? e.message : 'Something went wrong');
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       {!bare && <h2 className="text-sm font-medium">Phone access</h2>}
 
-      <section className="flex flex-col gap-4" aria-labelledby="phone-heading">
-        <div>
-          <h3 id="phone-heading" className={sub}>
-            Use this UI from your phone
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            Opens this same UI on your own phone through your Tailscale network (HTTPS, only for
-            your Tailscale account). A paired phone can do everything this page can, including
-            answering a chat that waits for you.
-          </p>
-        </div>
+      {/* The switch beside the pairing code from 760px of content width (container query), stacked below. */}
+      <div className="grid items-start gap-4 @[760px]:grid-cols-2">
+        <section className={cn('flex flex-col gap-4', card)} aria-labelledby="phone-heading">
+          <div>
+            <h3 id="phone-heading" className={sub}>
+              Use this UI from your phone
+            </h3>
+            <p className="text-xs text-muted-foreground">
+              Opens this same UI on your own phone through your Tailscale network (HTTPS, only for
+              your Tailscale account). A paired phone can do everything this page can, including
+              answering a chat that waits for you.
+            </p>
+          </div>
 
-        <div className="flex items-center gap-3">
-          <Switch
-            id="phone-enabled"
-            checked={data.enabled}
-            disabled={setEnabled.isPending || unavailable}
-            onCheckedChange={(v) => {
-              setPairing(null);
-              setEnabled.mutate(v, { onError: fail });
-            }}
-          />
-          <Label htmlFor="phone-enabled">Phone access</Label>
-          <span className="ml-auto text-xs text-muted-foreground">
-            {data.enabled ? 'On' : 'Off'}
-          </span>
-        </div>
+          <div className={cn('flex items-center gap-3', inApp && 'rounded-lg bg-background p-3')}>
+            <Switch
+              id="phone-enabled"
+              checked={data.enabled}
+              disabled={setEnabled.isPending || unavailable}
+              onCheckedChange={(v) => {
+                setPairing(null);
+                setEnabled.mutate(v, { onError: fail });
+              }}
+            />
+            <Label htmlFor="phone-enabled">Phone access</Label>
+            <span className="ml-auto text-xs text-muted-foreground">
+              {data.enabled ? 'On' : 'Off'}
+            </span>
+          </div>
 
-        {!data.enabled && state !== 'ok' && (
-          <Alert>
-            <AlertTitle>Phone access is not available</AlertTitle>
-            <AlertDescription>
-              {inApp ? (
-                <p>{APP_FIX[state]}</p>
-              ) : (
-                <>
-                  <p>{data.tailscale.message}</p>
-                  <p>{FIX[state]}</p>
-                </>
-              )}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {data.enabled && data.url && (
-          <p className="text-xs text-muted-foreground">
-            Address: <code className="font-mono break-all">{data.url}</code>
-          </p>
-        )}
-
-        <p className="text-xs text-muted-foreground">
-          Keep this computer awake and Shipline running: if it sleeps, the phone cannot reach it.
-        </p>
-      </section>
-
-      {data.enabled && (
-        <section className="flex flex-col gap-3" aria-labelledby="pair-heading">
-          <h3 id="pair-heading" className={sub}>
-            Pair a phone
-          </h3>
-          {data.pairing?.cancelled && (
-            <Alert variant="destructive">
-              <AlertTitle>Pairing cancelled</AlertTitle>
+          {!data.enabled && state !== 'ok' && (
+            <Alert>
+              <AlertTitle>Phone access is not available</AlertTitle>
               <AlertDescription>
-                Pairing cancelled after too many wrong codes. Make a new one.
+                {inApp ? (
+                  <p>{APP_FIX[state]}</p>
+                ) : (
+                  <>
+                    <p>{data.tailscale.message}</p>
+                    <p>{FIX[state]}</p>
+                  </>
+                )}
               </AlertDescription>
             </Alert>
           )}
-          {pairing && !data.pairing?.cancelled ? (
-            <Pairing pairing={pairing} onClose={() => setPairing(null)} />
-          ) : (
-            <div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pair.isPending}
-                onClick={() => pair.mutate(undefined, { onSuccess: setPairing, onError: fail })}
-              >
-                Pair a phone
-              </Button>
-            </div>
-          )}
-        </section>
-      )}
 
-      <section className="flex flex-col gap-3" aria-labelledby="devices-heading">
+          {data.enabled && data.url && (
+            <p className="text-xs text-muted-foreground">
+              Address: <code className="font-mono break-all">{data.url}</code>
+            </p>
+          )}
+
+          <p className="text-xs text-muted-foreground">
+            Keep this computer awake and Shipline running: if it sleeps, the phone cannot reach it.
+          </p>
+        </section>
+
+        {data.enabled && (
+          <section className={cn('flex flex-col gap-3', card)} aria-labelledby="pair-heading">
+            <h3 id="pair-heading" className={sub}>
+              Pair a phone
+            </h3>
+            {data.pairing?.cancelled && (
+              <Alert variant="destructive">
+                <AlertTitle>Pairing cancelled</AlertTitle>
+                <AlertDescription>
+                  Pairing cancelled after too many wrong codes. Make a new one.
+                </AlertDescription>
+              </Alert>
+            )}
+            {pairing && !data.pairing?.cancelled ? (
+              <Pairing pairing={pairing} onClose={() => setPairing(null)} />
+            ) : (
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={pair.isPending}
+                  onClick={() => pair.mutate(undefined, { onSuccess: setPairing, onError: fail })}
+                >
+                  Pair a phone
+                </Button>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      <section className={cn('flex flex-col gap-3', card)} aria-labelledby="devices-heading">
         <h3 id="devices-heading" className={sub}>
           Paired devices
         </h3>
@@ -246,7 +257,7 @@ export function PhoneAccess({ bare = false }: { bare?: boolean } = {}) {
           <ul
             className={
               inApp
-                ? 'flex flex-col divide-y divide-border/60 rounded-xl bg-muted/50'
+                ? 'flex flex-col divide-y divide-border/60 rounded-lg bg-background'
                 : 'flex flex-col divide-y rounded-md border'
             }
           >

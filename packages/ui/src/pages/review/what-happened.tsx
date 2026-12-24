@@ -1,31 +1,27 @@
-import type { ReactNode } from 'react';
-import { MessageSquareIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { agentName } from '@/lib/flow';
 import { useSessionUsage, useTaskUsage } from '@/lib/queries';
 import { usageSessionHash, usageTaskHash } from '@/lib/routes';
+import { stopsText, sumStops } from '@/lib/stops';
 import { fmtCost, fmtTokens, fmtWhen, totalTokens, unknownNote } from '@/lib/usage';
 import type {
   LiveReviewData,
   ReviewTarget,
   UsageIndexing,
   UsageRow,
+  UsageStops,
   UsageTotals,
 } from '@/lib/types';
-import { SessionSection, StepSection } from '@/pages/usage/usage-detail-page';
+import { ReviewTimeline } from '@/pages/review/review-timeline';
+import { SessionSection } from '@/pages/usage/usage-detail-page';
 
 type Header = LiveReviewData['header'];
 
 const sumCalls = (rows: UsageRow[]) => rows.reduce((n, r) => n + r.toolCalls, 0);
-
-/** `plan` -> `Plan`, `commit-pr` -> `Commit pr`: a step id as a label. */
-const stepName = (id: string) => {
-  const s = id.replace(/[-_]/g, ' ');
-  return s.charAt(0).toUpperCase() + s.slice(1);
-};
-
-const failed = (n: number) => `${n} failed call${n === 1 ? '' : 's'}`;
 
 /** The pane's body for a task, or for a chat that has no task: what happened, read from the usage index. */
 export function WhatHappened({
@@ -81,16 +77,18 @@ function Indexing({ indexing }: { indexing: UsageIndexing | null }) {
   );
 }
 
-/** Tokens · cost · requests · tool calls · failed calls, then the link to the Usage page. */
+/** Tokens · cost · requests · tool calls · errors, then the link to the Usage page. */
 function TotalsLine({
   totals,
   toolCalls,
   errors,
+  stops,
   href,
 }: {
   totals: UsageTotals;
   toolCalls: number;
   errors: number;
+  stops?: UsageStops;
   href: string;
 }) {
   const note = unknownNote(totals);
@@ -101,8 +99,11 @@ function TotalsLine({
       <span>{totals.requests} requests</span>
       <span>{toolCalls} tool calls</span>
       <span className={errors > 0 ? 'text-destructive' : 'text-muted-foreground'}>
-        {errors} failed calls
+        {errors} {errors === 1 ? 'error' : 'errors'}
       </span>
+      {stopsText(stops) && (
+        <span className="text-xs text-muted-foreground">{stopsText(stops)}</span>
+      )}
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
       <a className="underline underline-offset-2 max-md:py-2" href={href}>
         Open usage
@@ -112,7 +113,17 @@ function TotalsLine({
 }
 
 /** The top three rows by cost (the server sends them in that order), one line each. */
-function TopList({ title, rows, href }: { title: string; rows: UsageRow[]; href: string }) {
+function TopList({
+  title,
+  rows,
+  href,
+  agents = false,
+}: {
+  title: string;
+  rows: UsageRow[];
+  href: string;
+  agents?: boolean;
+}) {
   if (rows.length === 0) return null;
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-1">
@@ -120,12 +131,19 @@ function TopList({ title, rows, href }: { title: string; rows: UsageRow[]; href:
       <ul className="flex flex-col gap-1 text-sm">
         {rows.slice(0, 3).map((r) => (
           <li key={r.key} className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
-            <span className="min-w-0 break-words font-medium">{r.label}</span>
+            <span className="min-w-0 break-words font-medium">
+              {agents ? agentName(r.label) : r.label}
+            </span>
             <span className="text-xs text-muted-foreground">
               {fmtTokens(totalTokens(r.totals))} tokens · {fmtCost(r.totals.costUsd)}
             </span>
             {(r.errors ?? 0) > 0 && (
-              <span className="text-xs text-destructive">{r.errors} failed</span>
+              <span className="text-xs text-destructive">
+                {r.errors} {r.errors === 1 ? 'error' : 'errors'}
+              </span>
+            )}
+            {stopsText(r.stops) && (
+              <span className="text-xs text-muted-foreground">{stopsText(r.stops)}</span>
             )}
           </li>
         ))}
@@ -148,7 +166,7 @@ function Breakdown({
 }) {
   return (
     <div className="flex flex-col gap-4 sm:flex-row">
-      <TopList title="Top agents" rows={byAgent} href={href} />
+      <TopList title="Top agents" rows={byAgent} href={href} agents />
       <TopList title="Top tools" rows={byTool} href={href} />
     </div>
   );
@@ -178,14 +196,60 @@ function AskButton({
   );
 }
 
-/** A step's status after its name: Current (with a Running dot while it runs), or Done. */
-function StatusMarker({ current, running }: { current: boolean; running: boolean }) {
-  if (!current) return <span className="text-xs text-muted-foreground">Done</span>;
+/** Token details, closed at first: model requests, tokens and the cache numbers (and the top agents and tools). */
+function TokenDetails({
+  totals,
+  byAgent,
+  byTool,
+  href,
+}: {
+  totals: UsageTotals;
+  byAgent: UsageRow[];
+  byTool: UsageRow[];
+  href: string;
+}) {
+  const rows: [string, string][] = [
+    ['Model requests', String(totals.requests)],
+    ['Input tokens', fmtTokens(totals.input)],
+    ['Output tokens', fmtTokens(totals.output)],
+    ...(totals.thinking !== null
+      ? [['Thinking tokens', fmtTokens(totals.thinking)] as [string, string]]
+      : []),
+    ['Cache read', fmtTokens(totals.cacheRead)],
+    ['Cache write (5 min)', fmtTokens(totals.cacheWrite5m)],
+    ['Cache write (1 h)', fmtTokens(totals.cacheWrite1h)],
+  ];
   return (
-    <span className="flex items-center gap-1 text-xs font-medium">
-      {running && <span className="size-1.5 rounded-full bg-primary" aria-hidden />}
-      Current{running ? ' · Running' : ''}
-    </span>
+    <Collapsible className="rounded-lg border bg-card">
+      <CollapsibleTrigger asChild>
+        <button
+          type="button"
+          className="group/details flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronRightIcon
+            className="size-4 shrink-0 group-data-[state=open]/details:hidden"
+            aria-hidden
+          />
+          <ChevronDownIcon
+            className="size-4 shrink-0 group-data-[state=closed]/details:hidden"
+            aria-hidden
+          />
+          <b className="font-medium">Token details</b>
+          <span className="ml-auto text-xs text-muted-foreground">Requests, tokens and cache</span>
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-3 px-3 pb-3">
+        <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm tabular-nums">
+          {rows.map(([k, v]) => (
+            <div key={k} className="col-span-2 grid grid-cols-subgrid">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+        <Breakdown byAgent={byAgent} byTool={byTool} href={href} />
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -209,51 +273,26 @@ function TaskPane({
       <>
         <Indexing indexing={d.indexing} />
         <p className="text-sm text-muted-foreground">Nothing recorded for this task yet.</p>
+        {(header.steps ?? []).length > 0 && (
+          <ReviewTimeline repoId={repoId} slug={slug} header={header} usage={d} onAsk={onAsk} />
+        )}
       </>
     );
   const errors = d.steps.reduce((n, s) => n + s.errors, 0);
+  const stops = sumStops(d.steps.map((s) => s.stops));
   const href = usageTaskHash(repoId, slug);
   return (
     <>
       <Indexing indexing={d.indexing} />
-      <TotalsLine totals={d.totals} toolCalls={sumCalls(d.byStep)} errors={errors} href={href} />
-      <Breakdown byAgent={d.byAgent} byTool={d.byTool} href={href} />
-      <section aria-label="Steps" className="flex flex-col gap-2">
-        <h3 className="text-xs font-semibold text-muted-foreground">Steps</h3>
-        {d.steps.map((s) => {
-          const name = stepName(s.step);
-          const question =
-            s.errors > 0
-              ? `Why did ${s.errors} tool calls fail in the ${name} step?`
-              : `What happened in the ${name} step?`;
-          const badges: ReactNode = (
-            <>
-              {s.errors > 0 && (
-                <span className="text-xs text-destructive">· {s.errors} failed</span>
-              )}
-              <StatusMarker current={s.step === header.step} running={header.running} />
-            </>
-          );
-          return (
-            <StepSection
-              key={s.step}
-              repoId={repoId}
-              slug={slug}
-              step={s.step}
-              detail={`${fmtTokens(totalTokens(s.totals))} tokens · ${fmtCost(s.totals.costUsd)} · ${s.entryCount} requests and tool calls`}
-              badges={badges}
-              live={header.running}
-              action={
-                <AskButton
-                  label={`Ask about the ${s.step} step`}
-                  question={question}
-                  onAsk={onAsk}
-                />
-              }
-            />
-          );
-        })}
-      </section>
+      <TotalsLine
+        totals={d.totals}
+        toolCalls={sumCalls(d.byStep)}
+        errors={errors}
+        stops={stops}
+        href={href}
+      />
+      <ReviewTimeline repoId={repoId} slug={slug} header={header} usage={d} onAsk={onAsk} />
+      <TokenDetails totals={d.totals} byAgent={d.byAgent} byTool={d.byTool} href={href} />
     </>
   );
 }
@@ -282,14 +321,20 @@ function ChatPane({
       </>
     );
   const errors = d.byTool.reduce((n, r) => n + (r.errors ?? 0), 0);
+  const stops = sumStops(d.byTool.map((r) => r.stops));
   const href = usageSessionHash(repoId, chatId);
   const question =
     errors > 0 ? `Why did ${errors} tool calls fail in this chat?` : 'What happened in this chat?';
   return (
     <>
       <Indexing indexing={d.indexing} />
-      <TotalsLine totals={d.totals} toolCalls={sumCalls(d.byAgent)} errors={errors} href={href} />
-      <Breakdown byAgent={d.byAgent} byTool={d.byTool} href={href} />
+      <TotalsLine
+        totals={d.totals}
+        toolCalls={sumCalls(d.byAgent)}
+        errors={errors}
+        stops={stops}
+        href={href}
+      />
       <section aria-label="Transcript" className="flex flex-col gap-2">
         <SessionSection
           repoId={repoId}
@@ -303,6 +348,7 @@ function ChatPane({
           action={<AskButton label="Ask about this chat" question={question} onAsk={onAsk} />}
         />
       </section>
+      <TokenDetails totals={d.totals} byAgent={d.byAgent} byTool={d.byTool} href={href} />
     </>
   );
 }

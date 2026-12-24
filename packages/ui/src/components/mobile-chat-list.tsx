@@ -3,7 +3,7 @@ import { PlusIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Button } from '@/components/ui/button';
 import { ChatRow, sortChats } from '@/components/chat-row';
-import { FolderlessMobileSection } from '@/components/folderless-chats';
+import { FolderlessMobileSection, withoutMoved } from '@/components/folderless-chats';
 import type { ChatListItem, FolderlessChat, Project } from '@/lib/types';
 
 /**
@@ -41,7 +41,7 @@ export function MobileChatList({
   const section =
     folderless && onNewFolderless && onOpenFolderless && onDeleteFolderless ? (
       <FolderlessMobileSection
-        chats={folderless}
+        chats={withoutMoved(folderless, sorted)}
         selectedId={selectedId}
         onNew={onNewFolderless}
         onOpen={onOpenFolderless}

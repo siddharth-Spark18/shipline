@@ -5,17 +5,34 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'n
 const GIT_NULL = '/dev/null';
 import path from 'node:path';
 import {
+  CHAT_AGENT,
   LEGACY_CLOSED_REASON,
+  MODEL_KEYS,
+  MODEL_ROLES,
   STEPS,
+  cleanLastRun,
   currentStep,
+  effectiveModel,
   fingerprint,
   isStepManifest,
+  migrateManifest,
   taskDocPaths,
+  validateTestCases,
+  TEST_CASES_FILE,
+  stepText,
   writeJson as packagedWriteJson,
 } from '../../templates/shipline/bin/lib.mjs';
 import { stateDir, tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
-import { fileDiff, gitOk, gitRun, looksBinary } from './git.mjs';
+import {
+  fileDiff,
+  gitOk,
+  gitRun,
+  looksBinary,
+  mergeBase,
+  clearMergeBaseCache,
+  gitEnv,
+} from './git.mjs';
 import { log } from './log.mjs';
 import { gitBranch } from './repo.mjs';
 
@@ -58,6 +75,7 @@ function untrackedLines(root, file) {
 const gitSync = (root, args) =>
   execFileSync('git', args, {
     cwd: root,
+    env: gitEnv(),
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: 64 * 1024 * 1024,
     timeout: 30_000,
@@ -69,7 +87,11 @@ const gitSync = (root, args) =>
 // doesn't rerun git for every task.
 const diffStats = new Map();
 // Forgets the cached counts (tests change the tree and ask again within the TTL).
-export const clearDiffStatCache = () => diffStats.clear();
+export const clearDiffStatCache = () => {
+  diffStats.clear();
+  branchLists.clear();
+  clearMergeBaseCache();
+};
 export function diffStatSince(root, base) {
   if (typeof base !== 'string' || !/^[0-9a-fA-F]{7,64}$/.test(base)) return null;
   const cacheKey = `${root}\0${base}`;
@@ -119,6 +141,95 @@ function checksView(root, manifest) {
   };
 }
 
+// Is the process in a QA run lock alive? (qa-run.lock holds { pid, at } and, once the QA copy of the app is up, { qa: { pid, started } }.)
+function lockAlive(dir) {
+  try {
+    const lock = JSON.parse(readFileSync(path.join(dir, 'qa-run.lock'), 'utf8'));
+    if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) return false;
+    process.kill(lock.pid, 0);
+    return true;
+  } catch (e) {
+    return Boolean(e && e.code === 'EPERM');
+  }
+}
+
+// The progress of the task's last QA run, from `lastRun` (written only by qa-run.mjs) and the run's lock:
+// { state: 'running' | 'finished' | 'interrupted', total, done, current, passed, failed, notRun }, or null when there is none.
+// Running: it has not ended and the lock's process is alive. Interrupted: it has not ended and that process is gone.
+export function qaRunOf(dir, lastRun) {
+  const lr = cleanLastRun(lastRun);
+  if (!lr) return null;
+  const state = lr.ended === 'finished' ? 'finished' : lockAlive(dir) ? 'running' : 'interrupted';
+  return {
+    state,
+    total: lr.total,
+    done: lr.done,
+    current: lr.current,
+    passed: lr.passed,
+    failed: lr.failed,
+    notRun: lr.notRun,
+  };
+}
+
+// qaRunOf for a task folder: reads `lastRun` from its test-cases.json (null when there is no file, or none in it).
+export function qaRunOfTask(dir) {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dir, TEST_CASES_FILE), 'utf8'));
+    return raw && typeof raw === 'object' ? qaRunOf(dir, raw.lastRun) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The task's test-cases.json for the panel: { run, rounds, counts, cases } (screenshot paths absolute, inside the task folder), null
+// when there is no file, or { error } when it can't be read or is invalid.
+function testCasesView(dir) {
+  const file = path.join(dir, TEST_CASES_FILE);
+  let raw;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (e) {
+    return e && e.code === 'ENOENT' ? null : { error: 'it could not be read' };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: 'it is not valid JSON' };
+  }
+  const r = validateTestCases(parsed, { taskDir: dir });
+  if (!r.ok) return { error: r.error };
+  const run = qaRunOf(dir, r.data.lastRun);
+  return {
+    run,
+    rounds: r.data.rounds,
+    note: r.data.note,
+    counts: r.counts,
+    adjusted: r.data.adjusted,
+    cases: r.data.cases.map((c) => ({
+      id: c.id,
+      title: c.title,
+      criterion: c.criterion,
+      type: c.type,
+      expected: c.expected,
+      // A case recorded as running is running only while its run is alive; otherwise it was not run.
+      status: c.status === 'running' && !(run && run.state === 'running') ? 'not-run' : c.status,
+      reason: c.reason || '',
+      steps: c.run.map((s) => stepText(s)),
+      evidence: c.evidence.map((ev) =>
+        ev.kind === 'screenshot'
+          ? {
+              kind: 'screenshot',
+              path: path.join(dir, ...ev.path.split('/')),
+              caption: ev.caption || '',
+              missing: ev.missing === true,
+            }
+          : ev,
+      ),
+    })),
+  };
+}
+
 // The task's owner.json ({ session, last_seen }) as { session, last_seen, active } (active: seen in the last 10
 // minutes), or null when missing or unreadable.
 function readOwnerOf(dir) {
@@ -136,9 +247,10 @@ function readOwnerOf(dir) {
   }
 }
 
+// A version 2 manifest (the nine-step path) is returned as version 3, in memory; stage.mjs writes it back on its next write.
 function readManifest(dir) {
   try {
-    return JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    return migrateManifest(JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8')));
   } catch {
     return null;
   }
@@ -349,6 +461,114 @@ export async function collectChanges(root) {
   return out;
 }
 
+// ---------- the whole branch's changes ----------
+
+const NAME_STATUS = { A: 'added', D: 'deleted', R: 'renamed', C: 'renamed' };
+
+// `git diff --name-status -M -z` output -> [{ path, oldPath?, status }] ('added' | 'modified' | 'deleted' | 'renamed').
+export function parseNameStatusZ(out) {
+  const tokens = out.split('\0');
+  const list = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) continue;
+    const letter = code[0];
+    if (letter === 'R' || letter === 'C') {
+      const from = tokens[i + 1];
+      const to = tokens[i + 2];
+      i += 2;
+      if (from !== undefined && to !== undefined)
+        list.push({ path: to, oldPath: from, status: 'renamed' });
+    } else {
+      const file = tokens[++i];
+      if (file !== undefined) list.push({ path: file, status: NAME_STATUS[letter] || 'modified' });
+    }
+  }
+  return list;
+}
+
+// Branch lists per root: { at, key, value }. Same short lifetime as diffStatSince, and dropped at once when HEAD, the
+// base or the uncommitted list changed (the key), so an edit is never hidden behind a stale list.
+const branchLists = new Map();
+
+// The base branch names to try, in order: the open pull request's base (only what GET /api/pr has cached; never a new
+// gh call from here), then the default branch(es).
+function baseNames(app) {
+  const names = [];
+  try {
+    const fromPr = app.pr && typeof app.pr.cachedBase === 'function' ? app.pr.cachedBase() : null;
+    if (fromPr) names.push(fromPr);
+  } catch {
+    // No pull request base.
+  }
+  let defaults = ['main', 'master'];
+  try {
+    const found = app.repo.lib.defaultBranches(app.repo.root);
+    if (Array.isArray(found) && found.length) defaults = found;
+  } catch {
+    // The default names stand.
+  }
+  return [...names, ...defaults];
+}
+
+// The merge-base for the current branch, or null on a base branch itself (a default branch, or the base of its own pull
+// request), a detached HEAD, a repo with no commits or when no merge-base resolves.
+async function branchBase(app) {
+  const { root } = app.repo;
+  const branch = gitBranch(root);
+  if (!branch) return null;
+  const names = baseNames(app);
+  if (names.includes(branch)) return null;
+  return mergeBase(root, names);
+}
+
+// GET /api/tasks `branchChanges`: { base, changes, diffStat } for everything since the branch left its base, committed
+// and uncommitted together (plus untracked files), or null when the panel should show the uncommitted list only.
+export async function branchChangesOf(app, uncommitted) {
+  const { root } = app.repo;
+  const mb = await branchBase(app);
+  if (!mb) return null;
+  const key = `${mb.name}\0${mb.commit}\0${JSON.stringify(uncommitted)}`;
+  const hit = branchLists.get(root);
+  const t = Date.now();
+  if (hit && hit.key === key && t - hit.at < FINGERPRINT_TTL_MS) return hit.value;
+  let value = null;
+  try {
+    const [nameStatus, numstat, others] = await Promise.all([
+      gitRun(root, ['diff', '--name-status', '-M', '-z', mb.commit]),
+      gitRun(root, ['diff', '--numstat', '-M', '-z', mb.commit]),
+      gitRun(root, ['ls-files', '--others', '--exclude-standard', '-z']),
+    ]);
+    const counts = parseNumstatZ(numstat.stdout);
+    const changes = parseNameStatusZ(nameStatus.stdout).map((c) => ({
+      ...c,
+      additions: null,
+      deletions: null,
+      ...(counts.get(c.path) || {}),
+    }));
+    const known = new Set(changes.map((c) => c.path));
+    const untracked = others.stdout
+      .split('\0')
+      .filter((f) => f && !known.has(f))
+      .map((f) => ({ path: f, status: 'added', additions: null, deletions: null }));
+    for (let n = 0; n < untracked.length; n += 16) {
+      await Promise.all(
+        untracked
+          .slice(n, n + 16)
+          .map(async (c) => Object.assign(c, await untrackedCounts(root, c.path))),
+      );
+    }
+    const all = [...changes, ...untracked].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+    );
+    value = { base: mb.name, changes: all, diffStat: sumCounts(all) };
+  } catch {
+    value = null;
+  }
+  branchLists.set(root, { at: t, key, value });
+  return value;
+}
+
 function storeFiles(dir) {
   try {
     return readdirSync(dir, { withFileTypes: true })
@@ -391,14 +611,15 @@ export async function collectTasks(app) {
   const changes = await collectChanges(root);
   const branch = gitBranch(root);
   const diffStat = sumCounts(changes);
-  if (!cfg) return { tasks: [], changes, branch, diffStat, configError: error };
+  const branchChanges = await branchChangesOf(app, changes);
+  if (!cfg) return { tasks: [], changes, branchChanges, branch, diffStat, configError: error };
 
   const taskView = makeTaskView(app);
   const tasks = readOpenTasks(root).map(taskView);
-  return { tasks, changes, branch, diffStat };
+  return { tasks, changes, branchChanges, branch, diffStat };
 }
 
-// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the nine steps with their status
+// Task entries (from readOpenTasks or readTask) -> the Task shape the browser gets: the six steps with their status
 // and skip reasons, the two recorded answers and the type. A version 1 task (Shipline 2.x) is shown as abandoned, with
 // its old stage list as plain read-only data under `legacy`.
 export function makeTaskView(app) {
@@ -424,17 +645,28 @@ export function makeTaskView(app) {
             const def = STEPS.find((d) => d.id === s.id);
             const step = {
               id: s.id,
-              name: def ? def.name : s.id,
+              name: typeof s.name === 'string' && s.name ? s.name : def ? def.name : s.id,
               status: s.status,
               document: def ? def.document : null,
             };
+            if (s.custom === true) step.custom = true;
+            if (s.mode === 'ask') step.mode = 'ask';
+            if (typeof s.agent === 'string' && s.agent) step.agent = s.agent;
+            if (typeof s.model === 'string' && s.model) step.model = s.model;
+            if (Array.isArray(s.skills) && s.skills.length)
+              step.skills = s.skills.filter((n) => typeof n === 'string');
             if (s.reason) step.reason = s.reason;
+            const workers = t.legacy ? [] : workersView(m, s);
+            if (workers.length) step.workers = workers;
             return step;
           }),
+      passes: passesView(m.passes),
+      models: t.legacy ? null : modelsView(m),
       answers: answersView(m.answers),
       followup: followupView(m.followup),
       files: taskFiles(t.dir, root, m),
       checks: t.legacy ? null : checksView(root, m),
+      testCases: t.legacy ? null : testCasesView(t.dir),
       abandoned,
       owner: readOwnerOf(t.dir),
       diffStat: diffStatSince(root, m.task.base_commit),
@@ -451,6 +683,105 @@ export function makeTaskView(app) {
     }
     return view;
   };
+}
+
+// What the panel calls each agent worker (the labels of the Steps tab); Claude when the chat does the work.
+const WORKER_NAMES = {
+  planner: 'Planner',
+  build: 'Builder',
+  qa: 'QA tester',
+  reviewer: 'Reviewer',
+  plan_review: 'Plan reviewer',
+  security_review: 'Security reviewer',
+  debug: 'Debugger',
+  docs: 'Docs writer',
+  wireframes: 'Wireframes',
+};
+
+// The workers that have skills at one step of a task: [{ worker, name, skills }], in the order of the step. `worker` is the
+// settings key (`plan` is Claude's interview, `planner` the Planner); `name` is "Claude" for the chat, else the agent's label (an
+// agent of your own shows its own name). A custom step's own agent and skills stay on the step. A task from before manifest.skills
+// has only its steps' skills: they go to Claude for Plan, to the Builder for Build, to QA and the reviewer for Verify and to Claude
+// for the other steps.
+function workersView(m, s) {
+  if (s.custom === true) return [];
+  const strings = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === 'string') : []);
+  const agents = m.agents && typeof m.agents === 'object' ? m.agents : {};
+  const passes = m.passes && typeof m.passes === 'object' ? m.passes : {};
+  const agentOf = (key) =>
+    key === 'planner'
+      ? agents.plan
+      : key === 'plan_review' || key === 'security_review'
+        ? passes[key]?.agent
+        : agents[key];
+  const out = [];
+  const add = (worker, name, skills) => {
+    if (skills.length) out.push({ worker, name, skills });
+  };
+  const agentName = (key) => {
+    const v = agentOf(key);
+    return typeof v === 'string' && v && !v.startsWith('shipline:') && v !== CHAT_AGENT
+      ? v
+      : WORKER_NAMES[key];
+  };
+  const has = m.skills && typeof m.skills === 'object' && !Array.isArray(m.skills);
+  if (!has) {
+    const own = strings(s.skills);
+    if (s.id === 'build') add('build', agentName('build'), own);
+    else if (s.id === 'verify') {
+      add('qa', agentName('qa'), own);
+      add('reviewer', agentName('reviewer'), own);
+    } else add(s.id, 'Claude', own);
+    return out;
+  }
+  const of = (key) => strings(m.skills[key]);
+  if (s.id === 'plan') {
+    const planner = agents.plan === CHAT_AGENT;
+    add('plan', 'Claude', [
+      ...of('plan'),
+      ...(planner ? of('planner').filter((n) => !of('plan').includes(n)) : []),
+    ]);
+    if (!planner) add('planner', agentName('planner'), of('planner'));
+    for (const key of ['debug', 'wireframes', 'plan_review', 'qa'])
+      add(key, agentName(key), of(key));
+  } else if (s.id === 'build') {
+    add('build', agents.build === CHAT_AGENT ? 'Claude' : agentName('build'), of('build'));
+    add('docs', agentName('docs'), of('docs'));
+  } else if (s.id === 'verify') {
+    for (const key of ['qa', 'reviewer', 'security_review']) add(key, agentName(key), of(key));
+  } else add(s.id, 'Claude', of(s.id));
+  return out;
+}
+
+// manifest.passes -> { plan_review, security_review }, each { mode: run | ask | off, agent? }; null for a task started before
+// the passes existed.
+function passesView(p) {
+  if (!p || typeof p !== 'object') return null;
+  const out = {};
+  for (const k of ['plan_review', 'security_review']) {
+    const r = p[k];
+    if (r && typeof r === 'object' && ['run', 'ask', 'off'].includes(r.mode)) {
+      out[k] = { mode: r.mode };
+      if (typeof r.agent === 'string' && r.agent) out[k].agent = r.agent;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+// The model each use of an agent runs on in this task, as `stage.mjs` passes it: { <MODEL_KEYS entry>: 'opus' | 'sonnet' |
+// 'haiku' | 'chat' | null } (null: the agent's own file decides). The task's explicit choices (manifest.models) win, then the
+// default of the role for a Shipline agent. An older task without `models` shows the defaults.
+function modelsView(m) {
+  const agents = m.agents && typeof m.agents === 'object' ? m.agents : {};
+  const passes = m.passes && typeof m.passes === 'object' ? m.passes : {};
+  const out = {};
+  for (const key of MODEL_KEYS) {
+    const role = MODEL_ROLES[key];
+    const value =
+      role === 'plan_review' || role === 'security_review' ? passes[role]?.agent : agents[role];
+    out[key] = effectiveModel(key, typeof value === 'string' ? value : undefined, m.models);
+  }
+  return out;
 }
 
 // manifest.answers -> { plan?, commit?, push_mode?, push? }, each { answer, at }, with only well-formed records. The push
@@ -497,7 +828,7 @@ export function finishTaskFromUi(app, dir, { pr } = {}) {
   // The step log (3.1 templates; older ones have no helper): a finish with no session, done by the UI server.
   if (typeof lib.logStepEvent === 'function')
     lib.logStepEvent(m, {
-      step: 'followup',
+      step: m.steps.length ? m.steps[m.steps.length - 1].id : 'followup',
       event: 'finish',
       at,
       session: null,
@@ -531,6 +862,134 @@ export function finishTaskFromUi(app, dir, { pr } = {}) {
   }
   log('task-finished', { dir, via: 'ui' });
   return true;
+}
+
+// ---------- the approval of QA's test commands (the card, Auto mode) ----------
+
+// The task folder `dir` as the real path inside this project's store tasks/ folder, or null (outside it, or gone). The one place a
+// path that did not come from the store itself is turned into a task folder.
+export function storeTaskDir(root, dir) {
+  if (typeof dir !== 'string' || !dir) return null;
+  const r = resolveInsideStore(root, path.resolve(dir));
+  return r && !r.missing ? r.real : null;
+}
+
+// What the approval needs from the repo's own lib.mjs (the runner of that repo checks the approval with it). Without them there is
+// no card. `session` is the Auto mode record's chat check, which only a lib that has QA_COMMANDS_FILE (4.2.0) makes.
+export function commandsLib(app) {
+  const lib = app.repo && app.repo.lib;
+  const ok =
+    lib &&
+    typeof lib.commandsApproval === 'function' &&
+    typeof lib.commandLinesOf === 'function' &&
+    typeof lib.commandsHashOf === 'function' &&
+    typeof lib.validateTestCases === 'function';
+  return ok ? { lib, sessionAware: typeof lib.QA_COMMANDS_FILE === 'string' } : null;
+}
+
+// The test commands of the task folder `dir` (checked to be inside the store): { ok: true, dir, title, manifest, cases, lines, hash }
+// or { ok: false, message }. The cases are read from test-cases.json here, never from the caller.
+export function taskCommands(app, dir) {
+  const c = commandsLib(app);
+  if (!c) return { ok: false, message: 'This project has no test commands to approve from here.' };
+  const real = storeTaskDir(app.repo.root, dir);
+  if (!real) return { ok: false, message: 'This chat has no task to run test commands for.' };
+  const manifest = readRawManifest(real);
+  if (!manifest || !isStepManifest(manifest))
+    return { ok: false, message: "This chat's task has no manifest that Shipline can read." };
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(path.join(real, TEST_CASES_FILE), 'utf8'));
+  } catch (e) {
+    return {
+      ok: false,
+      message:
+        e && e.code === 'ENOENT'
+          ? `There is no ${TEST_CASES_FILE} in the task folder yet.`
+          : `${TEST_CASES_FILE} is not valid JSON.`,
+    };
+  }
+  const r = c.lib.validateTestCases(raw, { taskDir: real });
+  if (!r.ok) return { ok: false, message: `${TEST_CASES_FILE} is invalid: ${r.error}` };
+  const lines = c.lib.commandLinesOf(r.data.cases);
+  if (!lines.length)
+    return { ok: false, message: 'No test case has a command step: there is nothing to approve.' };
+  const title = manifest.task && typeof manifest.task.title === 'string' ? manifest.task.title : '';
+  return {
+    ok: true,
+    dir: real,
+    title,
+    manifest,
+    cases: r.data.cases,
+    lines,
+    hash: c.lib.commandsHashOf(lines),
+  };
+}
+
+function readRawManifest(real) {
+  try {
+    return JSON.parse(readFileSync(path.join(real, 'manifest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Changes the manifest of the task folder `real` as it is on disk now: `change(manifest)` returns true to save. The read, the
+// change and the atomic write happen together. Returns true when it saved. Throws when the file can't be written.
+export function updateManifest(app, real, change) {
+  const m = readRawManifest(real);
+  if (!m || !isStepManifest(m)) return false;
+  if (!change(m)) return false;
+  const lib = app.repo.lib;
+  m.task = { ...(m.task || {}), updated: new Date().toISOString() };
+  (lib && typeof lib.writeJson === 'function' ? lib.writeJson : packagedWriteJson)(
+    path.join(real, 'manifest.json'),
+    m,
+  );
+  return true;
+}
+
+const YES = 'Yes, run them';
+const NOT_YET = 'Not yet';
+
+// Records the approval of exactly `lines` (hash `hash`) in the task folder `real`: answers.qa_commands, and for the user's own
+// approval (`via: 'app'`) the list as manifest.qa_commands_last, which only marks what is new next time. A list Auto mode let
+// through isn't kept there: the user didn't see it.
+export function recordCommandsApproval(app, real, { lines, hash, via, session }) {
+  const at = new Date().toISOString();
+  return updateManifest(app, real, (m) => {
+    m.answers = {
+      ...(m.answers && typeof m.answers === 'object' ? m.answers : {}),
+      qa_commands: { answer: YES, at, commandsHash: hash, via, session },
+    };
+    if (via === 'app') m.qa_commands_last = { commands: lines, commandsHash: hash, at };
+    return true;
+  });
+}
+
+// Replaces an approval of the test commands with "Not yet" (only when there is a "Yes" to replace), so the runner refuses the
+// commands. `only(record)` limits it to some records. Returns true when it did.
+export function revokeCommandsApproval(app, real, only = () => true) {
+  return updateManifest(app, real, (m) => {
+    const a = m.answers && m.answers.qa_commands;
+    if (!a || typeof a !== 'object' || a.answer !== YES || !only(a)) return false;
+    m.answers = { ...m.answers, qa_commands: { answer: NOT_YET, at: new Date().toISOString() } };
+    return true;
+  });
+}
+
+// The commands that are not in the list the user last approved, for the card's "New" marks: { command, isNew }, new ones first.
+export function markNewCommands(lines, manifest) {
+  const last = manifest && manifest.qa_commands_last;
+  const before = new Set(
+    last && Array.isArray(last.commands) ? last.commands.filter((x) => typeof x === 'string') : [],
+  );
+  const hasPrevious = before.size > 0;
+  const marked = lines.map((command) => ({ command, isNew: hasPrevious && !before.has(command) }));
+  return {
+    commands: [...marked.filter((x) => x.isNew), ...marked.filter((x) => !x.isNew)],
+    hasPrevious,
+  };
 }
 
 // The tasks a chat has worked on, in order: its task_dirs resolved to the GET /api/tasks Task shape, finished tasks
@@ -798,6 +1257,42 @@ function sendRaw(res, real) {
   res.end(body);
 }
 
+// GET /api/file?mode=diff&against=base: one file's diff from the branch's merge-base. The server works out the base; the
+// path must be in the branch list, else 404.
+async function baseDiff(app, requested) {
+  const { root } = app.repo;
+  if (!requested || requested.includes('\0')) throw notFound();
+  const rel = path.posix.normalize(requested.replace(/\\/g, '/'));
+  if (path.posix.isAbsolute(rel) || rel === '..' || rel.startsWith('../') || rel === '.')
+    throw notFound();
+  const branchChanges = await branchChangesOf(app, await collectChanges(root));
+  const change = branchChanges && branchChanges.changes.find((c) => c.path === rel);
+  if (!change) throw notFound();
+  const mb = await branchBase(app);
+  if (!mb) throw notFound();
+  let real = null;
+  let untracked = false;
+  if (existsSync(path.join(root, rel))) {
+    try {
+      real = resolveInsideWorktree(root, rel);
+    } catch (e) {
+      if (e instanceof AssetError) throw notFound();
+      throw e;
+    }
+    untracked =
+      change.status === 'added' && !(await gitOk(root, ['ls-files', '--error-unmatch', '--', rel]));
+  }
+  return {
+    path: rel,
+    ...(await fileDiff(
+      root,
+      { path: change.path, ...(change.oldPath ? { oldPath: change.oldPath } : {}), untracked },
+      real,
+      mb.commit,
+    )),
+  };
+}
+
 export function routes(app) {
   return [
     { method: 'GET', path: '/api/tasks', handler: () => collectTasks(app) },
@@ -812,6 +1307,8 @@ export function routes(app) {
       path: '/api/file',
       async handler({ url, res }) {
         const mode = url.searchParams.get('mode') === 'diff' ? 'diff' : 'content';
+        if (mode === 'diff' && url.searchParams.get('against') === 'base')
+          return baseDiff(app, url.searchParams.get('path'));
         const { rel, change, real } = await resolveRequested(app, url.searchParams.get('path'));
         if (mode === 'diff') {
           if (!change) throw notFound(); // task files that aren't changed have no diff

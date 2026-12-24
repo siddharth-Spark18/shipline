@@ -13,8 +13,9 @@ import { CLI_ROOT, TEMPLATES, homeFor, removeDir, runInit, storeOf, tmpDir } fro
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const AGENT = (n) => `.claude/agents/${n}.md`;
-const AGENTS_NO_UI = ['planner', 'builder', 'reviewer', 'qa-bug-hunter'];
-const ALL_AGENTS = [...AGENTS_NO_UI, 'wireframe-proposer'];
+// The ten agents, in the order of the Steps tab (plan 4 of 4.2.0).
+const ALL_AGENTS = ['planner', 'researcher', 'debugger', 'wireframe-proposer', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer'];
+const AGENTS_NO_UI = ALL_AGENTS.filter((a) => a !== 'wireframe-proposer');
 
 const dirs = [];
 after(() => dirs.forEach(removeDir));
@@ -76,7 +77,7 @@ describe('installState and installInfo', () => {
     const noUi = installInfo(repo());
     assert.equal(noUi.uiDetected, false);
     assert.deepEqual(noUi.installAgents, AGENTS_NO_UI);
-    assert.ok(!noUi.agents.includes('researcher'), 'the researcher agent is gone');
+    assert.ok(noUi.agents.includes('researcher') && noUi.installAgents.includes('researcher'), 'the researcher is shipped again, web tools only (plan 4)');
   });
 });
 

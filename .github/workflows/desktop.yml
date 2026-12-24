@@ -2,8 +2,7 @@ name: desktop
 
 # Builds the unsigned, universal macOS .dmg of the Shipline desktop app when a v<major>.<minor>.<patch> tag is pushed, runs
 # the packaged app once against a fixture repo, and attaches the .dmg to the tag's GitHub Release "Shipline <version>".
-# The tag must be v + the version in packages/desktop/package.json. The npm CLI is released from cli-v<version> tags
-# (publish.yml), never from these.
+# The tag must be v + the version in packages/desktop/package.json. Nothing is published to npm (the CLI is retired).
 on:
   push:
     tags:

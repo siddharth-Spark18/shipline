@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { ApprovalBar } from '@/components/approval-bar';
 import { Checkbox } from '@/components/ui/checkbox';
+import { panelSections } from '@/lib/panel-sections';
 import { ChatRightCard, PanelResizeHandle, TASK_BLOCK_ID } from '@/components/task-panel';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api, claudeIssueStore, getCurrentRepo } from '@/lib/api';
@@ -51,6 +52,7 @@ import {
 import {
   OVERVIEW,
   cardDefaultOpen,
+  changesScopeStore,
   reviewPanel,
   useReviewPanel,
   type PanelItem,
@@ -76,6 +78,7 @@ import { ChatTopBar, ChatTopBarMobile, MobileHeader } from '@/pages/chat/chat-to
 import { Composer, type SendExtra } from '@/pages/chat/composer';
 import { parseQuestions } from '@/pages/chat/question-card';
 import { DecisionDock } from '@/pages/chat/decision-dock';
+import { FreshChatNotice, useFreshChatSwitch } from '@/pages/chat/fresh-chat';
 import { MessageList } from '@/pages/chat/message-list';
 import {
   ClaudeMissingNotice,
@@ -507,6 +510,7 @@ export default function ChatPage({
           blocker={blocker}
           notices={notices}
           onNewChat={() => select(null)}
+          onOpenChat={select}
           onBack={onBack}
           onCommitWorkflow={openExport}
           onError={handleError}
@@ -614,6 +618,7 @@ function ChatView({
   blocker,
   notices,
   onNewChat,
+  onOpenChat,
   onBack,
   onCommitWorkflow,
   onError,
@@ -631,6 +636,8 @@ function ChatView({
   /** The page's alerts (disabled chat, lock held, ...), shown above the conversation. */
   notices: ReactNode;
   onNewChat: () => void;
+  /** Opens another chat (the fresh chat that continues this one). */
+  onOpenChat: (id: string) => void;
   onBack?: () => void;
   /** Opens the workflow export dialog (for a "Commit the workflow" card, with its prompt id). */
   onCommitWorkflow: (promptId?: string) => void;
@@ -641,6 +648,8 @@ function ChatView({
   const mobile = useIsMobile();
   const live = useChatLive(id);
   const detail = useChatDetail(id);
+  // Claude wrote the handover note at Verify and its turn ended: the server started the fresh chat; open it.
+  useFreshChatSwitch(id, onOpenChat);
   const repoId = getCurrentRepo();
   const tasksQuery = useTasks();
   // The right card sits beside the column from 1200px; below that it overlays the transcript (a sheet on a phone).
@@ -773,6 +782,7 @@ function ChatView({
   // The header's step chip: the Overview shows (the card is opened when it was hidden) and scrolls to the task block.
   const showTask = () => {
     showCard();
+    panelSections.setTask(true);
     reviewPanel.configure({ hidden: false, phone: mobile });
     if (panel.size !== 'compact' || mobile) reviewPanel.select(OVERVIEW);
     setTimeout(
@@ -850,8 +860,11 @@ function ChatView({
         { kind: 'doc', path: docPath('plan.md'), name: 'plan.md' },
         'Plan ready to review',
       );
-    else if (fixedKind === 'commit')
+    else if (fixedKind === 'commit') {
+      // "All changes" is what the pull request will contain.
+      changesScopeStore.set('all');
       reviewPanel.autoOpen({ kind: 'changes' }, 'Ready to commit: the changes are open for review');
+    }
   }, [fixedId, fixedKind, taskDir]);
   // verification.md and wireframes.html being written (or rewritten) open too. The first load of the task's files is
   // only the baseline: documents that were already there are history.
@@ -1223,6 +1236,7 @@ function ChatView({
     tasks: chatTasks,
     currentDir: chat?.task_dir,
     changes: tasksQuery.data?.changes ?? [],
+    branchChanges: tasksQuery.data?.branchChanges ?? null,
     chatId: id,
     fallbackStat: tasksQuery.data?.diffStat ?? null,
     waiting: prompts.length > 0 && !ended,
@@ -1431,6 +1445,9 @@ function ChatView({
               )}
 
               {waiting && <NotifyBanner />}
+              {!scratch && !busy && !queue && !waiting && (
+                <FreshChatNotice chatId={id} onOpen={onOpenChat} />
+              )}
               {prFollow.data && (
                 <PrNotice
                   pr={prFollow.data}

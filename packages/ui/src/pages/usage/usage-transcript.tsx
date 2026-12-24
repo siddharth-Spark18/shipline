@@ -9,7 +9,10 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Markdown } from '@/components/markdown';
+import { agentName } from '@/lib/flow';
 import { useSubagentTranscript } from '@/lib/queries';
+import { STOP_LABEL, stopKind } from '@/lib/stops';
 import { fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
 import type { UsageEntry } from '@/lib/types';
 
@@ -96,7 +99,7 @@ function SubagentBlock({ entry, repoId }: { entry: SubagentEntry; repoId: string
           <ChevronRightIcon className="size-4 shrink-0" aria-hidden />
         )}
         <BotIcon className="size-4 shrink-0" aria-hidden />
-        <b className="font-medium">{entry.agentType}</b>
+        <b className="font-medium">{agentName(entry.agentType)}</b>
         {entry.description && <span className="min-w-0 break-words">{entry.description}</span>}
         <span className="text-xs text-muted-foreground tabular-nums">
           {fmtTokens(totalTokens(t))} tokens · {fmtCost(t.costUsd)} · {t.requests} requests ·{' '}
@@ -131,7 +134,7 @@ function Entry({ entry, repoId }: { entry: UsageEntry; repoId: string }) {
         </div>
       );
     case 'text':
-      return <Text text={entry.text} className="text-sm" />;
+      return <Markdown className="text-sm">{entry.text}</Markdown>;
     case 'thinking':
       return (
         <Fold
@@ -148,13 +151,20 @@ function Entry({ entry, repoId }: { entry: UsageEntry; repoId: string }) {
           {entry.input}
         </p>
       );
-    case 'tool_result':
+    case 'tool_result': {
+      // A call stopped on purpose (a guardrail, a card nobody answered, a decline, a shutdown) is muted; only an error is red.
+      const stop = stopKind(entry);
       return (
         <Fold
           summary={
             <>
               Result, about {fmtTokens(entry.estTokens)} tokens
-              {entry.isError && (
+              {stop && (
+                <span className="inline-flex items-center gap-1 text-muted-foreground">
+                  {STOP_LABEL[stop]}
+                </span>
+              )}
+              {entry.isError && !stop && (
                 <span className="inline-flex items-center gap-1 font-medium text-destructive">
                   <TriangleAlertIcon className="size-3.5" aria-hidden /> Error
                 </span>
@@ -167,6 +177,7 @@ function Entry({ entry, repoId }: { entry: UsageEntry; repoId: string }) {
           </pre>
         </Fold>
       );
+    }
     case 'request':
       return (
         <p className="flex flex-wrap gap-x-3 gap-y-0.5 border-t pt-2 text-xs text-muted-foreground tabular-nums">

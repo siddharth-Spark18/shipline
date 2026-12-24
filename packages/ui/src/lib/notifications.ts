@@ -202,6 +202,28 @@ function describePrompt(
       body: [chatTitle, typeof reason === 'string' ? reason : ''].filter(Boolean).join(' · '),
     };
   }
+  if (p.kind === 'qa-commands') {
+    return {
+      kind: 'prompt',
+      title: 'Run these test commands?',
+      body: [chatTitle, 'QA needs your approval to run its commands'].filter(Boolean).join(' · '),
+    };
+  }
+  if (p.kind === 'fresh-chat') {
+    return {
+      kind: 'prompt',
+      title: 'Continue in a fresh chat?',
+      body: [chatTitle, 'Verify starts now and this chat is large'].filter(Boolean).join(' · '),
+    };
+  }
+  if (p.kind === 'commands') {
+    const reason = (p.input as { reason?: unknown } | null)?.reason;
+    return {
+      kind: 'prompt',
+      title: 'Commands for this project',
+      body: [chatTitle, typeof reason === 'string' ? reason : ''].filter(Boolean).join(' · '),
+    };
+  }
   if (p.tool === 'AskUserQuestion') {
     const qs = (p.input as { questions?: unknown } | null)?.questions;
     const first = Array.isArray(qs)

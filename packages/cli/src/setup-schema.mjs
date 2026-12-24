@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CHAT_AGENT, CHAT_ROLES, MODEL_ROLES, validateFlow } from '../templates/shipline/bin/lib.mjs';
 
 const TEMPLATES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'shipline');
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
@@ -25,8 +26,8 @@ export function lineBreakErrors(value, p, out) {
 // Keys the form edits. Anything else in a file is shown as "other fields (kept)".
 export const KNOWN_FIELDS = {
   config: {
-    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir'],
-    commands: ['test', 'lint', 'build', 'dev'],
+    top: ['branch_pattern', 'commands', 'skills', 'rails', 'rails_commands', 'protected_paths', 'scope_check', 'stale_task_days', 'jira_project', 'plans_dir', 'steps'],
+    commands: ['test', 'lint', 'build', 'dev', 'qa'],
     rails: ['force_push_default', 'push_default', 'pipe_to_shell', 'print_credentials', 'read_credentials', 'deploy', 'migrate', 'install_packages', 'agent_config'],
     rails_commands: ['deploy', 'migrate', 'install_packages'],
     scope_check: ['enabled', 'sensitive_extra'],
@@ -76,8 +77,9 @@ export function branchPatternError(value) {
 }
 
 // opts.skills: names of the folders in .claude/skills (omit to skip the missing-folder warning).
+// opts.rulesText: the rules.md text (omit to skip the check of custom step names against its headings).
 // Returns [{ path, message }]. Warnings carry severity: 'warning'; everything else is an error.
-export function validateConfig(model, { skills = null } = {}) {
+export function validateConfig(model, { skills = null, rulesText = null } = {}) {
   const out = [];
   if (!isObj(model)) return [err('', 'config must be a map')];
 
@@ -87,6 +89,8 @@ export function validateConfig(model, { skills = null } = {}) {
   } else if (isObj(model.commands)) {
     const dev = model.commands.dev;
     if (dev !== undefined && dev !== null && typeof dev !== 'string') out.push(err('commands.dev', 'must be a command (text)'));
+    const qa = model.commands.qa;
+    if (qa !== undefined && qa !== null && typeof qa !== 'string') out.push(err('commands.qa', 'must be a command (text)'));
   }
   if (model.stale_task_days !== undefined && model.stale_task_days !== null && model.stale_task_days !== '' && !(Number.isInteger(model.stale_task_days) && model.stale_task_days >= 1)) {
     out.push(err('stale_task_days', 'must be a whole number, 1 or more'));
@@ -106,6 +110,15 @@ export function validateConfig(model, { skills = null } = {}) {
         if (typeof n !== 'string' || !ID_RE.test(n)) out.push(err(p, 'may only contain letters, digits, - and _'));
         else if (skills && !skills.includes(n)) out.push(warn(p, `no skill folder .claude/skills/${n}/ found`));
       });
+    }
+  }
+  for (const e of validateFlow(model.steps, { rulesText }).errors) out.push(err(e.path, e.message));
+  // A role Claude does in the chat has no model of its own: the chat's model is used (stage.mjs ignores one in a hand-edited file).
+  const st = model.steps;
+  if (isObj(st) && isObj(st.agents) && isObj(st.models)) {
+    for (const [key, role] of Object.entries(MODEL_ROLES)) {
+      const m = st.models[key];
+      if (CHAT_ROLES.includes(role) && st.agents[role] === CHAT_AGENT && m !== undefined && m !== null && m !== '') out.push(err(`steps.models.${key}`, "Claude uses the chat's model here: remove the model"));
     }
   }
   validateGuardrails(model, out);

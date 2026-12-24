@@ -37,6 +37,51 @@ const sumCalls = (rows: UsageRow[]) => rows.reduce((n, r) => n + r.toolCalls, 0)
 const explorerHref = (group: UsageGroup, filters: UsageFilters): string =>
   usageViewHash(usageQueryString({ range: 'all', group, filters }));
 
+/** What a transcript query shows: a skeleton while it loads, its error, "Nothing in this section." or the entries. */
+export function TranscriptBody({
+  query,
+  repoId,
+}: {
+  query: { data: UsageTranscript | undefined; isPending: boolean; error: Error | null };
+  repoId: string;
+}) {
+  return (
+    <>
+      {query.isPending && !query.error && (
+        <Skeleton className="h-20 rounded-md" aria-label="Loading the transcript" />
+      )}
+      {query.error && (
+        <Alert variant="destructive">
+          <AlertDescription>Could not load the transcript: {query.error.message}</AlertDescription>
+        </Alert>
+      )}
+      {query.data && query.data.entries.length === 0 && (
+        <p className="text-sm text-muted-foreground">Nothing in this section.</p>
+      )}
+      {query.data && <Transcript entries={query.data.entries} repoId={repoId} />}
+    </>
+  );
+}
+
+/**
+ * One step's transcript body, for a caller that shows it only while the step is open: mounting it starts the request (the
+ * same one `StepSection` makes when it is opened), so a closed step loads nothing.
+ */
+export function StepTranscript({
+  repoId,
+  slug,
+  step,
+  live = false,
+}: {
+  repoId: string;
+  slug: string;
+  step: string;
+  live?: boolean;
+}) {
+  const query = useTaskTranscript(repoId, slug, step, true, live);
+  return <TranscriptBody query={query} repoId={repoId} />;
+}
+
 /** A collapsible section of a transcript: its header always shows, its entries only once it is open. */
 function SectionShell({
   title,
@@ -81,20 +126,7 @@ function SectionShell({
       </div>
       {open && (
         <div className="flex flex-col gap-2 px-3 pb-3">
-          {query.isPending && !query.error && (
-            <Skeleton className="h-20 rounded-md" aria-label="Loading the transcript" />
-          )}
-          {query.error && (
-            <Alert variant="destructive">
-              <AlertDescription>
-                Could not load the transcript: {query.error.message}
-              </AlertDescription>
-            </Alert>
-          )}
-          {query.data && query.data.entries.length === 0 && (
-            <p className="text-sm text-muted-foreground">Nothing in this section.</p>
-          )}
-          {query.data && <Transcript entries={query.data.entries} repoId={repoId} />}
+          <TranscriptBody query={query} repoId={repoId} />
         </div>
       )}
     </section>
@@ -106,6 +138,7 @@ export function StepSection({
   repoId,
   slug,
   step,
+  name,
   detail,
   badges,
   action,
@@ -113,7 +146,10 @@ export function StepSection({
 }: {
   repoId: string;
   slug: string;
+  /** The step's id (the transcript's key). */
   step: string;
+  /** The step's name, shown as the title; the id when missing. */
+  name?: string;
   detail: string;
   /** Small elements shown after the detail, inside the toggle. */
   badges?: ReactNode;
@@ -126,7 +162,7 @@ export function StepSection({
   const query = useTaskTranscript(repoId, slug, step, open, live);
   return (
     <SectionShell
-      title={step}
+      title={name || step}
       detail={detail}
       badges={badges}
       action={action}
@@ -333,6 +369,7 @@ function TaskPage({ repoId, slug }: { repoId: string; slug: string }) {
                 repoId={repoId}
                 slug={slug}
                 step={s.step}
+                name={s.name}
                 detail={`${fmtTokens(totalTokens(s.totals))} tokens · ${fmtCost(s.totals.costUsd)} · ${s.entryCount} requests and tool calls`}
               />
             ))}

@@ -47,7 +47,6 @@ describe('stage.mjs start and the task docs', () => {
       wireframes: `docs/plans/${slug}.wireframes.html`,
     });
     assert.equal(git(dir, 'status', '--porcelain', '--', 'docs'), '', 'start creates no file or folder in the repo');
-    assert.equal(stage(dir, ['step', 'explore'], session).code, 0);
     assert.equal(stage(dir, ['step', 'plan'], session).code, 0);
     const st = stage(dir, ['status'], session);
     assert.match(st.stdout, new RegExp(`docs/plans/${slug}\\.md`));
@@ -83,8 +82,6 @@ describe('stage.mjs start and the task docs', () => {
     setPlansDir('plans_dir: false');
     const b = start('Store only');
     assert.equal(manifestOf(b.slug).task.docs, null);
-    const st = stage(dir, ['step', 'explore'], b.session);
-    assert.equal(st.code, 0, st.stderr);
     const p = stage(dir, ['step', 'plan'], b.session);
     assert.match(p.stdout, new RegExp(`Document: ${path.join(taskDir(b.slug), 'plan.md').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`));
     // An invalid folder falls back to docs/plans.

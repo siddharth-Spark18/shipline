@@ -13,6 +13,7 @@ import {
   ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  LoaderCircleIcon,
   Maximize2Icon,
   MessagesSquareIcon,
   XIcon,
@@ -24,11 +25,13 @@ import { PreviewPane } from '@/components/preview-pane';
 import { ReviewViewer, itemTitle } from '@/components/review-panel';
 import {
   OverviewList,
+  agentState,
   backgroundTitle,
   type OverviewDoc,
 } from '@/components/side-panel/overview-list';
 import { Gone, TabStrip } from '@/components/side-panel/tab-strip';
 import { StepDot } from '@/components/stage-dots';
+import { TestCasesLine, casesText, taskFolder } from '@/components/test-cases';
 import {
   MAX_WIDTH,
   MIN_WIDTH,
@@ -38,7 +41,9 @@ import {
   useReviewPanel,
   type PanelItem,
 } from '@/lib/review-panel';
+import { panelSections, usePanelSections } from '@/lib/panel-sections';
 import { getCurrentRepo } from '@/lib/api';
+import { AGENT_LABELS } from '@/lib/flow';
 import { useChatBackground, useTaskUsage } from '@/lib/queries';
 import { reviewTaskHash, usageTaskHash } from '@/lib/routes';
 import { STATUS_LABEL, answerText, currentStep, pushRows } from '@/lib/stages';
@@ -47,6 +52,7 @@ import { stepLabel } from '@/pages/chat/chat-top-bar';
 import { fmtCost, fmtTokens, totalTokens, unknownNote, usageLine } from '@/lib/usage';
 import type {
   BackgroundTask,
+  BranchChanges,
   Change,
   ChatAgent,
   DiffStat,
@@ -286,12 +292,11 @@ function PrFollowupBlock({
   );
 }
 
-/** What the current step shows in its tinted block: its document, whether Claude is working or needs you, and the checks. */
+/** What the current step shows in its tinted block: its document, whether Claude needs you, the checks and the test cases. */
 function CurrentBlock({
   task,
   step,
   waiting,
-  busy,
   pr,
   follow,
   onAddress,
@@ -300,7 +305,6 @@ function CurrentBlock({
   task: Task;
   step: TaskStep;
   waiting: boolean;
-  busy: boolean;
   pr: PullRequest | null | undefined;
   follow: PrFollowup | null | undefined;
   onAddress?: () => void;
@@ -309,6 +313,11 @@ function CurrentBlock({
   const file: TaskFile | undefined = step.document
     ? task.files.find((f) => f.name === step.document)
     : undefined;
+  const cases = step.id === 'verify' ? task.testCases : null;
+  const prStep = step.id === 'pr' || step.id === 'followup';
+  // Nothing to say (a custom step, or Commit & PR before there is a PR): no empty block.
+  if (!step.document && !waiting && !cases && step.id !== 'build' && !(prStep && pr))
+    if (step.id !== 'followup' || !(follow || task.followup?.pr)) return null;
   return (
     <div
       className={cn(
@@ -339,29 +348,44 @@ function CurrentBlock({
           )}
         </div>
       )}
-      {waiting ? (
-        <p>Claude is waiting for your answer.</p>
-      ) : busy ? (
-        <p className="text-muted-foreground">Claude is working.</p>
-      ) : null}
-      {pr && (step.id === 'pr' || step.id === 'followup') && <PrLink pr={pr} />}
+      {waiting ? <p>Claude is waiting for your answer.</p> : null}
+      {pr && prStep && <PrLink pr={pr} />}
       {step.id === 'followup' && (
         <PrFollowupBlock task={task} follow={follow} onAddress={onAddress} ended={ended} />
       )}
-      {step.id === 'test' && <ChecksRows checks={task.checks} />}
+      {step.id === 'build' && <ChecksRows checks={task.checks} />}
+      {cases && <TestCasesLine testCases={cases} taskId={taskFolder(task.dir)} />}
     </div>
   );
 }
 
+/** What works on the task right now: the running subagents by name, else QA's runner, else Claude; null when nothing runs. */
+function runningNow(task: Task, agents: ChatAgent[], busy: boolean): string | null {
+  const now = Date.now();
+  const names = [
+    ...new Set(
+      agents
+        .filter((a) => agentState(a, now) === 'running')
+        .map((a) => a.type.replace(/^shipline:/, ''))
+        .map((t) => AGENT_LABELS[t] ?? t),
+    ),
+  ];
+  if (names.length > 2) return `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
+  if (names.length > 0) return names.join(', ');
+  if (task.testCases && !('error' in task.testCases) && task.testCases.run?.state === 'running')
+    return AGENT_LABELS['qa-bug-hunter'];
+  return busy ? 'Claude' : null;
+}
+
 /**
- * Vertical timeline of the nine steps, read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
+ * Vertical timeline of the task's steps (the six built-in ones and any custom ones it started with), read-only, on one continuous 2px rail. Every step is one tight line (a skipped one
  * with its reason); the current one carries a tinted block with its details. The dot of the current step beats while
  * Claude works and pulses in amber while it waits for an answer.
  */
 export function StepTimeline({
   task,
   waiting = false,
-  busy = false,
+  running = null,
   pr = null,
   follow = null,
   onAddress,
@@ -369,7 +393,8 @@ export function StepTimeline({
 }: {
   task: Task;
   waiting?: boolean;
-  busy?: boolean;
+  /** Who works on the task now ("QA tester"), shown beside the current step's name; null when nothing runs. */
+  running?: string | null;
   pr?: PullRequest | null;
   /** The PR watcher's state for this task. */
   follow?: PrFollowup | null;
@@ -409,7 +434,7 @@ export function StepTimeline({
               )}
               <StepDot
                 status={s.status}
-                working={current && busy}
+                working={current && running !== null}
                 waiting={current && waiting}
                 className="absolute top-2 left-0 z-10"
               />
@@ -423,9 +448,28 @@ export function StepTimeline({
                 >
                   {s.name}
                 </span>
+                {s.custom && (
+                  <Badge variant="outline" className="h-4 px-1.5 text-[11px] font-normal">
+                    Custom
+                  </Badge>
+                )}
+                {s.mode === 'ask' && s.status !== 'done' && (
+                  <span className="text-xs text-muted-foreground">asks first</span>
+                )}
                 {current && waiting ? (
                   <span className="rounded-full bg-enf-warn/15 px-2 text-[11.5px] font-semibold text-enf-warn">
                     Needs you
+                  </span>
+                ) : current && running ? (
+                  <span className="inline-flex min-w-0 items-center gap-1 self-center text-xs text-muted-foreground">
+                    <LoaderCircleIcon
+                      className="size-3 shrink-0 animate-spin text-stage-progress motion-reduce:animate-none"
+                      aria-hidden
+                    />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {running}
+                      <span className="sr-only"> is working</span>
+                    </span>
                   </span>
                 ) : (
                   !current && (
@@ -442,7 +486,6 @@ export function StepTimeline({
                   task={task}
                   step={s}
                   waiting={waiting}
-                  busy={busy}
                   pr={pr}
                   follow={follow}
                   onAddress={onAddress}
@@ -460,7 +503,12 @@ export function StepTimeline({
                       <PrFollowupBlock task={task} follow={follow} />
                     </div>
                   )}
-                  {s.id === 'test' && s.status !== 'pending' && <ChecksRows checks={task.checks} />}
+                  {s.id === 'build' && s.status !== 'pending' && (
+                    <ChecksRows checks={task.checks} />
+                  )}
+                  {s.id === 'verify' && s.status !== 'skipped' && task.testCases && (
+                    <TestCasesLine testCases={task.testCases} taskId={taskFolder(task.dir)} />
+                  )}
                 </>
               )}
             </li>
@@ -600,11 +648,13 @@ export const TASK_BLOCK_ID = 'task-block';
 /**
  * The task block at the top of the Overview: the notes (abandoned, another session), the title with its current step as a
  * chip, the approvals given, the step timeline (the current step expanded, with its approvals and PR status; a 2.x task
- * shows its old stages), and a footer with the task's usage (per-step split on click) and the Live review link.
+ * shows its old stages), and a footer with the task's usage (per-step split on click) and the Live review link. A click on the
+ * title folds it to the title and its step.
  */
 function TaskBlock({
   task,
   chatId,
+  agents,
   waiting,
   busy,
   pr,
@@ -614,6 +664,7 @@ function TaskBlock({
 }: {
   task: Task;
   chatId?: string | null;
+  agents: ChatAgent[];
   waiting: boolean;
   busy: boolean;
   pr: PullRequest | null;
@@ -622,6 +673,7 @@ function TaskBlock({
   ended: boolean;
 }) {
   const label = stepLabel(task);
+  const open = usePanelSections().task;
   return (
     <section
       id={TASK_BLOCK_ID}
@@ -629,17 +681,38 @@ function TaskBlock({
       className="mb-1 flex scroll-mt-2 flex-col gap-3 rounded-lg border bg-muted/30 p-3"
     >
       <TaskNotes task={task} chatId={chatId} />
-      <div className="flex items-start gap-2">
-        <h4 className="min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
-          {task.title || task.slug}
-        </h4>
-        {label && (
-          <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent px-2 text-xs whitespace-nowrap text-accent-foreground">
-            {label}
+      <h4>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => panelSections.setTask(!open)}
+          className="-m-1 flex w-[calc(100%+0.5rem)] items-start gap-2 rounded-md p-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+        >
+          <span className="min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
+            {task.title || task.slug}
           </span>
-        )}
-      </div>
-      {task.legacy ? (
+          {!open && waiting && (
+            <span className="shrink-0 rounded-full bg-enf-warn/15 px-2 text-[11.5px] leading-5 font-semibold text-enf-warn">
+              Needs you
+            </span>
+          )}
+          {label && (
+            <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent px-2 text-xs font-normal whitespace-nowrap text-accent-foreground">
+              {label}
+            </span>
+          )}
+          <span className="flex h-5 shrink-0 items-center">
+            <ChevronDownIcon
+              className={cn(
+                'size-3.5 text-muted-foreground transition-transform motion-reduce:transition-none',
+                open && 'rotate-180',
+              )}
+              aria-hidden
+            />
+          </span>
+        </button>
+      </h4>
+      {!open ? null : task.legacy ? (
         <LegacyStages task={task} />
       ) : (
         <>
@@ -647,7 +720,7 @@ function TaskBlock({
           <StepTimeline
             task={task}
             waiting={waiting}
-            busy={busy}
+            running={runningNow(task, agents, busy)}
             pr={pr}
             follow={follow}
             onAddress={onAddress}
@@ -655,10 +728,12 @@ function TaskBlock({
           />
         </>
       )}
-      <div className="flex flex-col gap-1 border-t pt-2">
-        <TaskUsage task={task} />
-        <TaskReviewLink task={task} />
-      </div>
+      {open && (
+        <div className="flex flex-col gap-1 border-t pt-2">
+          <TaskUsage task={task} />
+          <TaskReviewLink task={task} />
+        </div>
+      )}
     </section>
   );
 }
@@ -677,7 +752,7 @@ function overviewDocs(task: Task): OverviewDoc[] {
   }
   // A step that was skipped has no document to wait for; one it wrote before being skipped still shows.
   const skipped = new Set(task.steps.filter((s) => s.status === 'skipped').map((s) => s.document));
-  return names
+  const docs: OverviewDoc[] = names
     .filter((n) => written.has(n) || !skipped.has(n))
     .map((name) => {
       const file = written.get(name);
@@ -690,6 +765,22 @@ function overviewDocs(task: Task): OverviewDoc[] {
         written: Boolean(file),
       };
     });
+  const { testCases } = task;
+  if (testCases) {
+    const row: OverviewDoc = {
+      name: 'test-cases.md',
+      path: `${normDir(task.dir)}/test-cases.md`,
+      item: { kind: 'cases', taskId: taskFolder(task.dir) },
+      chip: 'Verify',
+      repoPath: null,
+      updated: 'error' in testCases ? "can't be read" : casesText(testCases),
+      written: true,
+    };
+    // Beside the other Verify document.
+    const at = docs.findIndex((d) => d.name === 'verification.md');
+    docs.splice(at >= 0 ? at : docs.length, 0, row);
+  }
+  return docs;
 }
 
 /** The width of an element, kept current with a ResizeObserver (0 until measured). */
@@ -799,6 +890,7 @@ export function ChatRightCard({
   tasks,
   currentDir,
   changes,
+  branchChanges = null,
   chatId,
   fallbackStat,
   waiting,
@@ -820,7 +912,10 @@ export function ChatRightCard({
   agents?: ChatAgent[];
   /** The chat's current task folder (`task_dir`). */
   currentDir: string | null | undefined;
+  /** The uncommitted changes. */
   changes: Change[];
+  /** Everything since the branch left its base (the Changes view's "All changes"), or null. */
+  branchChanges?: BranchChanges | null;
   /** The chat's own session id, to tell its own ownership from another session's, and to read its agents and tasks. */
   chatId?: string | null;
   /** The uncommitted totals against HEAD, for a chat without a task. */
@@ -836,7 +931,7 @@ export function ChatRightCard({
   onAddressPr?: () => void;
   /** The chat has ended: Address them is "Resume and address". */
   prEnded?: boolean;
-  /** Hides the panel (the header's panel button does the same). */
+  /** Hides the panel. Only the full view shows its own Hide button (it covers the header's panel button); otherwise the header's does it. */
   onHide: () => void;
   /** "Ask Claude about this": the quote goes into the composer. */
   onQuote: (text: string) => void;
@@ -857,7 +952,8 @@ export function ChatRightCard({
   const bgQuery = useChatBackground(chatId ?? null, !folderless);
   const background = bgQuery.data?.tasks ?? [];
   const devState = useChatLive(chatId ?? '').dev?.state;
-  const stat = currentTask?.diffStat ?? fallbackStat;
+  // The Changes row counts the whole branch when the panel lists it.
+  const stat = branchChanges?.diffStat ?? currentTask?.diffStat ?? fallbackStat;
   const docFile =
     item?.kind === 'doc'
       ? tasks
@@ -883,6 +979,7 @@ export function ChatRightCard({
           <TaskBlock
             task={currentTask}
             chatId={chatId}
+            agents={agents}
             waiting={waiting}
             busy={busy}
             pr={pr}
@@ -915,6 +1012,7 @@ export function ChatRightCard({
       <ReviewViewer
         item={it}
         changes={changes}
+        branchChanges={branchChanges}
         version={version}
         onQuote={onQuote}
         chatId={chatId ?? undefined}
@@ -997,7 +1095,7 @@ export function ChatRightCard({
           full={panel.size === 'full'}
           onToggleFull={() => reviewPanel.setSize(panel.size === 'full' ? 'expanded' : 'full')}
           pill={pill}
-          trailing={hideButton}
+          trailing={panel.size === 'full' ? hideButton : undefined}
         />
       ) : (
         <div className="flex shrink-0 items-center border-b pr-1 pl-3">
@@ -1012,7 +1110,6 @@ export function ChatRightCard({
           >
             <Maximize2Icon />
           </Button>
-          {hideButton}
         </div>
       )}
       <div ref={body} className="relative flex min-h-0 flex-1 flex-col">
@@ -1031,6 +1128,7 @@ export function ChatRightCard({
                 <ReviewViewer
                   item={side.item}
                   changes={changes}
+                  branchChanges={branchChanges}
                   version={side.version}
                   onQuote={onQuote}
                 />

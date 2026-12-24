@@ -16,7 +16,12 @@ import { log } from './log.mjs';
 import { uiDir } from '../store.mjs';
 import { detectCommands } from '../detect-commands.mjs';
 import { readRepoVersion, semverGt } from '../interface.mjs';
-import { devPortCandidates, isDevCommand } from '../../templates/shipline/bin/lib.mjs';
+import {
+  devPortCandidates,
+  findLocalUrl,
+  isDevCommand,
+  stripAnsi,
+} from '../../templates/shipline/bin/lib.mjs';
 
 export const LOG_MAX_LINES = 500;
 export const LOG_MAX_BYTES = 256 * 1024;
@@ -37,23 +42,9 @@ const ACTIVE = new Set(['starting', 'running', 'no-url']);
 // chatId -> server
 const servers = new Map();
 
-const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
-export const stripAnsi = (s) => String(s).replace(ANSI, '');
-
-const URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+[^\s"'<>`)\]]*/i;
-
-// The first local URL in `text` (ANSI already stripped), with 0.0.0.0 shown as localhost; null when there is none.
-export function findUrl(text) {
-  const m = URL_RE.exec(text);
-  if (!m) return null;
-  const url = m[0].replace(/[.,;:!?]+$/, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost');
-  try {
-    new URL(url);
-    return url;
-  } catch {
-    return null;
-  }
-}
+// The URL finder and the ANSI stripper live in the vendored lib (the QA runner shares them).
+export { stripAnsi };
+export const findUrl = findLocalUrl;
 
 // Whether a browser may frame a response with these headers (a Node `headers` object, names lower-cased): false with any
 // X-Frame-Options, or a Content-Security-Policy whose frame-ancestors is anything but exactly `*`. No origin matching.

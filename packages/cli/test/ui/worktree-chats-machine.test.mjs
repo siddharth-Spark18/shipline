@@ -6,13 +6,14 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { IS_WIN, git, homeFor, makeRepo, removeDir, tmpDir } from '../helpers.mjs';
-import { api, openEvents, startUi } from './helpers.mjs';
+import { api, openEvents, sleep, startUi } from './helpers.mjs';
 import { isEventType, stopChat, useFakeClaude } from './chat-helpers.mjs';
 import { machinePaths, readMachineRepos, removeMachineRepo } from '../../src/machine.mjs';
 import { registryFile } from '../../src/registry.mjs';
+import { chatAttachmentsDir } from '../../src/ui/attachments.mjs';
 import { canCreate, createChatWorktree, pruneMissing, removeChatWorktree } from '../../src/ui/worktrees.mjs';
 
 const [major] = process.versions.node.split('.').map(Number);
@@ -259,6 +260,68 @@ describe('worktree chats in an app-setup repo', { skip: SKIP }, () => {
     assert.ok(!reposJson().some((e) => e.worktreeOf));
     await stopOf(r.json);
     rmSync(path.join(app, 'wip.txt'));
+  });
+
+  test("a chosen personal skill: a chat gets its own --settings with the read rule, and the file goes when the chat ends or fails to start", async () => {
+    const p = machinePaths();
+    const cfg = readFileSync(p.config, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n') + '  custom: []\n'.length;
+    const folder = path.join(fake.claudeConfig, 'skills', 'house-style');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'SKILL.md'), '---\nname: house-style\n---\n');
+    writeFileSync(p.config, `${cfg.slice(0, start)}steps:\n  skills:\n    build: [house-style]\n${cfg.slice(end)}`);
+    const left = () => (existsSync(p.chatSettings) ? readdirSync(p.chatSettings) : []);
+    const settingsOf = (run) => run.argv[run.argv.indexOf('--settings') + 1];
+    try {
+      const a = (await post(appUi, 'With a skill')).json;
+      await waitInit(a);
+      const own = path.join(p.chatSettings, `${a.id}.json`);
+      assert.equal(settingsOf(fake.runs().at(-1)), own);
+      const full = JSON.parse(readFileSync(own, 'utf8'));
+      assert.ok(full.permissions.allow.includes(`Read(/${folder}/**)`));
+      assert.deepEqual(full.hooks, JSON.parse(readFileSync(p.settings, 'utf8')).hooks);
+      // With the terminal toggle on, a worktree chat still gets the whole settings; the checkout's gets only the rules.
+      assert.equal((await api(ui, 'PUT', `/api/projects/${appUi.repoId}/machine/terminal`, { body: { on: true } })).status, 200);
+      const b = (await post(appUi, 'In a worktree')).json;
+      assert.notEqual(b.repoId, appUi.repoId);
+      await waitInit(b);
+      assert.deepEqual(JSON.parse(readFileSync(settingsOf(fake.runs().at(-1)), 'utf8')), full);
+      await stopOf(b, { removeWorktree: true });
+      await stopOf(a);
+      assert.deepEqual(left(), [], 'removed when the chats ended');
+      const c = (await post(appUi, 'Toggle on', { inCheckout: true })).json;
+      await waitInit(c);
+      assert.deepEqual(JSON.parse(readFileSync(settingsOf(fake.runs().at(-1)), 'utf8')), { permissions: { allow: [`Read(/${folder}/**)`] } });
+      await stopOf(c);
+      assert.deepEqual(left(), []);
+      // A start that fails after the file was written: the chat's attachments folder can't be made.
+      const attachments = path.dirname(chatAttachmentsDir('x'));
+      const runs = fake.runs().length;
+      renameSync(attachments, `${attachments}.away`);
+      writeFileSync(attachments, 'a file where the folder goes');
+      let seen = false;
+      // The folder itself, not recursive: on Linux a recursive watch starts late and misses a file that is gone at once.
+      mkdirSync(p.chatSettings, { recursive: true });
+      const watcher = watch(p.chatSettings, () => (seen = true));
+      try {
+        const d = await post(appUi, 'Fails to start', { inCheckout: true });
+        assert.notEqual(d.status, 200, d.text);
+        assert.equal(fake.runs().length, runs, 'claude was not started');
+        const until = Date.now() + 5000;
+        while (!seen && Date.now() < until) await sleep(50);
+        assert.ok(seen, 'the settings file had been written');
+      } finally {
+        watcher.close();
+        rmSync(attachments);
+        renameSync(`${attachments}.away`, attachments);
+      }
+      assert.deepEqual(left(), [], 'removed when the chat failed to start');
+    } finally {
+      writeFileSync(p.config, cfg);
+      rmSync(folder, { recursive: true, force: true });
+      await api(ui, 'PUT', `/api/projects/${appUi.repoId}/machine/terminal`, { body: { on: false } });
+    }
   });
 
   test('registry.json is byte-for-byte unchanged after making, using and removing worktrees', () => {

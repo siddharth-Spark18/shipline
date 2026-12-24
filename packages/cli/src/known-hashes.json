@@ -1,38 +1,58 @@
 {
   ".claude/agents/builder.md": {
     "8e86e9e68e48e83d1f42552ef6f7e0551d82d60d3c627980fcbe22ec61906450": "1.0.0",
-    "1c13d756cc51e7d295ded70328f8750a1d32c35c616aca9624bc815eb185ee0c": "3.0.0"
+    "1c13d756cc51e7d295ded70328f8750a1d32c35c616aca9624bc815eb185ee0c": "3.0.0",
+    "eb5849c6ae2fe32b4ef123052c20a3960ac2ca166bb97145675a48e7e5cc2284": "4.2.0"
+  },
+  ".claude/agents/debugger.md": {
+    "1142884783bb18888bb379527485febfa547a64ed4821cd942a802abd3c163e9": "4.2.0"
+  },
+  ".claude/agents/docs-writer.md": {
+    "e53384697f967b05be7d5e3e21df5721e0a5bbbc356d9aa7753a329699fce9f6": "4.2.0"
+  },
+  ".claude/agents/plan-reviewer.md": {
+    "a5e984e604fdda232770a68538d9a0b84c79baef4a35e338b5efae4ab0b917fc": "4.2.0"
   },
   ".claude/agents/planner.md": {
     "af02740e12298529ffbd60f2cc6b6f1885395ad5190c7c86797ae7689a4e0842": "1.0.0",
-    "5494858b1788f4bd3ab0ce5e23228d5f07b6b766d8a882498fb778c6f16e5c2a": "3.0.0"
+    "5494858b1788f4bd3ab0ce5e23228d5f07b6b766d8a882498fb778c6f16e5c2a": "3.0.0",
+    "37c6f82c2634f2b4f332f1236c29abd781a6c38da147cec9cd3ad0e3726c3629": "4.2.0"
   },
   ".claude/agents/qa-bug-hunter.md": {
     "9ac8ae01e8430e42652a30943ca75430faf7679f4d72ef547dfafd88e908d1cb": "1.0.0",
     "379d3e0a9418b2053c785fe426541c30c56c3bec0773197964976f7f03561c40": "2.2.0",
-    "72134e51ad858861c6985db8a3e9df37502ba7527118650295308902b1e461f2": "3.0.0"
+    "72134e51ad858861c6985db8a3e9df37502ba7527118650295308902b1e461f2": "3.0.0",
+    "6c7e3c86d3c7e05b36abb1e0a4addeedba8d64d361b6897d0610f3d023218454": "4.2.0"
   },
   ".claude/agents/researcher.md": {
-    "ed93b46fff7fa8243d6b8586786543738092d9742cf2fa828522ece0f4d3217a": "1.0.0"
+    "ed93b46fff7fa8243d6b8586786543738092d9742cf2fa828522ece0f4d3217a": "1.0.0",
+    "082e4301b813f94ad46606c937fcf70e53606278849ec0c0766bed1f0a21d579": "4.2.0"
   },
   ".claude/agents/reviewer.md": {
     "c883638b75de4887ef5a2051af08118049b936fa13b0d757a124888adc9a6a88": "1.0.0",
-    "c822888fe02b61b98331af267a453dd4f5f9189853e510eb6d337e3d6c32f90c": "3.0.0"
+    "c822888fe02b61b98331af267a453dd4f5f9189853e510eb6d337e3d6c32f90c": "3.0.0",
+    "6d727ff55e0f9da84c7786a71e0a03d1fb80b9f31fb0c1949409f1879f01f527": "4.2.0"
+  },
+  ".claude/agents/security-reviewer.md": {
+    "12aaabaf6f860675f49658b046385e9f8e041633f51666ab95e85de58f8a7b2e": "4.2.0"
   },
   ".claude/agents/wireframe-proposer.md": {
     "8de7f9380a27f5253c631c507c597e8d1cd92f5b243df7e7015d5a26c253972b": "1.0.0",
-    "994f4ccd7b9c22fde0d76a969de8cf5668ad264188ef92a9d87fd20f01c6911b": "3.0.0"
+    "994f4ccd7b9c22fde0d76a969de8cf5668ad264188ef92a9d87fd20f01c6911b": "3.0.0",
+    "dd07a781b0b7f194ba3a291cabcb7b5fd9459da5e64a4d01f45aa000d4dd931e": "4.2.0"
   },
   ".claude/settings.json#shipline": {
     "f5175c03f990e59e21cc5e2a3eef440b13b6126328a9bb42de41a8496aa30920": "1.0.0",
-    "97303281535e2033c01fbf772117eeec18f2c251ffe8ff027d6969242a0eec16": "2.2.0"
+    "97303281535e2033c01fbf772117eeec18f2c251ffe8ff027d6969242a0eec16": "2.2.0",
+    "5019839654409b8004293ca4b254fa8eeac8cf5104d013a7167bfd2c99dd5279": "4.2.0"
   },
   ".claude/skills/shipline-setup/SKILL.md": {
     "dada383a26cf8d85288156129d53c3b684455bea529fa78c314c299667cc3c39": "1.0.0",
     "50d2c0c64a6aaddc3ccf5e592e89ea98f03ef644042325732ab2083e73763430": "1.1.0",
     "5920251a76600fad4bf13a05b8119b27e4cad4d7ba34f305ea1733eab94c80de": "2.0.0",
     "657ba4ed5d215f96033043ce070149b92e8b09e8ccce4223ed4490517926fb48": "2.1.0",
-    "55d81c53b8524c68f7207f447f988780bd51c4a5cd30f052344ee40cb064d1ce": "3.0.0"
+    "55d81c53b8524c68f7207f447f988780bd51c4a5cd30f052344ee40cb064d1ce": "3.0.0",
+    "03d6ef43650b80163f78cd66219bf8f851690fc5cd106c322b81c1b83541e53f": "4.2.0"
   },
   ".claude/skills/shipline-workflow-designer/SKILL.md": {
     "b8c9f3b6e2e0ef6388b3912d4bdec23a5032291a9fd223d85b8a5354053a5de1": "2.0.0"
@@ -42,11 +62,70 @@
     "6049a44b940418e734279e91f91d3b3afa25bd01f855a208e763182fa0b3c017": "2.2.0",
     "f5d080dcd3acf7c4f7f17ac1906f1bd3cbba5cfa0fd116bb8880507665fb7487": "3.0.0",
     "83205373a9222960d802f0f2872c7d91c4ce3f532743d95bfa4b829335e94509": "3.1.0",
-    "01e7d4f128f0944676e388d7eb955ce0b87ddbfbabc30f6310c56a1c8ea665c3": "4.0.0"
+    "01e7d4f128f0944676e388d7eb955ce0b87ddbfbabc30f6310c56a1c8ea665c3": "4.0.0",
+    "767125e5f6971aacbd5140a6f83b386a320642be5c792fa05254d06194631be7": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/debug.md": {
+    "68cd44969fbc8448598af4410f4487e189b7c48a564547d7c7098bedf579c847": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/docs.md": {
+    "6380207496c4a8dd1a093d0b3a8c319824a1703d41566bc4678b432795ebabc6": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/plan-review.md": {
+    "cfbb775058c9f33761df232a2e537092c9dd41c254932f7f446192f046cae23e": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/plan.md": {
+    "841074efc607b976a8b754eaa3a140604174947e443a7942a7b00e9d8353f481": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/qa.md": {
+    "0c897db17923166bf8e26716f191bf90e1287d80cc9a5ceb3e3291cfff4cde79": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/research.md": {
+    "d157f696e6c6c6ee0b49afd25ee7af119f179edd169f0f73966c0d41f82bee9c": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/review.md": {
+    "800afc735d4eeb557fc9639d9cd0740a9afe40f2eb2afa0f0c2c7636ee5dce5d": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/contracts/security-review.md": {
+    "c8af8987efbe5379e52e5cbf27b17d7137322df30c9cd71cb46d60b9b55b4fc9": "4.2.0"
   },
   ".claude/skills/shipline-workflow/rules.md": {
     "4c257ae5ce6029afb949dcdf2b23658361c4750baf0988f835fb4df3d6348a10": "3.0.0",
-    "24ec0fc121590293da9024fd698d25da9d195ed9c4936448ee0ea7b45217b097": "3.1.0"
+    "24ec0fc121590293da9024fd698d25da9d195ed9c4936448ee0ea7b45217b097": "3.1.0",
+    "65ef3c25c3cf18190e4d7fb74aaeb5986e28a5b336bfabc6942a775df34a7d15": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/appsec-checklist.md": {
+    "c1b18ff8873cae95695504fe12d48e6b5b9c0656cdbc214486ea4cee937d54f1": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/core.md": {
+    "9557af51faab148375d0e5842ca229f83afd58f563ab758b68bcd3b9ac3a8c81": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/requirements.md": {
+    "733ce00cdd8b6694b651417fc06872d5ce00fd13f4dda59dd5da02b723ce55da": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-aws-s3.md": {
+    "cd743d718c7d9f0ec944f7a3d510f1b5ee5f901575b6cb68f17079cc3c974a3e": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-express.md": {
+    "e112d7f900e9e3202a0fc18227f78613f6af764cbcc67cae1dec1f2ae907f586": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-fastapi.md": {
+    "71584baefea7ff701c1b2107c467144a415d2bb4d9dfb636af1cea801292cf2a": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-firebase.md": {
+    "3aebddfd7381f2fb866bf724c942e56b08b1f00f5b76b625ba44cd841798961f": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-llm.md": {
+    "8f9d234e2782641614962217f24d93e9945770c67b4217cf26ed8cd22ea60722": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-nextjs.md": {
+    "cc5070e0c9f6f537eb34cb65b04d8fdd15ea915e15330460dc840a187592a340": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-spa.md": {
+    "5da337d425a6af188a8af0278e3a116b9380413797518974155f140e23737108": "4.2.0"
+  },
+  ".claude/skills/shipline-workflow/security/stack-supabase.md": {
+    "0ffc2561203301129fab408a7b029a9dbb74d99e914e5953da2d06669a039b3e": "4.2.0"
   },
   ".github/workflows/shipline.yml": {
     "f86f30aba4bb7f1a417fe5d4f00c435865a99545c66094543dac286ba9da129e": "1.0.0"
@@ -62,7 +141,8 @@
     "b50ad900859389d23047ad599121c35053049659618d5cb88a3ebc7778ec275b": "2.2.0",
     "f76d505e1eb1ba1ddc13e2938b275c090de1fa2e93c96370fecaf8457446af25": "3.0.0",
     "bfd8e3cd2bf639ed6ef8526ecdfac1e4d953c6e678a87935e2e47c54a4d42674": "3.1.0",
-    "c46c12c79d10291721142a1fd5342f3a4fd47c729e718f5e02dc92ae2c589e6b": "4.0.0"
+    "c46c12c79d10291721142a1fd5342f3a4fd47c729e718f5e02dc92ae2c589e6b": "4.0.0",
+    "b3d5b6c26a6772c96c758514398863e15559ea81637e07cd4862605b6f0e8a3c": "4.2.0"
   },
   ".shipline/bin/lib.mjs": {
     "53a892b1ed71a82f3fe98c1f4e6522cb5af4e95a5a522fd4ff0ba5ae87bbd732": "1.0.0",
@@ -73,26 +153,34 @@
     "f5d93dc8dc95b077a19adc6ae38588280727997b09cd1573baae81b07c46ecb4": "3.0.0",
     "63a6ef6aab9a60350adcb1621578fd9b71d3eeb7a72fe15b90dfc1b2b77fda33": "3.1.0",
     "fd5b0b6adb08e2c6426742ef2aa5904f5f54ba499fb411fc8447f05a8bfa1b05": "4.0.0",
-    "efc416d49238c818ac94994d258970e4f0276249bc4d310023bb966d07c5c40e": "4.1.0"
+    "efc416d49238c818ac94994d258970e4f0276249bc4d310023bb966d07c5c40e": "4.1.0",
+    "0ac5f5783e97e3690bd1c7c33e019117add7026d16a0bc489757bacc6059f03a": "4.2.0"
   },
   ".shipline/bin/prompt-submit.mjs": {
     "6a14bbaee6cc42c6bb65d03cddb30300647663402672fc75d6e1632f5c0ce75f": "1.0.0",
     "c0c2af7b781068771a33b2a52800d4524bd5cb3b8405ea645aa8871caf8ce83f": "2.2.0",
-    "fd467c8bf70466fa06e42159df1ba515ba91f76e81755078788fd070a8b3974d": "3.0.0"
+    "fd467c8bf70466fa06e42159df1ba515ba91f76e81755078788fd070a8b3974d": "3.0.0",
+    "4d050df9001fa33e17fb4631fa210ffb51c9852ec6aa771b6ced6a0442e62796": "4.2.0"
+  },
+  ".shipline/bin/qa-run.mjs": {
+    "bf2d7e336ea9440d61f0e52313fbe2637dc9c13f40d4b375bd5e23cc693a94fb": "4.2.0"
   },
   ".shipline/bin/record-answer.mjs": {
     "a6b39907c14d61ef0c85c7354a56396808b375cb2c2bf34f6293866d48995ff8": "1.0.0",
     "12c67675c16736190ca818a31456624d111b36540e12c933528f4aa94b5286d5": "3.0.0",
-    "71ef50247fe9973b657b8aad2d753780c31f062fa4111178aa031ad0bb579cae": "3.1.0"
+    "71ef50247fe9973b657b8aad2d753780c31f062fa4111178aa031ad0bb579cae": "3.1.0",
+    "3ceb06694f074372b3b37fb1f307e94699d4f37452f386abdef83f1c3b276f0d": "4.2.0"
   },
   ".shipline/bin/run-hook.mjs": {
     "d0c663995eff4711882931e62a10097ee758f2822916e6738fe23cbf029d0668": "2.2.0",
-    "d12334c46eba1502f2c4ff7499a69fdf8d84df6b1c44ef562934b9b040a384bd": "4.1.0"
+    "d12334c46eba1502f2c4ff7499a69fdf8d84df6b1c44ef562934b9b040a384bd": "4.1.0",
+    "6acf5405cf3e11bc173a03578434ea4c2d15383e438cef3be883936eb31d10a4": "4.2.0"
   },
   ".shipline/bin/session-start.mjs": {
     "3df1dc88d1c5ab0e68ff12471b42689508f40ebf97bd8ecb97300cea0ebe91f6": "1.0.0",
     "a3dc6db6ec74452ba0cb863c3050f98e6d045ffa49ade56ee3c5fd1dfa7a2507": "2.2.0",
-    "9b76317d3aba52e2f581281792ea7bdb6f8691b0aa30fda3b32884db7996d5de": "3.0.0"
+    "9b76317d3aba52e2f581281792ea7bdb6f8691b0aa30fda3b32884db7996d5de": "3.0.0",
+    "c6fc43c0b1d45a5e127d21bb8c7fae9717daff3e8a46091d73694eaf323898f4": "4.2.0"
   },
   ".shipline/bin/shipped/bugfix.yml": {
     "ea8e44006730bbd796ba231afc50ccfa454761b9d9912a166f5f55b76caf45a4": "2.0.0"
@@ -130,7 +218,8 @@
     "c8b8a94af32695f078a29b56a849a14da82a9bff94e32cfefea2cf0472200e83": "3.0.0",
     "e7705130b502c5b78f08964a6a338b02c593262b40fbafa11e8530003333ba15": "3.1.0",
     "72817200366c5aef329fa12cd95e184f161f80593b6374144368a2c8f669c027": "4.0.0",
-    "f650a157de279d6661a7158b1109ad3d72afc5b0ff3e305cbd34ae5043748541": "4.1.0"
+    "f650a157de279d6661a7158b1109ad3d72afc5b0ff3e305cbd34ae5043748541": "4.1.0",
+    "0e881206e557e6fabaefd7160d4de7eede1141f838b089c6c6110db673394443": "4.2.0"
   },
   ".shipline/bin/workflow-check.mjs": {
     "4b98feac1710c8574efbe39400deca95fe83ffcc2151b8e538263a024964b855": "2.0.0"
@@ -139,6 +228,7 @@
     "4e8eb30e7722754044d9d98b80cbb3b353cf63f94e6e7742df9783327a4acf62": "1.0.0",
     "74a91cb81ebfdb3663dc29509b6410457aa323407060cb03effdc68179362276": "2.0.0",
     "6fd304bab8fdd50815c4369d26e7bb70a53c1cdcfad971620ecd89b22f663a78": "2.2.0",
-    "bae4bcba973dd5cf39290998ebf2a2f847ae8b246e5ff9a4fbcfcef2c8709428": "3.0.0"
+    "bae4bcba973dd5cf39290998ebf2a2f847ae8b246e5ff9a4fbcfcef2c8709428": "3.0.0",
+    "8b6726ea49f49a8abe2689e0043c0d87b2fa905bd73994bc77951406427cdf16": "4.2.0"
   }
 }

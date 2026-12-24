@@ -390,7 +390,7 @@ describe('command line', () => {
     for (const [args, re] of [
       [['repo'], /^shipline: unexpected argument repo \(use --dir\)\n$/],
       [['--dir', dir, 'extra'], /^shipline: unexpected argument extra \(use --dir\)\n$/],
-      [['--bogus'], /^shipline: unknown option --bogus \(see shipline ui --help\)\n$/],
+      [['--bogus'], /^shipline: unknown option --bogus \(see scripts\/dev-cli\.mjs ui --help\)\n$/],
       [['--dir'], /^shipline: --dir needs a path/],
     ]) {
       const r = ui(args, dir);
@@ -401,7 +401,7 @@ describe('command line', () => {
     for (const h of ['--help', '-h']) {
       const r = ui([h], dir);
       assert.equal(r.status, 0, h);
-      assert.match(r.stdout, /^Usage: npx @forgeyard\/shipline ui \[--dir <path>\] \[--port <n>\] \[--no-open\]/, h);
+      assert.match(r.stdout, /^Usage: node packages\/cli\/scripts\/dev-cli\.mjs ui \[--dir <path>\] \[--port <n>\] \[--no-open\]/, h);
     }
   });
 

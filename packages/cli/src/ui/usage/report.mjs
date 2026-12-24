@@ -1,7 +1,7 @@
 // Turns the index into what the Usage explorer, the task and session pages, the CSV and `shipline usage` show: rows for any
 // grouping, totals and a daily trend. Attribution (task, step) and the agent of every request and tool call are worked out
 // here, at query time, from the index and the task manifests. Node 20+, no dependencies.
-import { STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
+import { RETIRED_STEPS, STEPS, STEP_IDS } from '../../../templates/shipline/bin/lib.mjs';
 import { branchAt, makeAttributor } from './attribute.mjs';
 import { costOf } from './prices.mjs';
 
@@ -234,6 +234,7 @@ const newAcc = () => ({
   unknown: new Set(),
   runs: new Set(),
   errors: 0,
+  stops: { guardrail: 0, unanswered: 0, declined: 0, interrupted: 0 },
   est: 0,
   description: '',
   tool: null,
@@ -246,9 +247,16 @@ function addRequest(acc, r) {
   acc.toolCalls += r.k;
 }
 
+// A failed tool call (`e` holds why: tool-stops.mjs): an error, or a stop of one of the other kinds, counted apart.
+function countFailure(acc, t) {
+  if (!t.e) return;
+  if (Object.hasOwn(acc.stops, t.e)) acc.stops[t.e] += 1;
+  else acc.errors += 1;
+}
+
 function addToolCall(acc, t) {
   acc.toolCalls += 1;
-  if (t.e) acc.errors += 1;
+  countFailure(acc, t);
   acc.est += t.z || 0;
   const r = t.req;
   if (!r) return;
@@ -361,7 +369,8 @@ export function previousWindow(range, now) {
 
 // explore(prep, { range, group, filters, now }) -> { range, group, filters, totals, previous, trend, rows }.
 //   rows    one per group, most expensive first: { key, label, context?, repoId?, slug?, sessionId?, totals, toolCalls,
-//           requests, runs? (agent), errors? and estResultTokens? (tool, target), drill, open }
+//           requests, runs? (agent), errors?, stops? ({ guardrail, unanswered, declined, interrupted }: failed calls that
+//           aren't errors) and estResultTokens? (tool, target), drill, open }
 //   previous the totals of the window just before the range (previousWindow), over the same filters and unit; null for `all`
 //   trend   [{ date, ...totals }] for every day of the range (for `all`, from the first day with usage)
 // Grouping by tool or target (or filtering by either) counts tool calls: a request that made k calls gives each 1/k of its
@@ -405,7 +414,7 @@ export function explore(
     for (const t of tools) {
       if (!t.e) continue;
       const slot = groups.get(groupOf(g, t, prep).key);
-      if (slot) slot.acc.errors += 1;
+      if (slot) countFailure(slot.acc, t);
     }
 
   const out = [...groups.values()].map(({ info, acc }) => {
@@ -422,8 +431,10 @@ export function explore(
       toolCalls: acc.toolCalls,
       requests: totals.requests,
       ...(g === 'agent' ? { runs: acc.runs.size } : {}),
-      ...(g === 'tool' || g === 'target' ? { errors: acc.errors, estResultTokens: acc.est } : {}),
-      ...(g === 'step' ? { errors: acc.errors } : {}),
+      ...(g === 'tool' || g === 'target'
+        ? { errors: acc.errors, stops: { ...acc.stops }, estResultTokens: acc.est }
+        : {}),
+      ...(g === 'step' ? { errors: acc.errors, stops: { ...acc.stops } } : {}),
       drill: drillOf(g, info, f),
       open: openOf(g, info),
     };
@@ -465,7 +476,22 @@ function pushDays(trend, days, from, to) {
 
 // ---------- the task and session pages ----------
 
-const stepRank = (s) => (s === NO_STEP ? 1e6 : STEP_IDS.includes(s) ? STEP_IDS.indexOf(s) : 1000);
+// A step's rank in the task's own order (its manifest's steps, custom ones included). A retired step id (explore, test,
+// review) ranks as the step that took it over; an id the task doesn't have ranks after its steps.
+const stepRank = (s, order = STEP_IDS) => {
+  if (s === NO_STEP) return 1e6;
+  const id = Object.prototype.hasOwnProperty.call(RETIRED_STEPS, s) ? RETIRED_STEPS[s] : s;
+  return order.includes(id) ? order.indexOf(id) : 1000;
+};
+
+// The name to show for a step id: the task's own name for it (a custom step), else the built-in step's name, else the id.
+const stepName = (task, id) => {
+  const own = task && task.stepNames && task.stepNames[id];
+  if (own) return own;
+  const mapped = Object.prototype.hasOwnProperty.call(RETIRED_STEPS, id) ? RETIRED_STEPS[id] : id;
+  const def = STEPS.find((d) => d.id === mapped);
+  return def ? def.name : id;
+};
 
 // The GET /api/usage/task body (without `indexing`): the task's header, its totals over all time, the three
 // tables and the step sections. null when the repo has no such task.
@@ -485,17 +511,19 @@ export function taskSummary(prep, repoId, slug, { chatIdOf } = {}) {
       chatId: (chatIdOf && chatIdOf(repoId, slug)) || null,
     },
     totals: steps.totals,
-    byStep: steps.rows,
+    byStep: steps.rows.map((r) => ({ ...r, label: stepName(task, r.key) })),
     byAgent: table('agent').rows,
     byTool: table('tool').rows,
     steps: steps.rows
       .map((r) => ({
         step: r.key,
+        name: stepName(task, r.key),
         totals: r.totals,
         entryCount: r.requests + r.toolCalls,
         errors: r.errors,
+        stops: r.stops,
       }))
-      .sort((a, b) => stepRank(a.step) - stepRank(b.step)),
+      .sort((a, b) => stepRank(a.step, task.stepOrder) - stepRank(b.step, task.stepOrder)),
   };
 }
 
@@ -528,6 +556,8 @@ const csvCell = (v) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
+const stopTotal = (stops) => Object.values(stops || {}).reduce((n, v) => n + (Number(v) || 0), 0);
+
 // The CSV of one view: exactly its rows and columns (the grouping, the range, the filters). `report` is explore()'s result.
 export function csvOf(report) {
   const g = report.group;
@@ -535,7 +565,7 @@ export function csvOf(report) {
     g === 'agent'
       ? ['runs']
       : g === 'tool' || g === 'target'
-        ? ['errors', 'est_result_tokens']
+        ? ['errors', 'est_result_tokens', 'stops']
         : [];
   const lines = [
     [
@@ -571,7 +601,7 @@ export function csvOf(report) {
         ...(g === 'agent'
           ? [r.runs]
           : g === 'tool' || g === 'target'
-            ? [r.errors, r.estResultTokens]
+            ? [r.errors, r.estResultTokens, stopTotal(r.stops)]
             : []),
       ]
         .map(csvCell)

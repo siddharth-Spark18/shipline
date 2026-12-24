@@ -1,12 +1,16 @@
 // SessionStart hook: injects a resume summary of unfinished tasks and exposes the session id to
-// Bash (so stage.mjs knows which session it belongs to). A session with no task that starts on the branch of exactly one
+// Bash (so stage.mjs knows which session it belongs to), and names the security rule files for the repo's detected stacks
+// (the builder and the reviewer read them). A session with no task that starts on the branch of exactly one
 // open task is bound to it (so /clear, a new session or a second terminal keep the progress). Tasks idle longer than
 // stale_task_days are listed as a count. Fails open with a visible warning.
 import { appendFileSync } from 'node:fs';
 import {
   findRoot, loadConfig, listOpenTasks, currentBranch, readSession, readStdinJson, safeId, out, failOpen,
-  bindSession, activeOtherOwner, ownerWarning, writeOwner,
+  bindSession, activeOtherOwner, ownerWarning, writeOwner, detectStacks,
 } from './lib.mjs';
+
+// "Design review" (`design-review`): the step's name, then the id Claude passes to `stage.mjs step`.
+const stepLabel = (t) => (t.nextName && t.nextName !== t.next ? `"${t.nextName}" (\`${t.next}\`)` : `"${t.next}"`);
 
 try {
   const input = await readStdinJson();
@@ -28,6 +32,16 @@ try {
 
   const lines = [];
   lines.push(`Shipline is installed. Session id: ${safeId(sid)} (stage commands read $SHIPLINE_SESSION, or pass --session ${safeId(sid)}).`);
+  // The security rule files: core always, plus the stack files for what the repo uses. The machine setup words this folder for itself.
+  try {
+    const dir = '.claude/skills/shipline-workflow/security/';
+    const stacks = detectStacks(root);
+    lines.push(
+      `Security rules: \`${dir}core.md\`${stacks.length ? `, plus ${stacks.map((x) => `\`${dir}stack-${x.id}.md\``).join(', ')} (detected: ${stacks.map((x) => x.name).join(', ')})` : ''}. The builder and the reviewer read them.`,
+    );
+  } catch {
+    // Detection never blocks the session start.
+  }
   const active = readSession(root, sid);
   if (active && active.task_dir) {
     lines.push(`This session is already working on task ${active.task_dir}. Run: node .shipline/bin/stage.mjs status`);
@@ -45,7 +59,7 @@ try {
         bindSession(root, sid, t.dir);
         writeOwner(t.dir, sid);
         bound = t;
-        lines.push(`Shipline: continuing task ${t.slug} (${t.type || 'task'}), current step "${t.next}". Run: node .shipline/bin/stage.mjs status`);
+        lines.push(`Shipline: continuing task ${t.slug} (${t.type || 'task'}), current step ${stepLabel(t)}. Run: node .shipline/bin/stage.mjs status`);
         if (other) lines.push(ownerWarning(other));
       } catch {
         // The task can't be bound (unwritable store): it is listed below instead.
@@ -61,7 +75,7 @@ try {
         for (const t of shown) {
           const a = age(t);
           lines.push(
-            `- ${t.slug} [${t.type || 'task'}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, current step: ${t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
+            `- ${t.slug} [${t.type || 'task'}]: ${t.done.length ? `${t.done.join(', ')} done` : 'nothing done yet'}, current step: ${t.nextName && t.nextName !== t.next ? `${t.nextName} (${t.next})` : t.next}${a === null ? '' : ` (${a}d ago)`}${t.onBranch ? ' (matches the current git branch, likely this one)' : ''}`,
           );
         }
         lines.push('To resume: node .shipline/bin/stage.mjs resume <task folder>');

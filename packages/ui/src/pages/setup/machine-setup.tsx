@@ -37,6 +37,10 @@ export function MachineBanner() {
   );
 }
 
+/** The QA field's help text (Settings and the committed-repo form say the same). */
+export const QA_HELP =
+  'Starts a separate copy of the app for QA, for example with test data. Empty: QA uses the app in Preview. It isolates the app QA opens, not the other command cases.';
+
 const COMMANDS = [
   { key: 'test', label: 'test', help: 'Runs the tests, for example npm test.' },
   { key: 'lint', label: 'lint', help: 'Runs the linter, for example npm run lint.' },
@@ -45,6 +49,11 @@ const COMMANDS = [
     key: 'dev',
     label: 'Dev server',
     help: "Starts the app from the chat's Preview tab, for example npm run dev.",
+  },
+  {
+    key: 'qa',
+    label: 'QA',
+    help: QA_HELP,
   },
 ] as const;
 
@@ -67,13 +76,18 @@ export function MachineCommandsCard({
   const queryClient = useQueryClient();
   const repo = useMachineRepo(repoId);
   const [draft, setDraft] = useState<MachineCommands | null>(null);
+  /** A refused command (400 `bad-command`): shown at its field until the field is edited or the next save. */
+  const [problem, setProblem] = useState<{ field: string; message: string } | null>(null);
 
   useEffect(() => {
-    if (repo.data) setDraft({ ...repo.data.commands });
+    // An older server has no `qa`: the field starts empty.
+    if (repo.data) setDraft({ ...repo.data.commands, qa: repo.data.commands.qa ?? '' });
   }, [repo.data]);
 
   const changed =
-    !!repo.data && !!draft && COMMANDS.some((c) => draft[c.key] !== repo.data.commands[c.key]);
+    !!repo.data &&
+    !!draft &&
+    COMMANDS.some((c) => draft[c.key] !== (repo.data.commands[c.key] ?? ''));
   useEffect(() => {
     onDirtyChange?.(changed);
     return () => onDirtyChange?.(false);
@@ -84,12 +98,25 @@ export function MachineCommandsCard({
     void queryClient.invalidateQueries({ queryKey: queryKeys.setup });
   };
   const save = useMutation({
-    mutationFn: () => api.setMachineCommands(repoId, { commands: draft ?? {} }),
+    mutationFn: () => {
+      setProblem(null);
+      return api.setMachineCommands(repoId, { commands: draft ?? {} });
+    },
     onSuccess: (data) => {
       saved(data);
       toast.success('Commands saved for this repo.');
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Couldn't save the commands"),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === 'bad-command') {
+        const d = (e.details ?? {}) as { field?: unknown; message?: unknown };
+        setProblem({
+          field: typeof d.field === 'string' ? d.field : '',
+          message: typeof d.message === 'string' ? d.message : e.message,
+        });
+        return;
+      }
+      toast.error(e instanceof Error ? e.message : "Couldn't save the commands");
+    },
   });
   const redetect = useMutation({
     mutationFn: () => api.setMachineCommands(repoId, { redetect: true }),
@@ -108,13 +135,23 @@ export function MachineCommandsCard({
     );
   }
   if (!repo.data || !draft) return <p className="text-sm text-muted-foreground">Loading...</p>;
-  const dirtyCount = COMMANDS.filter((c) => draft[c.key] !== repo.data.commands[c.key]).length;
+  const dirtyCount = COMMANDS.filter(
+    (c) => draft[c.key] !== (repo.data.commands[c.key] ?? ''),
+  ).length;
+  const edit = (key: keyof MachineCommands, value: string) => {
+    setDraft({ ...draft, [key]: value });
+    if (problem?.field === key) setProblem(null);
+  };
+  const errorOf = (key: string) => (problem?.field === key ? problem.message : null);
   const saveBar = (
     <SaveBar
       dirtyCount={dirtyCount}
       saving={save.isPending}
       onSave={() => save.mutate()}
-      onDiscard={() => setDraft({ ...repo.data.commands })}
+      onDiscard={() => {
+        setDraft({ ...repo.data.commands, qa: repo.data.commands.qa ?? '' });
+        setProblem(null);
+      }}
     />
   );
 
@@ -132,26 +169,47 @@ export function MachineCommandsCard({
         }
       >
         <div className="grid gap-4 sm:grid-cols-3">
-          {COMMANDS.filter((c) => c.key !== 'dev').map((c) => (
-            <Field key={c.key} id={`machine-cmd-${c.key}`} label={c.label} help={c.help}>
+          {COMMANDS.filter((c) => c.key !== 'dev' && c.key !== 'qa').map((c) => (
+            <Field
+              key={c.key}
+              id={`machine-cmd-${c.key}`}
+              label={c.label}
+              help={c.help}
+              error={errorOf(c.key)}
+            >
               {(p) => (
                 <Input
                   {...p}
                   className="font-mono"
                   value={draft[c.key]}
-                  onChange={(e) => setDraft({ ...draft, [c.key]: e.target.value })}
+                  onChange={(e) => edit(c.key, e.target.value)}
                 />
               )}
             </Field>
           ))}
         </div>
-        <Field id="machine-cmd-dev" label="Dev server" help={COMMANDS[3].help}>
+        <Field
+          id="machine-cmd-dev"
+          label="Dev server"
+          help={COMMANDS[3].help}
+          error={errorOf('dev')}
+        >
           {(p) => (
             <Input
               {...p}
               className="font-mono"
               value={draft.dev}
-              onChange={(e) => setDraft({ ...draft, dev: e.target.value })}
+              onChange={(e) => edit('dev', e.target.value)}
+            />
+          )}
+        </Field>
+        <Field id="machine-cmd-qa" label="QA" help={QA_HELP} error={errorOf('qa')}>
+          {(p) => (
+            <Input
+              {...p}
+              className="font-mono"
+              value={draft.qa}
+              onChange={(e) => edit('qa', e.target.value)}
             />
           )}
         </Field>

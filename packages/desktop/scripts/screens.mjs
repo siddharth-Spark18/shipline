@@ -515,6 +515,14 @@ try {
   // The task repo carries Shipline's scripts, so the fake claude's @stage-start can start a task in it.
   mkdirSync(path.join(taskRepo, '.shipline'), { recursive: true });
   cpSync(STAGE_BIN, path.join(taskRepo, '.shipline', 'bin'), { recursive: true });
+  // The app's own wrapper runs stage.mjs in machine mode; the fake claude runs the repo's copy, so that copy switches it on
+  // (without it the task lands in a store folder the app does not read).
+  const stageFile = path.join(taskRepo, '.shipline', 'bin', 'stage.mjs');
+  cpSync(stageFile, path.join(taskRepo, '.shipline', 'bin', 'stage-real.mjs'));
+  writeFileSync(
+    stageFile,
+    "process.env.SHIPLINE_MACHINE = '1';\nawait import('./stage-real.mjs');\n",
+  );
   writeFileSync(
     path.join(taskRepo, '.shipline', 'config.yml'),
     'version: 1\ncommands:\n  test: ""\n  lint: ""\n  build: ""\n  dev: ""\n',
@@ -532,7 +540,13 @@ try {
   await step('all projects: with projects', async () => {
     await go(page, '#/all');
     await sleep(1500);
-    await snap('all-projects', 'with-projects', 'All projects overview with three projects');
+    await snap('all-projects', 'with-projects', 'All projects, the Board tab with no task yet');
+    await page.getByRole('tab', { name: /^Projects/ }).click();
+    await sleep(600);
+    await snap('all-projects', 'projects-tab', 'All projects, the Projects tab with its cards');
+    await page.getByRole('tab', { name: /^Needs you/ }).click();
+    await sleep(600);
+    await snap('all-projects', 'needs-you-empty', 'All projects, Needs you with nothing waiting');
   });
 
   await step('new chat: project selected', async () => {
@@ -691,7 +705,13 @@ try {
     ctx.chats.ask = await startChat(page, ids.repo, 'relay-ask', 'Export the orders');
     await waitText(page, 'Which format?');
     await sleep(800);
-    await snap('chat', 'question', 'Question card (relay-ask): single and multi select');
+    await snap('chat', 'question', 'Question card (relay-ask): the first of several questions');
+    await page.getByRole('radio', { name: /^CSV/ }).click({ timeout: 5000 });
+    await page.getByRole('button', { name: 'Previous' }).waitFor({ timeout: 5000 });
+    await snap('chat', 'question-second', 'Question card: the second question, with Previous');
+    await go(page, '#/all?tab=needs');
+    await page.getByRole('button', { name: 'Open chat' }).first().waitFor({ timeout: 15_000 });
+    await snap('all-projects', 'needs-you', 'All projects, Needs you with a question waiting');
   });
 
   await step('chat: multi question (a11y-question-multi)', async () => {
@@ -913,6 +933,14 @@ try {
       'Expanded panel on the Overview: the task block and rows with the plan beside them',
     );
     if (existsSync(releaseFile)) unlinkSync(releaseFile);
+    // The same task on the Board, waiting, and its review with the steps on the right.
+    await go(page, '#/all');
+    await sleep(1500);
+    await snap('all-projects', 'board', 'All projects, the Board with a task that waits for you');
+    await go(page, `#/review/task/${ids.task}/${path.basename(dir)}`);
+    await page.getByRole('complementary', { name: 'What happened' }).waitFor({ timeout: 15_000 });
+    await sleep(1500);
+    await snap('live-review', 'task', 'Live review of a task: the steps timeline on the right');
   });
 
   await step('chat: commit approval', async () => {
@@ -926,9 +954,17 @@ try {
   // Dialogs from the chat menu.
   await step('dialog: workflow export', async () => {
     await stopAll(page);
+    // The committed scripts as they were: the export refuses to update scripts with local edits.
+    const bin = path.join(taskRepo, '.shipline', 'bin');
+    cpSync(path.join(bin, 'stage-real.mjs'), path.join(bin, 'stage.mjs'));
+    unlinkSync(path.join(bin, 'stage-real.mjs'));
+    git(taskRepo, 'add', '-A');
+    git(taskRepo, 'commit', '-q', '-m', 'the scripts as they were');
+    git(taskRepo, 'push', '-q', 'origin', 'HEAD');
     ctx.chats.export = await startChat(page, ids.task, 'normal-turn', 'Hello');
     await waitText(page, 'Two entries.');
-    await page.getByRole('button', { name: 'More' }).first().click();
+    // The header's … menu (every chat row in the sidebar has one too).
+    await page.locator('main header').getByRole('button', { name: 'More', exact: true }).click();
     await snap(
       'chat',
       'more-menu',
@@ -1029,6 +1065,7 @@ try {
     ['general', 'General'],
     ['accounts', 'Accounts & tools'],
     ['workflow', 'Workflow'],
+    ['workflow/steps', 'Workflow > Steps tab'],
     ['workflow/guardrails', 'Workflow > Guardrails tab'],
     ['review', 'Live review'],
     ['agents', 'Agents & skills'],
@@ -1051,6 +1088,15 @@ try {
       await sleep(2000);
       await snap('settings', `project-${sub}`, `Settings > Project > ${label} (acme-shop)`);
     });
+  await step('settings: Rules tab', async () => {
+    await go(page, '#/settings/workflow');
+    await page
+      .getByRole('group', { name: 'Workflow file' })
+      .getByRole('button', { name: 'Rules' })
+      .click({ timeout: 10_000 });
+    await page.getByRole('navigation', { name: 'On this page' }).waitFor({ timeout: 10_000 });
+    await snap('settings', 'workflow-rules', 'Settings > Workflow > Rules with its outline');
+  });
   await step('settings: unsaved-changes bar', async () => {
     await go(page, `#/settings/project/${ids.repo}/commands`);
     await sleep(1500);
@@ -1063,8 +1109,13 @@ try {
       'unsaved-bar',
       'Settings > Project > Commands with an edit: the unsaved-changes bar',
     );
-    await field.fill('');
+    // Leaving with the edit asks first.
     await go(page, '#/all');
+    const ask = page.getByRole('dialog', { name: 'Discard changes?' });
+    await ask.waitFor({ timeout: 5000 });
+    await snap('dialog', 'discard-changes', 'Leaving Settings with an edit: Discard changes?');
+    await ask.getByRole('button', { name: 'Discard' }).click();
+    await ask.waitFor({ state: 'detached', timeout: 5000 });
   });
   await step('settings: claude sign-in sheet', async () => {
     await go(page, '#/settings/accounts');
@@ -1175,11 +1226,8 @@ try {
   await step('live review: page + What happened', async () => {
     await go(page, `#/review/chat/${ids.repo}/${ctx.chats.normal}`);
     await sleep(2500);
-    await snap('live-review', 'page', 'Live review page for a chat');
-    const wh = page.getByRole('button', { name: /What happened/ }).first();
-    await wh.click({ timeout: 5000 });
-    await sleep(1200);
-    await snap('live-review', 'what-happened', 'Live review, the "What happened" drawer');
+    await page.getByRole('complementary', { name: 'What happened' }).waitFor({ timeout: 10_000 });
+    await snap('live-review', 'page', 'Live review of a chat: What happened on the right');
   });
 
   // ---- Dialogs through the real open flow -------------------------------------------------------------------------------------

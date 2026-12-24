@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { encodePath, mainRoot, storeKey, storeScheme } from '../templates/shipline/bin/lib.mjs';
 
 export const CLI_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const BIN = path.join(CLI_ROOT, 'bin', 'shipline.mjs');
+export const BIN = path.join(CLI_ROOT, 'scripts', 'dev-cli.mjs');
 export const TEMPLATES = path.join(CLI_ROOT, 'templates', 'shipline');
 export const FIXTURES = path.join(CLI_ROOT, 'test', 'fixtures');
 
@@ -96,12 +96,12 @@ export function removeDir(dir) {
   }
 }
 
-// `shipline init` through the real bin. It asks nothing, so the children (which have no terminal) just run it.
+// `init` through the dev entry (scripts/dev-cli.mjs). It asks nothing, so the children (which have no terminal) just run it.
 export function runInit(dir, ...flags) {
   return run(process.execPath, [BIN, 'init', '--dir', dir, ...flags], { cwd: dir });
 }
 
-// A temporary git repo with one commit, then `shipline init` (the defaults: no UI is detected in it, so no
+// A temporary git repo with one commit, then `init` (the defaults: no UI is detected in it, so no
 // wireframe-proposer agent). opts.commitInit: also commit the files init wrote, so `git status` starts clean.
 export function makeRepo({ init = true, commitInit = false } = {}) {
   const dir = tmpDir();

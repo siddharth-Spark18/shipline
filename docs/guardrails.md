@@ -5,8 +5,8 @@ The always-on rails, protected paths, the protection of task progress, and the s
 [Back to the README](../README.md)
 
 The guardrails are the only hard enforcement Shipline has: no hook blocks a step order. They are on in every step, with
-or without a task, and cover the actions teams most often forbid an AI agent. They are set in `.shipline/config.yml` or in the
-browser UI under Setup, Guardrails. Each rail is `deny` (the call is refused), `ask` (Claude Code's own permission
+or without a task, and cover the actions teams most often forbid an AI agent. They are set in the app under **Settings > Workflow** (Guardrails), which edits `config.yml` (the app's own, or the repo's
+`.shipline/config.yml` once the workflow is committed). Each rail is `deny` (the call is refused), `ask` (Claude Code's own permission
 prompt shows) or `off`; a rail left out of the file uses its default.
 
 | Rail | New installs | What it catches |
@@ -19,7 +19,7 @@ prompt shows) or `off`; a rail left out of the file uses its default.
 | `deploy` | ask | `kubectl apply`, `helm upgrade`, `terraform apply`, `fly deploy`, `vercel --prod`, `wrangler deploy`, `firebase deploy`, `kamal deploy`, `npm run deploy` and similar; add yours under `rails_commands.deploy` |
 | `migrate` | ask | `prisma migrate deploy`, `rails db:migrate`, `alembic upgrade`, `python manage.py migrate`, `php artisan migrate`, `mix ecto.migrate`, `dotnet ef database update` and similar, also through `npx`, `uv run`, `poetry run` and other runners; add yours under `rails_commands.migrate` |
 | `install_packages` | ask | commands that fetch a package by name (see below); add yours under `rails_commands.install_packages` |
-| `agent_config` | ask | Edit or Write on `.claude/**`, `.shipline/**`, `CLAUDE.md` and `.mcp.json` |
+| `agent_config` | ask | Edit or Write on `.claude/**`, `.shipline/**`, `CLAUDE.md` and `.mcp.json`; not Markdown notes in `.claude/` folders for notes (`research`, `plans`, `reviews`, `audits`, `wireframes`, `reports`, `notes` and similar), which steer nothing |
 
 Credential files are `.env` and `.env.*` (not `.env.example`, `.sample` or `.template`), `.envrc`, `*.pem`, `*.key`,
 `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `credentials.json`, `.netrc`, `.git-credentials`, `.pgpass`, `.npmrc`,

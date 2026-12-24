@@ -1,6 +1,6 @@
 // Shared helpers for the Shipline hook and stage scripts. Node 18+, no dependencies.
 // Vendored into .shipline/bin/ by `shipline init`; teams may edit it.
-import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -317,6 +317,11 @@ function normalizeConfig(raw) {
   cfg.stale_task_days = Number.isInteger(cfg.stale_task_days) && cfg.stale_task_days >= 1 ? cfg.stale_task_days : 14;
   const sc = isObj(cfg.scope_check) ? cfg.scope_check : {};
   cfg.scope_check = { enabled: sc.enabled !== false, sensitive_extra: strList(sc.sensitive_extra) };
+  // steps: the customizable flow. A `steps:` that doesn't validate is replaced by the default flow (stage.mjs start prints
+  // `steps_errors`; setup-schema refuses to save it).
+  const flow = validateFlow(cfg.steps);
+  cfg.steps = flow.flow;
+  cfg.steps_errors = flow.errors;
   return cfg;
 }
 
@@ -604,6 +609,30 @@ export function devServerFor(root) {
   }
 }
 
+// ---------- local URLs in a program's output ----------
+
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+export const stripAnsi = (s) => String(s).replace(ANSI, '');
+
+const LOCAL_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+[^\s"'<>`)\]]*/i;
+
+// The first local URL in `text` (ANSI already stripped), with 0.0.0.0 shown as localhost; null when there is none.
+export function findLocalUrl(text) {
+  const m = LOCAL_URL_RE.exec(text);
+  if (!m) return null;
+  const url = m[0].replace(/[.,;:!?]+$/, '').replace(/^(https?:\/\/)0\.0\.0\.0/i, '$1localhost');
+  try {
+    new URL(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+// The folder the QA runner and the server share for the live view of one task's run (outside the task folder, so a frame
+// never wakes the task watcher): <store>/ui/qa-live/<task folder name>.
+export const qaLiveDir = (root, taskDir) => path.join(storeDir(root), 'ui', 'qa-live', path.basename(taskDir));
+
 // ---------- dev-server commands ----------
 // Whether a Bash command starts the repo's dev server (the guard, and the UI server's autoDev, share these rules).
 
@@ -766,24 +795,107 @@ export function readSession(root, sessionId) {
 
 // ---------- the standard path: steps, task types and the recorded questions ----------
 
-// The nine steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
+// The six steps every task goes through, in order. `document` is the file the step leaves in the task folder (null: none;
 // the Plan step's lives in the repo for a task with task.docs: see stepDocument).
 export const STEPS = [
   { id: 'understand', name: 'Understand', document: 'brief.md' },
-  { id: 'explore', name: 'Explore', document: null },
   { id: 'plan', name: 'Plan', document: 'plan.md' },
   { id: 'build', name: 'Build', document: null },
-  { id: 'test', name: 'Test', document: null },
   { id: 'verify', name: 'Verify', document: 'verification.md' },
-  { id: 'review', name: 'Self-review', document: null },
   { id: 'pr', name: 'Commit & PR', document: null },
   { id: 'followup', name: 'PR follow-up', document: null },
 ];
+// The ids of the nine-step path (4.1.0 and older) that are part of another step now. `stage.mjs step <retired id>` moves to the
+// mapped step and says so.
+export const RETIRED_STEPS = { explore: 'plan', test: 'build', review: 'verify' };
 export const STEP_IDS = STEPS.map((s) => s.id);
+// The customizable flow (config.yml `steps:`): custom steps go after one of these built-in steps (the gaps before Commit & PR).
+export const STEP_MODES = ['run', 'ask', 'off'];
+export const FLOW_GAPS = ['understand', 'plan', 'build', 'verify'];
+// Ids a custom step can't take: the built-in steps, the ids of the nine-step path, and the agent roles and passes.
+export const RESERVED_STEP_IDS = ['understand', 'plan', 'build', 'verify', 'pr', 'followup', 'explore', 'test', 'review', 'plan_review', 'security_review', 'qa', 'reviewer', 'planner', 'research', 'debug', 'docs', 'wireframes'];
+// The agent roles of the flow and the agent each uses unless config.yml says otherwise (`shipline:<name>` is Shipline's agent).
+export const AGENT_ROLES = ['plan', 'build', 'qa', 'reviewer', 'plan_review', 'security_review', 'research', 'debug', 'docs', 'wireframes'];
+// `chat` instead of an agent: Claude does the work in the chat. Only these two roles can use it.
+export const CHAT_AGENT = 'chat';
+export const CHAT_ROLES = ['plan', 'build'];
+// The workers that can have skills (steps.skills): Claude at Understand, Plan (`plan`: its interview), Commit & PR and PR follow-up, and
+// the agents. `planner` is the Planner, `build` the Builder. `verify` is the key of an unreleased 4.2.0 build: read, never written (its
+// skills go to `qa` and `reviewer` when those are absent). The researcher can't open files, so it has no skills.
+export const SKILL_WORKERS = ['understand', 'plan', 'planner', 'build', 'qa', 'reviewer', 'plan_review', 'security_review', 'debug', 'docs', 'wireframes', 'pr', 'followup'];
+export const LEGACY_SKILL_KEY = 'verify';
+export const AGENT_DEFAULTS = {
+  plan: 'shipline:planner',
+  build: 'shipline:builder',
+  qa: 'shipline:qa-bug-hunter',
+  reviewer: 'shipline:reviewer',
+  plan_review: 'shipline:plan-reviewer',
+  security_review: 'shipline:security-reviewer',
+  research: 'shipline:researcher',
+  debug: 'shipline:debugger',
+  docs: 'shipline:docs-writer',
+  wireframes: 'shipline:wireframe-proposer',
+};
+// The names a `shipline:` agent value may take: the agents Shipline ships. (The docs agent is called docs-writer, not docs: `docs` is also a
+// task type and a commit prefix, and the app's text rewriting turns every backticked agent name into a prefixed one.)
+export const SHIPLINE_AGENTS = ['planner', 'builder', 'reviewer', 'qa-bug-hunter', 'wireframe-proposer', 'plan-reviewer', 'security-reviewer', 'researcher', 'debugger', 'docs-writer'];
+// The contract (what the step needs from its agent) of each role, in skills/shipline-workflow/contracts/<file>. Wireframes have none.
+export const CONTRACT_FILES = {
+  plan: 'plan.md',
+  qa: 'qa.md',
+  reviewer: 'review.md',
+  plan_review: 'plan-review.md',
+  security_review: 'security-review.md',
+  research: 'research.md',
+  debug: 'debug.md',
+  docs: 'docs.md',
+};
+// The model of each use of an agent (steps.models in config.yml): the key, the agent role it belongs to (QA has three: writing
+// cases is `qa_write`, matching them to the code `qa_match`, running them `qa_run`) and the default Shipline passes for
+// Shipline's own agent. Family names only, so they follow new versions. `chat`: the family the chat runs on.
+export const MODEL_ROLES = {
+  plan: 'plan',
+  research: 'research',
+  debug: 'debug',
+  wireframes: 'wireframes',
+  plan_review: 'plan_review',
+  qa_write: 'qa',
+  qa_match: 'qa',
+  build: 'build',
+  docs: 'docs',
+  qa_run: 'qa',
+  reviewer: 'reviewer',
+  security_review: 'security_review',
+};
+export const MODEL_KEYS = Object.keys(MODEL_ROLES);
+export const MODEL_CHOICES = ['opus', 'sonnet', 'haiku'];
+export const MODEL_VALUES = [...MODEL_CHOICES, 'chat'];
+export const MODEL_DEFAULTS = {
+  plan: 'opus',
+  research: 'sonnet',
+  debug: 'sonnet',
+  wireframes: 'sonnet',
+  plan_review: 'opus',
+  qa_write: 'opus',
+  qa_match: 'sonnet',
+  build: 'sonnet',
+  docs: 'sonnet',
+  qa_run: 'haiku',
+  reviewer: 'opus',
+  security_review: 'opus',
+};
+// Claude's own config folder: CLAUDE_CONFIG_DIR when set, else ~/.claude (the personal skills and agents live under it).
+export const claudeConfigDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+// What a custom step prints when rules.md has no `## <name>` section for it.
+export const NO_GUIDANCE_TEXT = 'No guidance written for this step yet: ask the developer what it should do.';
+export const CUSTOM_ID_RE = /^[a-z0-9-]{2,32}$/;
+export const SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const AGENT_VALUE_RE = /^(?:shipline:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const normName = (n) => String(n).trim().toLowerCase();
 export const STEP_STATUSES = ['pending', 'current', 'done', 'skipped'];
 // The conventional types a task has: the `{type}` of branch_pattern and the commit prefix. Not a gate.
 export const TASK_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor'];
-export const MANIFEST_VERSION = 2;
+export const MANIFEST_VERSION = 3;
 
 // The fixed AskUserQuestion texts. stage.mjs prints them word for word and record-answer.mjs matches them exactly.
 // `answers` is the manifest key the answer is recorded under: the kind itself. `values` (optional) maps an option to the
@@ -799,6 +911,9 @@ export const FIXED_QUESTIONS = {
     step: 'followup',
   },
   push: { header: 'Shipline', question: 'Push these fixes and reply to the comments?', options: ['Yes, push and reply', 'Not yet'], step: 'followup' },
+  // Asked at Verify when a test case has command steps. The "Yes, run them" option's description is the command list (the
+  // text `stage.mjs cases --commands` printed); record-answer.mjs records the answer with the hash of that list.
+  qa_commands: { header: 'Shipline', question: 'Run the test commands listed above?', options: ['Yes, run them', 'Not yet'], step: 'verify' },
 };
 
 // The fixed question whose text is `text`: { kind, ...question }, or null.
@@ -809,9 +924,225 @@ export function fixedQuestionByText(text) {
 
 export const stepById = (id) => STEPS.find((s) => s.id === id) || null;
 
+// A task's step `id`: the manifest entry with the name and document of the built-in step filled in. null when the task has
+// no such step.
+export function taskStep(manifest, id) {
+  const entry = manifest && Array.isArray(manifest.steps) ? manifest.steps.find((s) => s && s.id === id) : null;
+  if (!entry) return null;
+  const def = stepById(id);
+  return {
+    ...entry,
+    name: typeof entry.name === 'string' && entry.name ? entry.name : def ? def.name : id,
+    document: Object.prototype.hasOwnProperty.call(entry, 'document') ? entry.document : def ? def.document : null,
+    mode: STEP_MODES.includes(entry.mode) ? entry.mode : 'run',
+  };
+}
+
+// The step ids of a task, in its own order.
+export const taskStepIds = (manifest) => manifest.steps.map((s) => s.id);
+
 // A fresh step list: the first step is current, the rest pending.
 export function newSteps(at) {
-  return STEPS.map((s, i) => ({ id: s.id, status: i === 0 ? 'current' : 'pending', updated: at }));
+  return STEPS.map((s, i) => ({ id: s.id, name: s.name, status: i === 0 ? 'current' : 'pending', updated: at, mode: 'run' }));
+}
+
+// ---------- the customizable flow (config.yml `steps:`) ----------
+
+// The flow with nothing customized: both reviews off, PR follow-up on, Shipline's agents.
+export function defaultFlow() {
+  return { plan_review: 'off', security_review: 'off', followup: 'run', agents: {}, models: {}, skills: {}, custom: [] };
+}
+
+// The model a use of an agent runs on, as stage.mjs passes it to the Agent tool: 'opus' | 'sonnet' | 'haiku' | 'chat', or null
+// (pass none: the agent's own file decides). `key` is a MODEL_KEYS entry, `value` the configured agent of its role (undefined:
+// Shipline's), `models` the task's explicit choices (manifest.models). An explicit choice wins; else a built-in role that uses
+// any `shipline:` agent gets the ROLE's default (a `build` role set to `shipline:planner` gets the build default); else none: a
+// user's own agent, and every custom step. `noDefault`: the agent is a team's edited or own file, so no default is passed.
+export function effectiveModel(key, value, models, { noDefault = false } = {}) {
+  const explicit = isObj(models) ? models[key] : undefined;
+  if (MODEL_VALUES.includes(explicit)) return explicit;
+  if (noDefault) return null;
+  const v = value || AGENT_DEFAULTS[MODEL_ROLES[key]];
+  return typeof v === 'string' && v.startsWith('shipline:') ? MODEL_DEFAULTS[key] : null;
+}
+
+const flowErr = (p, message) => ({ path: p, message });
+
+// A skill name or an agent value from config.yml: a plain identifier (never a path); agents may carry `shipline:`.
+export const isSkillName = (v) => typeof v === 'string' && SKILL_NAME_RE.test(v);
+export const isAgentValue = (v) => typeof v === 'string' && AGENT_VALUE_RE.test(v) && (!v.startsWith('shipline:') || SHIPLINE_AGENTS.includes(v.slice(9)));
+
+// Checks config.yml's `steps:` value. -> { flow, errors }: `flow` is the normalized flow ({ plan_review, security_review, followup,
+// agents, models, skills, custom }, defaults filled in), or the default flow when there are errors; `errors` is [{ path, message }].
+// opts.rulesText: the text of rules.md; a custom step's name may not be the title or a `###`-or-deeper heading in it (a `##`
+// heading with the name is the step's own section).
+export function validateFlow(raw, { rulesText = null } = {}) {
+  const errors = [];
+  const flow = defaultFlow();
+  if (raw === undefined || raw === null) return { flow, errors };
+  if (!isObj(raw)) return { flow, errors: [flowErr('steps', 'must be a map')] };
+  const mode = (key) => {
+    const v = raw[key];
+    if (v === undefined || v === null) return;
+    if (!STEP_MODES.includes(v)) errors.push(flowErr(`steps.${key}`, `must be ${STEP_MODES.join(', ')}`));
+    else flow[key] = v;
+  };
+  mode('plan_review');
+  mode('security_review');
+  mode('followup');
+
+  const agents = raw.agents;
+  if (agents !== undefined && agents !== null) {
+    if (!isObj(agents)) errors.push(flowErr('steps.agents', 'must be a map of role to agent'));
+    else {
+      for (const [role, v] of Object.entries(agents)) {
+        if (!AGENT_ROLES.includes(role)) errors.push(flowErr(`steps.agents.${role}`, `not an agent role (${AGENT_ROLES.join(', ')})`));
+        else if (v === null || v === undefined || v === '') continue;
+        else if (v === CHAT_AGENT) {
+          if (CHAT_ROLES.includes(role)) flow.agents[role] = v;
+          else errors.push(flowErr(`steps.agents.${role}`, `only ${CHAT_ROLES.join(' and ')} can be done by Claude (chat)`));
+        } else if (!isAgentValue(v)) errors.push(flowErr(`steps.agents.${role}`, "must be an agent name (shipline:<name> for one of Shipline's)"));
+        else flow.agents[role] = v;
+      }
+    }
+  }
+
+  const models = raw.models;
+  if (models !== undefined && models !== null) {
+    if (!isObj(models)) errors.push(flowErr('steps.models', 'must be a map of model key to opus, sonnet, haiku or chat'));
+    else {
+      for (const [key, v] of Object.entries(models)) {
+        if (!MODEL_KEYS.includes(key)) errors.push(flowErr(`steps.models.${key}`, `not a model key (${MODEL_KEYS.join(', ')})`));
+        else if (v === null || v === undefined || v === '') continue;
+        else if (!MODEL_VALUES.includes(v)) errors.push(flowErr(`steps.models.${key}`, `must be ${MODEL_VALUES.join(', ')}`));
+        else flow.models[key] = v;
+      }
+    }
+  }
+
+  const custom = raw.custom;
+  const names = new Map();
+  for (const st of STEPS) names.set(normName(st.name), st.name);
+  names.set('shipline rules', 'the rules title');
+  const heads = typeof rulesText === 'string' ? headingsOf(rulesText.split(/\r?\n/)) : [];
+  if (custom !== undefined && custom !== null) {
+    if (!Array.isArray(custom)) errors.push(flowErr('steps.custom', 'must be a list of steps'));
+    else {
+      const ids = new Set();
+      custom.forEach((c, i) => {
+        const at = `steps.custom[${i}]`;
+        if (!isObj(c)) return void errors.push(flowErr(at, 'must be a step (id, name, after, mode)'));
+        const entry = { id: c.id, name: c.name, after: c.after, mode: c.mode === undefined || c.mode === null ? 'run' : c.mode, agent: null };
+        let ok = true;
+        const bad = (p, m) => {
+          ok = false;
+          errors.push(flowErr(`${at}.${p}`, m));
+        };
+        if (typeof c.id !== 'string' || !CUSTOM_ID_RE.test(c.id)) bad('id', 'must be 2 to 32 letters (a-z), digits or -');
+        else if (RESERVED_STEP_IDS.includes(c.id)) bad('id', `"${c.id}" is reserved; pick another id`);
+        else if (ids.has(c.id)) bad('id', `"${c.id}" is used by another custom step`);
+        else ids.add(c.id);
+        if (typeof c.name !== 'string' || !c.name.trim() || c.name.trim().length > 40) bad('name', 'must be 1 to 40 characters');
+        else if (/[\u0000-\u001f\u007f]/.test(c.name)) bad('name', 'line breaks are not allowed here');
+        else {
+          entry.name = c.name.trim();
+          const key = normName(entry.name);
+          if (names.has(key)) bad('name', `"${entry.name}" is already a step name or the rules title; pick another name`);
+          else if (heads.some((h) => h.level !== 2 && normHeading(h.title) === key)) bad('name', `"${entry.name}" is a heading in rules.md that is not a step section; pick another name`);
+          else names.set(key, entry.name);
+        }
+        if (!FLOW_GAPS.includes(c.after)) bad('after', `must be one of ${FLOW_GAPS.join(', ')}`);
+        if (!STEP_MODES.includes(entry.mode)) bad('mode', `must be ${STEP_MODES.join(', ')}`);
+        if (c.agent !== undefined && c.agent !== null && c.agent !== '') {
+          if (c.agent === CHAT_AGENT) bad('agent', 'leave the agent out for Claude to do the step');
+          else if (!isAgentValue(c.agent)) bad('agent', "must be an agent name (shipline:<name> for one of Shipline's)");
+          else entry.agent = c.agent;
+        }
+        if (c.model !== undefined && c.model !== null && c.model !== '') {
+          if (!MODEL_VALUES.includes(c.model)) bad('model', `must be ${MODEL_VALUES.join(', ')}`);
+          else if (!entry.agent) bad('model', 'a model can only be set together with an agent');
+          else entry.model = c.model;
+        }
+        if (ok) flow.custom.push(entry);
+      });
+    }
+  }
+
+  const skills = raw.skills;
+  if (skills !== undefined && skills !== null) {
+    if (!isObj(skills)) errors.push(flowErr('steps.skills', 'must be a map of worker to skill names'));
+    else {
+      const known = new Set([...SKILL_WORKERS, LEGACY_SKILL_KEY, ...flow.custom.map((c) => c.id)]);
+      for (const [id, list] of Object.entries(skills)) {
+        const at = `steps.skills.${id}`;
+        if (id === 'research') errors.push(flowErr(at, "The researcher can't open files"));
+        else if (!known.has(id)) errors.push(flowErr(at, `"${id}" is not a worker or a step`));
+        else if (list === null || list === undefined) continue;
+        else if (!Array.isArray(list)) errors.push(flowErr(at, 'must be a list of skill names'));
+        else {
+          const good = [];
+          list.forEach((n, i) => {
+            if (!isSkillName(n)) errors.push(flowErr(`${at}[${i}]`, 'must be a skill name (letters, digits, - _ .), not a path'));
+            else if (!good.includes(n)) good.push(n);
+          });
+          if (good.length) flow.skills[id] = good;
+        }
+      }
+    }
+  }
+  return errors.length ? { flow: defaultFlow(), errors } : { flow, errors };
+}
+
+// The steps a new task gets, from cfg.steps (the normalized flow): the built-in steps in order with the custom steps after
+// their gap's step, `off` custom steps and an `off` PR follow-up left out. -> { steps, passes, agents, models, skills }:
+//   steps:  [{ id, name, status, updated, mode, custom?, agent?, model?, skills?, document? }] (the first is current; only a
+//           custom step keeps its `skills` on its entry)
+//   passes: { plan_review: { mode, agent? }, security_review: { mode, agent? } }
+//   agents: the agents config.yml names for the other roles (plan, build, qa, reviewer, research, debug, docs, wireframes); a
+//           missing one is Shipline's
+//   models: the explicit model choices of config.yml (a missing key uses the default; empty when none is set)
+//   skills: { <worker or custom step id>: [names] } (manifest.skills; `verify` of an unreleased build is copied to qa and reviewer)
+export function resolveFlow(cfg, at) {
+  const flow = cfg && isObj(cfg.steps) && Array.isArray(cfg.steps.custom) ? cfg.steps : defaultFlow();
+  const steps = [];
+  const listOf = (key) => {
+    const list = flow.skills && flow.skills[key];
+    return Array.isArray(list) && list.length ? [...list] : null;
+  };
+  const withSkills = (entry) => {
+    const list = listOf(entry.id);
+    if (list) entry.skills = list;
+    return entry;
+  };
+  for (const def of STEPS) {
+    if (def.id === 'followup' && flow.followup === 'off') continue;
+    steps.push({ id: def.id, name: def.name, status: 'pending', updated: at, mode: def.id === 'followup' ? flow.followup : 'run' });
+    for (const c of flow.custom) {
+      if (c.after !== def.id || c.mode === 'off') continue;
+      const entry = withSkills({ id: c.id, name: c.name, status: 'pending', updated: at, custom: true, mode: c.mode, document: null });
+      if (c.agent) entry.agent = c.agent;
+      if (c.agent && c.model) entry.model = c.model;
+      steps.push(entry);
+    }
+  }
+  steps[0].status = 'current';
+  const passes = {};
+  for (const id of ['plan_review', 'security_review']) {
+    passes[id] = { mode: flow[id] };
+    if (flow.agents && flow.agents[id]) passes[id].agent = flow.agents[id];
+  }
+  const agents = {};
+  for (const role of AGENT_ROLES) if (!(role in passes) && flow.agents && flow.agents[role]) agents[role] = flow.agents[role];
+  const models = {};
+  for (const key of MODEL_KEYS) if (flow.models && MODEL_VALUES.includes(flow.models[key])) models[key] = flow.models[key];
+  const skills = {};
+  for (const key of [...SKILL_WORKERS, ...flow.custom.map((c) => c.id)]) {
+    const list = listOf(key);
+    if (list) skills[key] = list;
+  }
+  const legacy = listOf(LEGACY_SKILL_KEY);
+  if (legacy) for (const key of ['qa', 'reviewer']) if (!skills[key]) skills[key] = [...legacy];
+  return { steps, passes, agents, models, skills };
 }
 
 // Is this a manifest of the current shape? (A version 1 manifest, from Shipline 2.x, has `stages` instead of `steps`.)
@@ -821,6 +1152,73 @@ export function isStepManifest(m) {
 
 export const currentStep = (manifest) => manifest.steps.find((s) => s.status === 'current') || null;
 
+// Turns a version 2 manifest (the nine-step path of 3.0 to 4.1) into version 3 (six steps), in memory; anything else is
+// returned as it is. Explore, Test and Self-review are part of Plan, Build and Verify now: a merged step is current when the
+// task was in one of its parts (or had not got past it), and carries the old status otherwise. answers, followup, checks,
+// task, abandoned, complete and the step log are carried over unchanged.
+export function migrateManifest(m) {
+  if (isObj(m) && m.version === MANIFEST_VERSION && Array.isArray(m.steps)) return withStepNames(m);
+  if (!isObj(m) || m.version !== 2 || !Array.isArray(m.steps)) return m;
+  const old = {};
+  for (const s of m.steps) if (isObj(s) && typeof s.id === 'string') old[s.id] = s;
+  const get = (id) => old[id] || { id, status: 'pending' };
+  const done = (st) => st === 'done' || st === 'skipped';
+  const latest = (...list) => list.map((s) => s.updated).filter((u) => typeof u === 'string').sort().pop();
+  const make = (id, status, from, ...also) => {
+    const out = { id, name: stepById(id).name, status };
+    if (status === 'skipped' && from.status === 'skipped' && typeof from.reason === 'string' && from.reason) out.reason = from.reason;
+    const updated = latest(from, ...also);
+    if (updated) out.updated = updated;
+    out.mode = 'run';
+    return out;
+  };
+  const merged = (target, part) => {
+    const t = get(target);
+    const p = get(part);
+    if (done(p.status)) return t.status;
+    return t.status === 'pending' ? 'pending' : 'current';
+  };
+  const plan = get('plan');
+  const explore = get('explore');
+  let planStatus = plan.status;
+  if (explore.status === 'current') planStatus = 'current';
+  else if (plan.status === 'pending' && explore.status === 'done') planStatus = 'current';
+  const steps = [
+    make('understand', get('understand').status, get('understand')),
+    make('plan', planStatus, plan, explore),
+    make('build', merged('build', 'test'), get('build'), get('test')),
+    make('verify', merged('verify', 'review'), get('verify'), get('review')),
+    make('pr', get('pr').status, get('pr')),
+    make('followup', get('followup').status, get('followup')),
+  ];
+  let seen = false;
+  for (const s of steps) {
+    if (s.status !== 'current') continue;
+    if (seen) s.status = 'pending';
+    seen = true;
+  }
+  if (!seen && !m.complete && !m.abandoned) {
+    const next = steps.find((s) => !done(s.status));
+    if (next) next.status = 'current';
+  }
+  for (const s of steps) if (s.status !== 'skipped') delete s.reason;
+  return { ...m, version: MANIFEST_VERSION, steps };
+}
+
+// A version 3 manifest written before steps carried their names (plan 2's build): the names and modes come from the
+// built-in steps. Returned as it is when every step has them.
+function withStepNames(m) {
+  if (m.steps.every((s) => isObj(s) && typeof s.name === 'string' && s.name && STEP_MODES.includes(s.mode))) return m;
+  return {
+    ...m,
+    steps: m.steps.map((s) => {
+      if (!isObj(s)) return s;
+      const def = stepById(s.id);
+      return { ...s, name: typeof s.name === 'string' && s.name ? s.name : def ? def.name : s.id, mode: STEP_MODES.includes(s.mode) ? s.mode : 'run' };
+    }),
+  };
+}
+
 // The 2.x manifest of a task the 3.0 upgrade (or this version, finding it) closes.
 export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
 
@@ -828,9 +1226,9 @@ export const LEGACY_CLOSED_REASON = 'Closed by the 3.0 upgrade';
 // The current step becomes done; a step moved back to becomes current and the step that was current goes back to
 // pending. Pending steps in between must be skipped first.
 export function moveToStep(manifest, id, at) {
-  const idx = STEP_IDS.indexOf(id);
-  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
   const steps = manifest.steps;
+  const idx = steps.findIndex((s) => s.id === id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${taskStepIds(manifest).join(', ')}.` };
   const curIdx = steps.findIndex((s) => s.status === 'current');
   if (curIdx === idx) return { ok: false, message: `"${id}" is already the current step.` };
   const reopened = curIdx < 0;
@@ -860,8 +1258,8 @@ export function moveToStep(manifest, id, at) {
 // A skipped current step hands over to the next pending step (after it, else the first pending one); with none left
 // the task is complete.
 export function skipStep(manifest, id, reason, at) {
-  const idx = STEP_IDS.indexOf(id);
-  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${STEP_IDS.join(', ')}.` };
+  const idx = manifest.steps.findIndex((s) => s.id === id);
+  if (idx < 0) return { ok: false, message: `unknown step "${id}". The steps are: ${taskStepIds(manifest).join(', ')}.` };
   if (typeof reason !== 'string' || !reason.trim()) return { ok: false, message: `skipping needs a reason: stage.mjs step ${id} --skip "<reason>"` };
   const steps = manifest.steps;
   const st = steps[idx];
@@ -920,10 +1318,15 @@ export function logStepEvent(manifest, { step, event, at, session = null, cwd = 
 export const PR_MAX_ITEMS = 30; // new items printed per run
 export const PR_LOG_LINES = 60; // lines of a failing job's log
 export const PR_VIEW_FIELDS = 'number,url,state,mergeable,headRefOid,baseRefName,reviews,comments,statusCheckRollup';
-// Review threads (with their resolved flag) and the signed-in user, so their own replies are not "new feedback".
+// The signed-in user, and review threads with their resolved flag: the first comment (`head`) and the last 20 (`comments`), so a
+// reply made after the thread was shown is found.
+const THREAD_COMMENT = 'databaseId body url author{login __typename}';
 export const PR_THREADS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine comments(first:20){totalCount nodes{databaseId body url author{login __typename}}}}}}}}';
+  `reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine head:comments(first:1){nodes{${THREAD_COMMENT}}} comments(last:20){totalCount nodes{${THREAD_COMMENT}}}}}}}}`;
+// The hidden mark Claude ends each of its PR replies with. GitHub doesn't display it; it tells Claude's replies from the user's
+// own comments, which are made from the same account.
+export const PR_REPLY_MARKER = '<!-- shipline:reply -->';
 const FAILED_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'];
 
 // SHIPLINE_GH_BIN (tests only), otherwise the `gh` on PATH.
@@ -970,6 +1373,11 @@ export function trimFailedLog(text, job, max = PR_LOG_LINES) {
 
 const isObjPr = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const loginOf = (a) => (isObjPr(a) && typeof a.login === 'string' ? a.login : 'unknown');
+const MARKER_RE = /<\\?!--\s*shipline:reply\s*-->\s*$/;
+const MARKER_CUT = /\s*<\\?!--\s*shipline:reply\s*-->\s*$/;
+
+// Does the full text of a comment end with Claude's reply marker? (`<\!--` too: some shells put a backslash before the `!`.)
+export const hasReplyMarker = (body) => MARKER_RE.test(String(body || ''));
 
 // The Actions run id in a check's details URL (.../actions/runs/<id>/job/<id>), or null.
 function runIdOf(url) {
@@ -979,9 +1387,12 @@ function runIdOf(url) {
 
 // `gh pr view --json PR_VIEW_FIELDS` output and `gh api graphql PR_THREADS_QUERY` output -> what is open on the PR now:
 // { number, url, state, base, sha, conflicting, threads, comments, reviews, failing, pending }.
-//   threads: unresolved review threads { id, path, line, author, bot, body, url, replyTo (the comment id to reply to), replies }
-//   comments: general (issue) comments by someone other than the signed-in user { id, author, bot, body, url }
-//   reviews: reviews that request changes { id, author, bot, body }
+//   threads: unresolved review threads { id, path, line, author, bot, body, url, replyTo (the comment id to reply to), replies,
+//     comments (the last 20, oldest first: { id, author, bot, body, url, claude }), lastId (the newest of them, '' if none) }
+//   comments: general (issue) comments { id, author, bot, body, url } except Claude's own (the signed-in user's, ending in the reply marker)
+//   reviews: reviews that request changes, and the signed-in user's own reviews with text { id, author, bot, body }
+// Claude's own comment is one by the signed-in user that ends in the marker. When the signed-in user is unknown (the threads
+// couldn't be read) a comment with the marker is left out altogether: it is judged at the next good read.
 //   failing: failing checks { name, conclusion, sha, url, runId }; pending: names of checks still running
 // Throws on JSON that is not a PR. Unreadable thread data counts as no threads.
 export function normalizePrFeedback(viewJson, threadsJson) {
@@ -996,17 +1407,31 @@ export function normalizePrFeedback(viewJson, threadsJson) {
   const data = isObjPr(g) && isObjPr(g.data) ? g.data : {};
   const viewer = isObjPr(data.viewer) && typeof data.viewer.login === 'string' ? data.viewer.login : null;
   const mine = (a) => viewer !== null && loginOf(a) === viewer;
+  // Claude's own: by the signed-in user and marked. The marker is looked for in the full text, before it is cut.
+  const claudes = (x) => mine(x.author) && hasReplyMarker(x.body);
+  // Marked but nobody can tell whose it is yet.
+  const undecided = (x) => viewer === null && hasReplyMarker(x.body);
   const text = (t, n = 600) => {
-    const x = String(t || '').trim();
+    const x = String(t || '').replace(MARKER_CUT, '').trim();
     return x.length > n ? `${x.slice(0, n)}...` : x;
   };
+  const commentOf = (c) => ({
+    id: Number.isInteger(c.databaseId) ? String(c.databaseId) : '',
+    author: loginOf(c.author),
+    bot: isBotAuthor(c.author),
+    body: text(c.body),
+    url: typeof c.url === 'string' ? c.url : '',
+    claude: claudes(c),
+  });
   const hasId = (x) => typeof x.id === 'string' || Number.isInteger(x.id);
   const rawThreads = data.repository && data.repository.pullRequest && data.repository.pullRequest.reviewThreads;
   const threads = (rawThreads && Array.isArray(rawThreads.nodes) ? rawThreads.nodes : [])
     .filter((t) => isObjPr(t) && !t.isResolved && typeof t.id === 'string')
     .map((t) => {
-      const list = t.comments && Array.isArray(t.comments.nodes) ? t.comments.nodes : [];
-      const first = list[0] || {};
+      const raw = t.comments && Array.isArray(t.comments.nodes) ? t.comments.nodes.filter(isObjPr) : [];
+      const head = t.head && Array.isArray(t.head.nodes) ? t.head.nodes.find(isObjPr) : null;
+      const list = raw.filter((c) => !undecided(c));
+      const first = head || raw[0] || {};
       const total = t.comments && Number.isInteger(t.comments.totalCount) ? t.comments.totalCount : list.length;
       return {
         id: t.id,
@@ -1018,13 +1443,15 @@ export function normalizePrFeedback(viewJson, threadsJson) {
         url: typeof first.url === 'string' ? first.url : '',
         replyTo: Number.isInteger(first.databaseId) ? first.databaseId : null,
         replies: Math.max(0, total - 1),
+        comments: list.map(commentOf),
+        lastId: list.length ? commentOf(list[list.length - 1]).id : '',
       };
     });
   const comments = (Array.isArray(v.comments) ? v.comments : [])
-    .filter((c) => isObjPr(c) && hasId(c) && !mine(c.author))
+    .filter((c) => isObjPr(c) && hasId(c) && !claudes(c) && !undecided(c))
     .map((c) => ({ id: String(c.id), author: loginOf(c.author), bot: isBotAuthor(c.author), body: text(c.body), url: typeof c.url === 'string' ? c.url : '' }));
   const reviews = (Array.isArray(v.reviews) ? v.reviews : [])
-    .filter((r) => isObjPr(r) && r.state === 'CHANGES_REQUESTED' && hasId(r) && !mine(r.author))
+    .filter((r) => isObjPr(r) && hasId(r) && !claudes(r) && !undecided(r) && (r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && mine(r.author) && text(r.body) !== '')))
     .map((r) => ({ id: String(r.id), author: loginOf(r.author), bot: isBotAuthor(r.author), body: text(r.body) }));
   const sha = typeof v.headRefOid === 'string' ? v.headRefOid : '';
   const failing = [];
@@ -1054,24 +1481,42 @@ export function normalizePrFeedback(viewJson, threadsJson) {
   };
 }
 
-// followup.seen as { comments, threads, reviews, checks, conflict } with every field well-formed.
+// followup.seen as { comments, threads, threadReplies, reviews, checks, conflict } with every field well-formed.
+// threadReplies: thread id -> the id of the newest comment of that thread when it was last printed.
 export function normalizeSeen(seen) {
   const s = isObjPr(seen) ? seen : {};
   const ids = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []);
   const checks = {};
   if (isObjPr(s.checks)) for (const [k, r] of Object.entries(s.checks)) if (isObjPr(r)) checks[k] = { sha: String(r.sha || ''), conclusion: String(r.conclusion || '') };
-  return { comments: ids(s.comments), threads: ids(s.threads), reviews: ids(s.reviews), checks, conflict: isObjPr(s.conflict) && typeof s.conflict.sha === 'string' ? { sha: s.conflict.sha } : null };
+  const threadReplies = {};
+  if (isObjPr(s.threadReplies)) for (const [k, v] of Object.entries(s.threadReplies)) if (typeof v === 'string') threadReplies[k] = v;
+  return { comments: ids(s.comments), threads: ids(s.threads), threadReplies, reviews: ids(s.reviews), checks, conflict: isObjPr(s.conflict) && typeof s.conflict.sha === 'string' ? { sha: s.conflict.sha } : null };
 }
 
 // What is new: the part of `fb` (normalizePrFeedback) that `seen` doesn't cover. A failing check is new when its name has no
 // entry in seen.checks or its sha or conclusion differs; a conflict when the PR conflicts at a head sha that isn't
-// seen.conflict.sha; comments, threads and reviews when their id isn't in the seen lists. `all`: everything open, seen or not.
+// seen.conflict.sha; comments and reviews when their id isn't in the seen lists. A thread when it was never shown, or when a comment
+// after the one recorded in seen.threadReplies isn't Claude's (a recorded comment that is gone: any of the last 20 that isn't
+// Claude's); a seen thread with no recorded comment (an older task) counts as seen. `all`: everything open, seen or not.
+// A thread comes back as { ...thread, fresh: [the comments to print besides its first one] }.
 export function newPrFeedback(fb, seen, { all = false } = {}) {
   const s = normalizeSeen(seen);
   const fresh = (list, ids) => (all ? list : list.filter((x) => !ids.includes(x.id)));
+  const rest = (t) => t.comments.filter((c, i) => !(i === 0 && c.id === t.replyTo + ''));
+  const threads = [];
+  for (const t of fb.threads) {
+    if (all || !s.threads.includes(t.id)) {
+      threads.push({ ...t, fresh: rest(t) });
+      continue;
+    }
+    if (!Object.hasOwn(s.threadReplies, t.id)) continue;
+    const at = t.comments.findIndex((c) => c.id === s.threadReplies[t.id]);
+    const added = t.comments.slice(at + 1).filter((c) => !c.claude);
+    if (added.length) threads.push({ ...t, fresh: added });
+  }
   return {
     reviews: fresh(fb.reviews, s.reviews),
-    threads: fresh(fb.threads, s.threads),
+    threads,
     comments: fresh(fb.comments, s.comments),
     failing: all ? fb.failing : fb.failing.filter((c) => !s.checks[c.name] || s.checks[c.name].sha !== c.sha || s.checks[c.name].conclusion !== c.conclusion),
     conflict: fb.conflicting && (all || !s.conflict || s.conflict.sha !== fb.sha),
@@ -1107,9 +1552,14 @@ export function limitFeedback(fresh, max = PR_MAX_ITEMS) {
 }
 
 // `seen` after `shown` was printed: its ids are added; a check that no longer fails is forgotten (so it shows again if it
-// fails again), and so is a conflict that is gone. Returns the new followup.seen.
+// fails again), and so is a conflict that is gone. Each printed thread records its newest comment, and so does a seen thread that
+// had none yet (an older task). Old thread records are never dropped, so a failed thread read loses nothing. Returns the new
+// followup.seen.
 export function recordSeen(seen, fb, shown) {
   const s = normalizeSeen(seen);
+  const threadReplies = { ...s.threadReplies };
+  for (const t of fb.threads) if (s.threads.includes(t.id) && !Object.hasOwn(threadReplies, t.id) && t.lastId) threadReplies[t.id] = t.lastId;
+  for (const t of shown.threads) if (t.lastId) threadReplies[t.id] = t.lastId;
   const add = (list, items) => [...new Set([...list, ...items.map((x) => x.id)])];
   const checks = {};
   for (const c of fb.failing) if (s.checks[c.name]) checks[c.name] = s.checks[c.name];
@@ -1117,6 +1567,7 @@ export function recordSeen(seen, fb, shown) {
   return {
     comments: add(s.comments, shown.comments),
     threads: add(s.threads, shown.threads),
+    threadReplies,
     reviews: add(s.reviews, shown.reviews),
     checks,
     conflict: fb.conflicting ? (shown.conflict ? { sha: fb.sha } : s.conflict) : null,
@@ -1124,13 +1575,16 @@ export function recordSeen(seen, fb, shown) {
 }
 
 // A step's section of the repo's rules file: the text under its `## <Step name>` heading in
-// .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty.
-export function stepRules(root, stepId) {
-  const step = stepById(stepId);
-  if (!step) return null;
+// .claude/skills/shipline-workflow/rules.md, or null when the file or the section is missing or empty. `step` is a built-in
+// step id, or { id, name, custom } (a custom step's section is a level-2 heading with its name only).
+export function stepRules(root, step) {
+  const def = typeof step === 'string' ? stepById(step) : isObj(step) ? step : null;
+  const name = def && typeof def.name === 'string' && def.name ? def.name : isObj(step) && stepById(step.id) ? stepById(step.id).name : null;
+  if (!name) return null;
   try {
     const rules = isMachineMode() ? machineRulesFile() : path.join(root, '.claude', 'skills', 'shipline-workflow', 'rules.md');
-    const sec = findSection(readFileSync(rules, 'utf8'), step.name);
+    const text = readFileSync(rules, 'utf8');
+    const sec = isObj(step) && step.custom ? findLevel2Section(text, name) : findSection(text, name);
     return sec.found && sec.text ? sec.text : null;
   } catch {
     return null;
@@ -1140,12 +1594,9 @@ export function stepRules(root, stepId) {
 // What a step prints when rules.md has no section for it.
 export const DEFAULT_STEP_GUIDANCE = {
   understand: 'Read the request. If it names a ticket, fetch it with whatever is connected, or ask the developer to paste it. Check the acceptance criteria and ask open questions in chat. For a bug, reproduce it. Write brief.md.',
-  explore: 'Read the code that is relevant to the task. Nothing to write.',
-  plan: 'Write the plan file (for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough.',
-  build: 'Implement the plan (the builder agent when installed). For a bug in a repo with tests, write a failing test first. Add or update tests.',
-  test: 'Run `node .shipline/bin/stage.mjs check` (the configured test, lint and build commands) and fix what fails.',
-  verify: 'Check the result against the acceptance criteria, write verification.md with a step-by-step test plan, then ask the developer whether to run the QA agent.',
-  review: 'Review the diff (the reviewer agent when installed) and fix what it finds.',
+  plan: 'Read the code the task touches, interview the developer about every open design choice, then write the plan (stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task; for a bug, name the root cause; for UI work, add wireframes). Ask the developer to approve it, except for a small change, where a one-line plan is enough. After approval, start the QA agent listed below in the background to write the test cases, then build.',
+  build: 'Implement the plan (with the agent listed below when it is installed). For a bug in a repo with tests, write a failing test first. Add or update tests. End with `node .shipline/bin/stage.mjs check` and fix what fails.',
+  verify: 'QA runs the test cases it wrote (`node .shipline/bin/qa-run.mjs --all`) and the reviewer reads the diff, in parallel, each with the agent listed below. Fix what fails through Build, then rerun the affected cases. Write verification.md with the results and a manual test plan. When `commands.qa` is set, QA starts its own copy of the app: do not start the dev app for QA.',
   pr: 'Ask the developer "Ready to commit and raise the PR?". Then commit with a clear message and open the PR with a description.',
   followup: 'On request: run `node .shipline/bin/stage.mjs pr-feedback` (what is new on the PR: review comments, failing checks, conflicts), address it, and push and reply as the developer decides. The task stays open until the PR is merged; then run `stage.mjs finish`.',
 };
@@ -1174,8 +1625,9 @@ export function manifestPath(root, taskDir) {
   return path.resolve(root, taskDir, 'manifest.json');
 }
 
+// The task's manifest, a version 2 one (nine steps) migrated to version 3 in memory (stage.mjs writes it back as version 3).
 export function readManifest(root, taskDir) {
-  return readJson(manifestPath(root, taskDir));
+  return migrateManifest(readJson(manifestPath(root, taskDir)));
 }
 
 export function isDone(status) {
@@ -1214,6 +1666,7 @@ export function listAllTasks(root) {
         branch: m.task.branch,
         done: m.stages.filter((s) => s && s.status === 'done').map((s) => s.id),
         next: null,
+        nextName: null,
         state: 'abandoned',
         abandoned: isObj(m.abandoned) ? m.abandoned : { at: null, reason: LEGACY_CLOSED_REASON },
         legacy: true,
@@ -1232,6 +1685,7 @@ export function listAllTasks(root) {
       branch: m.task.branch,
       done: m.steps.filter((s) => s.status === 'done').map((s) => s.id),
       next: cur ? cur.id : null,
+      nextName: cur ? (typeof cur.name === 'string' && cur.name ? cur.name : cur.id) : null,
       state: abandoned ? 'abandoned' : cur && !m.complete ? 'open' : 'done',
       abandoned,
       legacy: false,
@@ -1392,6 +1846,18 @@ export function findSection(markdown, heading) {
   const idx = heads.findIndex((h) => normHeading(h.title) === want);
   if (idx < 0) return { found: false, text: '' };
   const end = heads.slice(idx + 1).find((h) => h.level <= heads[idx].level);
+  return { found: true, text: lines.slice(heads[idx].line + 1, end ? end.line : lines.length).join('\n').trim() };
+}
+
+// Like findSection, but only a level-2 heading (`## Name`) counts: a custom step's section of rules.md. The text runs to the next
+// heading of level 2 or higher (so `###` headings stay inside it).
+export function findLevel2Section(markdown, heading) {
+  const lines = String(markdown).split(/\r?\n/);
+  const heads = headingsOf(lines);
+  const want = normHeading(heading);
+  const idx = heads.findIndex((h) => h.level === 2 && normHeading(h.title) === want);
+  if (idx < 0) return { found: false, text: '' };
+  const end = heads.slice(idx + 1).find((h) => h.level <= 2);
   return { found: true, text: lines.slice(heads[idx].line + 1, end ? end.line : lines.length).join('\n').trim() };
 }
 
@@ -2648,6 +3114,459 @@ export function bashWriteTargets(parts, ctx) {
     }
   }
   return out;
+}
+
+// ---------- test cases (test-cases.json, written by the QA agent, run by qa-run.mjs) ----------
+// The task folder's test-cases.json holds the cases: their definitions (written by the QA agent) and their results (written
+// only by qa-run.mjs). `validateTestCases` checks the shape, `renderTestCasesMd` writes the readable test-cases.md from it,
+// and the server's task view reads it with the same validator. A case's steps are a closed set: nothing here is code.
+
+export const CASE_TYPES = ['ui', 'api', 'cli', 'unit'];
+export const CASE_STATUSES = ['not-run', 'running', 'passed', 'failed'];
+export const TEST_CASES_FILE = 'test-cases.json';
+export const TEST_CASES_MD = 'test-cases.md';
+export const MAX_CASES = 200;
+export const MAX_STEPS = 50;
+export const OUTPUT_KEEP = 4000;
+export const COMMAND_MAX_TIMEOUT = 600;
+export const COMMAND_DEFAULT_TIMEOUT = 120;
+export const WAIT_MAX_MS = 10_000;
+const CASE_KEYS = ['id', 'title', 'criterion', 'type', 'area', 'expected', 'run', 'status', 'reason', 'round', 'evidence'];
+const TOP_KEYS = ['version', 'rounds', 'cases', 'adjusted', 'note', 'lastRun'];
+const TARGET_KEYS = ['role', 'name', 'label', 'text', 'testId'];
+
+const isStr = (v, max = 2000) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+// A path under the dev app's URL: "/", "/items?x=1". Not "//host" or a full URL.
+const isAppPath = (v) => isStr(v, 500) && v.startsWith('/') && !v.startsWith('//') && !/[\s\\]/.test(v);
+const isTarget = (t) => {
+  if (!isObj(t)) return false;
+  const keys = Object.keys(t);
+  if (!keys.length || keys.some((k) => !TARGET_KEYS.includes(k))) return false;
+  if ('role' in t) return keys.every((k) => k === 'role' || k === 'name') && isStr(t.role, 50) && (!('name' in t) || isStr(t.name, 500));
+  return keys.length === 1 && isStr(t[keys[0]], 500);
+};
+const isOneLine = (v) => isStr(v, 2000) && !/[\r\n]/.test(v);
+const isRegexText = (v) => isStr(v, 500);
+
+// The closed set of steps. For each: its fields, [required, optional], and the check of each field.
+const FIELD_CHECK = {
+  path: isAppPath,
+  target: isTarget,
+  value: (v) => typeof v === 'string' && v.length <= 2000,
+  key: (v) => isStr(v, 50),
+  text: (v) => isStr(v, 2000),
+  ms: (v) => isInt(v, 0, WAIT_MAX_MS),
+  caption: (v) => isStr(v, 300),
+  command: isOneLine,
+  expectExit: (v) => isInt(v, 0, 255),
+  expectOutput: isRegexText,
+  timeout: (v) => typeof v === 'number' && v > 0 && v <= COMMAND_MAX_TIMEOUT,
+};
+export const STEP_SPECS = {
+  goto: [['path'], []],
+  click: [['target'], []],
+  fill: [['target', 'value'], []],
+  press: [['key'], []],
+  select: [['target', 'value'], []],
+  expectText: [['text'], ['target']],
+  expectVisible: [['target'], []],
+  expectHidden: [['target'], []],
+  expectUrl: [['path'], []],
+  wait: [['ms'], []],
+  shot: [['caption'], []],
+  command: [['command'], ['expectExit', 'expectOutput', 'timeout']],
+};
+
+// An error text for one step, or null when it is valid.
+function stepError(step, type) {
+  if (!isObj(step)) return 'is not an object';
+  const spec = STEP_SPECS[step.step];
+  if (!spec) return `has an unknown step ${JSON.stringify(step.step)} (the steps are ${Object.keys(STEP_SPECS).join(', ')})`;
+  if (type === 'ui' ? step.step === 'command' : step.step !== 'command') return `is a ${step.step} step, which a ${type} case can't have`;
+  const [required, optional] = spec;
+  for (const k of Object.keys(step)) if (k !== 'step' && !required.includes(k) && !optional.includes(k)) return `has an unknown field "${k}" for ${step.step}`;
+  for (const k of required) if (!(k in step)) return `is missing "${k}" for ${step.step}`;
+  for (const k of [...required, ...optional]) if (k in step && !FIELD_CHECK[k](step[k])) return `has an invalid "${k}" for ${step.step}`;
+  return null;
+}
+
+// A path in the task folder: relative, forward slashes, not leaving the folder.
+function insideTaskPath(p) {
+  if (!isStr(p, 500) || p.includes('\0') || p.includes('\\') || path.posix.isAbsolute(p)) return false;
+  const n = path.posix.normalize(p);
+  return n !== '.' && n !== '..' && !n.startsWith('../');
+}
+
+function evidenceError(ev) {
+  if (!isObj(ev)) return 'is not an object';
+  const allowed = { screenshot: ['kind', 'path', 'caption'], output: ['kind', 'command', 'exit', 'output'], step: ['kind', 'text', 'ok', 'error'] }[ev.kind];
+  if (!allowed) return `has an unknown kind ${JSON.stringify(ev.kind)}`;
+  for (const k of Object.keys(ev)) if (!allowed.includes(k)) return `has an unknown field "${k}"`;
+  if (ev.kind === 'screenshot') {
+    if (!insideTaskPath(ev.path)) return 'has a path that is not inside the task folder';
+    if (ev.caption !== undefined && typeof ev.caption !== 'string') return 'has an invalid caption';
+  } else if (ev.kind === 'output') {
+    if (typeof ev.command !== 'string' || typeof ev.output !== 'string') return 'needs a command and an output';
+    if (ev.exit !== null && !Number.isInteger(ev.exit)) return 'has an invalid exit';
+  } else {
+    if (typeof ev.text !== 'string' || typeof ev.ok !== 'boolean') return 'needs text and ok';
+    if (ev.error !== undefined && typeof ev.error !== 'string') return 'has an invalid error';
+  }
+  return null;
+}
+
+// The runner's own record of its last run: { total, done, current, passed, failed, notRun, ended }. `ended` is null while it
+// goes and "finished" at its normal end. -> the cleaned object, or null when the shape is wrong.
+export function cleanLastRun(v) {
+  if (!isObj(v)) return null;
+  const counts = ['total', 'done', 'passed', 'failed', 'notRun'];
+  if (Object.keys(v).some((k) => ![...counts, 'current', 'ended'].includes(k))) return null;
+  if (!counts.every((k) => isInt(v[k], 0, 100000))) return null;
+  if (v.current !== null && !(typeof v.current === 'string' && /^TC-[0-9]{1,6}$/.test(v.current))) return null;
+  if (v.ended !== null && v.ended !== 'finished') return null;
+  return { total: v.total, done: v.done, current: v.current, passed: v.passed, failed: v.failed, notRun: v.notRun, ended: v.ended };
+}
+
+// Checks a parsed test-cases.json. -> { ok: true, data, counts: { passed, failed, notRun } } with defaults filled in (status
+// "not-run", round 0, evidence []; a screenshot whose file is missing in `taskDir` gets `missing: true`), or
+// { ok: false, error } with the first problem found.
+export function validateTestCases(raw, { taskDir = null } = {}) {
+  const bad = (error) => ({ ok: false, error });
+  if (!isObj(raw)) return bad('the file must hold one JSON object');
+  for (const k of Object.keys(raw)) if (!TOP_KEYS.includes(k)) return bad(`unknown key "${k}"`);
+  if (raw.version !== 1) return bad('"version" must be 1');
+  if (raw.rounds !== undefined && !isInt(raw.rounds, 0, 1000)) return bad('"rounds" must be a whole number');
+  if (raw.note !== undefined && typeof raw.note !== 'string') return bad('"note" must be text');
+  const lastRun = raw.lastRun === undefined ? null : cleanLastRun(raw.lastRun);
+  if (raw.lastRun !== undefined && !lastRun) return bad('"lastRun" must be { total, done, current, passed, failed, notRun, ended }');
+  if (!Array.isArray(raw.cases)) return bad('"cases" must be a list');
+  if (raw.cases.length > MAX_CASES) return bad(`at most ${MAX_CASES} cases`);
+  const adjusted = raw.adjusted === undefined ? [] : raw.adjusted;
+  if (!Array.isArray(adjusted)) return bad('"adjusted" must be a list');
+  for (const [i, a] of adjusted.entries()) {
+    if (!isObj(a) || Object.keys(a).some((k) => !['id', 'field', 'from', 'to'].includes(k)) || !['id', 'field', 'from', 'to'].every((k) => typeof a[k] === 'string')) return bad(`adjusted[${i}] must be { id, field, from, to } as text`);
+  }
+  const ids = new Set();
+  const cases = [];
+  for (const [i, c] of raw.cases.entries()) {
+    const at = `cases[${i}]`;
+    if (!isObj(c)) return bad(`${at} is not an object`);
+    for (const k of Object.keys(c)) if (!CASE_KEYS.includes(k)) return bad(`${at} has an unknown key "${k}"`);
+    if (typeof c.id !== 'string' || !/^TC-[0-9]{1,6}$/.test(c.id)) return bad(`${at}: "id" must look like TC-1`);
+    if (ids.has(c.id)) return bad(`${c.id} appears twice`);
+    ids.add(c.id);
+    const here = c.id;
+    if (!isStr(c.title, 300)) return bad(`${here}: "title" is required`);
+    if (!isStr(c.criterion, 2000)) return bad(`${here}: "criterion" is required`);
+    if (!CASE_TYPES.includes(c.type)) return bad(`${here}: "type" must be one of ${CASE_TYPES.join(', ')}`);
+    if (c.area !== undefined && !(Array.isArray(c.area) && c.area.length <= 50 && c.area.every((g) => isStr(g, 300)))) return bad(`${here}: "area" must be a list of repo globs`);
+    if (!isStr(c.expected, 2000)) return bad(`${here}: "expected" is required`);
+    if (!Array.isArray(c.run)) return bad(`${here}: "run" must be a list of steps`);
+    if (c.run.length > MAX_STEPS) return bad(`${here}: at most ${MAX_STEPS} steps`);
+    for (const [j, st] of c.run.entries()) {
+      const e = stepError(st, c.type === 'ui' ? 'ui' : c.type);
+      if (e) return bad(`${here}.run[${j}] ${e}`);
+    }
+    if (c.type === 'ui' && c.run.length && c.run[0].step !== 'goto') return bad(`${here}: a ui case starts with a goto step`);
+    if (c.status !== undefined && !CASE_STATUSES.includes(c.status)) return bad(`${here}: "status" must be one of ${CASE_STATUSES.join(', ')}`);
+    if (c.reason !== undefined && typeof c.reason !== 'string') return bad(`${here}: "reason" must be text`);
+    if (c.round !== undefined && !isInt(c.round, 0, 1000)) return bad(`${here}: "round" must be a whole number`);
+    if (c.evidence !== undefined && !Array.isArray(c.evidence)) return bad(`${here}: "evidence" must be a list`);
+    const evidence = [];
+    for (const [j, ev] of (c.evidence || []).entries()) {
+      const e = evidenceError(ev);
+      if (e) return bad(`${here}.evidence[${j}] ${e}`);
+      if (ev.kind === 'screenshot' && taskDir && !existsSync(path.join(taskDir, ...ev.path.split('/')))) evidence.push({ ...ev, missing: true });
+      else evidence.push(ev);
+    }
+    cases.push({ ...c, area: c.area || [], status: c.status || 'not-run', round: c.round || 0, evidence });
+  }
+  const counts = {
+    passed: cases.filter((c) => c.status === 'passed').length,
+    failed: cases.filter((c) => c.status === 'failed').length,
+    notRun: cases.filter((c) => c.status === 'not-run' || c.status === 'running').length,
+  };
+  return { ok: true, data: { version: 1, rounds: raw.rounds || 0, note: raw.note || '', cases, adjusted, lastRun }, counts };
+}
+
+const targetText = (t) => (t.role ? `${t.role}${t.name ? ` "${t.name}"` : ''}` : t.label ? `field "${t.label}"` : t.text ? `text "${t.text}"` : `test id "${t.testId}"`);
+
+// A step in words, for test-cases.md and the app.
+export function stepText(s) {
+  switch (s.step) {
+    case 'goto': return `go to ${s.path}`;
+    case 'click': return `click ${targetText(s.target)}`;
+    case 'fill': return `type "${s.value}" into ${targetText(s.target)}`;
+    case 'press': return `press ${s.key}`;
+    case 'select': return `choose "${s.value}" in ${targetText(s.target)}`;
+    case 'expectText': return `expect the text "${s.text}"${s.target ? ` in ${targetText(s.target)}` : ''}`;
+    case 'expectVisible': return `expect ${targetText(s.target)} to be visible`;
+    case 'expectHidden': return `expect ${targetText(s.target)} to be hidden`;
+    case 'expectUrl': return `expect the page to be at ${s.path}`;
+    case 'wait': return `wait ${s.ms} ms`;
+    case 'shot': return `take a screenshot: ${s.caption}`;
+    case 'command': return `run \`${s.command}\`${s.expectExit ? ` (expect exit ${s.expectExit})` : ''}${s.expectOutput ? ` (expect output ${s.expectOutput})` : ''}`;
+    default: return String(s.step);
+  }
+}
+
+// test-cases.md from a validated file's `data`: a summary line, then one section per case.
+export function renderTestCasesMd(data) {
+  const n = (st) => data.cases.filter((c) => c.status === st).length;
+  const notRun = n('not-run') + n('running');
+  const lines = [
+    '# Test cases',
+    '',
+    `${data.cases.length} ${data.cases.length === 1 ? 'case' : 'cases'}: ${n('passed')} passed, ${n('failed')} failed, ${notRun} not run${data.rounds ? ` (fix round ${data.rounds})` : ''}.`,
+  ];
+  if (data.note) lines.push('', data.note);
+  for (const c of data.cases) {
+    lines.push('', `### ${c.id}: ${c.title}`, '', `- Status: ${c.status === 'running' ? 'not run' : c.status}${c.reason ? ` (${c.reason})` : ''}`, `- Type: ${c.type}`, `- Covers: ${c.criterion}`, `- Expected: ${c.expected}`);
+    if (c.area.length) lines.push(`- Area: ${c.area.join(', ')}`);
+    if (c.run.length) lines.push('- Steps:', ...c.run.map((s, i) => `  ${i + 1}. ${stepText(s)}`));
+    for (const ev of c.evidence) {
+      if (ev.kind === 'screenshot') lines.push('', ev.missing ? `Evidence missing: ${ev.path}` : `![${(ev.caption || ev.path).replace(/[\[\]]/g, '')}](${ev.path})`);
+      else if (ev.kind === 'output') lines.push('', `Output of \`${ev.command}\` (exit ${ev.exit === null ? 'none' : ev.exit}):`, '', '```', ev.output.replace(/```/g, "'''"), '```');
+    }
+  }
+  if (data.adjusted.length) {
+    lines.push('', '## Adjusted after the code was written', '');
+    for (const a of data.adjusted) lines.push(`- ${a.id}: ${a.field} changed from \`${a.from}\` to \`${a.to}\``);
+  }
+  return lines.join('\n') + '\n';
+}
+
+// The distinct command lines of every command step, sorted: what the developer approves once before the first run.
+export function commandLinesOf(cases) {
+  const set = new Set();
+  for (const c of cases) for (const s of c.run || []) if (s && s.step === 'command' && typeof s.command === 'string') set.add(s.command.trim());
+  return [...set].filter(Boolean).sort();
+}
+
+// The hash of a list of command lines (sorted, distinct, trimmed).
+export function commandsHashOf(lines) {
+  const list = [...new Set(lines.map((l) => String(l).trim()).filter(Boolean))].sort();
+  return createHash('sha256').update(list.join('\n')).digest('hex');
+}
+
+// The file `stage.mjs cases --commands` writes when the list is too long for a question's option text, and the longest list (in
+// characters) that still goes into the option text.
+export const QA_COMMANDS_FILE = 'qa-commands.txt';
+export const QA_COMMANDS_TEXT_MAX = 1500;
+
+// The record `answers.qa_commands` says "Yes, run them" and the hash of the cases' commands matches, so the developer approved
+// exactly these commands. -> { ok: true } or { ok: false, reason }.
+// A record made by Auto mode (`via: 'auto-mode'`, with the chat's `session`) counts only in the app chat of that same session:
+// pass `{ session, uiChat }` (the runner does); without them such a record is refused. A record by the developer (the card, or the
+// question: no `via`) counts everywhere, for exactly that list.
+export function commandsApproval(manifest, cases, { session = null, uiChat = false } = {}) {
+  const a = manifest && manifest.answers && manifest.answers.qa_commands;
+  const now = commandsHashOf(commandLinesOf(cases));
+  const yes = a && a.answer === FIXED_QUESTIONS.qa_commands.options[0] && typeof a.commandsHash === 'string' && a.commandsHash === now;
+  if (yes && a.via === 'auto-mode') {
+    if (uiChat && typeof session === 'string' && session && a.session === session) return { ok: true };
+    return { ok: false, reason: "These test commands were allowed by Auto mode in another chat or mode: ask again (`mcp__shipline_ui__request_test_run`)" };
+  }
+  if (yes) return { ok: true };
+  return { ok: false, reason: "The test commands changed or weren't approved: ask again" };
+}
+
+// ---------- security rule files and stack detection ----------
+
+export const SECURITY_STACKS = {
+  nextjs: 'Next.js',
+  express: 'Express',
+  supabase: 'Supabase',
+  firebase: 'Firebase',
+  'aws-s3': 'AWS S3',
+  fastapi: 'FastAPI',
+  llm: 'LLM features',
+  spa: 'a browser SPA',
+};
+
+function depsOf(dir) {
+  const names = new Set();
+  try {
+    const j = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    if (isObj(j)) for (const k of ['dependencies', 'devDependencies']) if (isObj(j[k])) for (const n of Object.keys(j[k])) names.add(n);
+  } catch {
+    // No package.json, or an unreadable one: no dependencies.
+  }
+  return names;
+}
+
+function pythonText(dir) {
+  let text = '';
+  for (const f of ['pyproject.toml', 'requirements.txt']) {
+    try {
+      text += `\n${readFileSync(path.join(dir, f), 'utf8')}`;
+    } catch {
+      // Not there.
+    }
+  }
+  return text.toLowerCase();
+}
+
+// The stacks a repo uses, from the package.json files of the root and of the folders one level under packages/, apps/ and
+// services/, the Python dependency files, and a few config files: [{ id, name }] in a fixed order (the ids of SECURITY_STACKS).
+export function detectStacks(root) {
+  const dirs = [root];
+  for (const group of ['packages', 'apps', 'services']) {
+    try {
+      for (const e of readdirSync(path.join(root, group), { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith('.')) dirs.push(path.join(root, group, e.name));
+    } catch {
+      // No such folder.
+    }
+  }
+  const deps = new Set();
+  let py = '';
+  for (const d of dirs) {
+    for (const n of depsOf(d)) deps.add(n);
+    py += pythonText(d);
+  }
+  const has = (...names) => names.some((n) => deps.has(n));
+  const hasPrefix = (prefix) => [...deps].some((n) => n.startsWith(prefix));
+  const pyHas = (name) => new RegExp(`(^|[^a-z0-9_-])${name}([^a-z0-9_-]|$)`).test(py);
+  const found = new Set();
+  if (has('next')) found.add('nextjs');
+  if (has('express')) found.add('express');
+  if (hasPrefix('@supabase/') || existsSync(path.join(root, 'supabase'))) found.add('supabase');
+  if (has('firebase', 'firebase-admin') || existsSync(path.join(root, 'firebase.json'))) found.add('firebase');
+  if (has('aws-sdk') || deps.has('@aws-sdk/client-s3')) found.add('aws-s3');
+  if (pyHas('fastapi')) found.add('fastapi');
+  if (has('openai', '@anthropic-ai/sdk', 'anthropic', 'ai', 'langchain') || hasPrefix('@langchain/') || pyHas('openai') || pyHas('anthropic') || pyHas('langchain')) found.add('llm');
+  if (!deps.has('next') && has('react', 'vue', 'svelte', 'vite')) found.add('spa');
+  return Object.keys(SECURITY_STACKS).filter((id) => found.has(id)).map((id) => ({ id, name: SECURITY_STACKS[id] }));
+}
+
+// ---------- the guardrails' tool checks (the guard hook, and the QA runner's command steps) ----------
+
+export const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+export const STORE_DENY = 'Shipline: progress and approvals can only change through `stage.mjs` and your answers to its questions.';
+
+// Does this Bash command text reach the store's progress files (manifest.json, qa-commands.txt), the repo's machine.json (its
+// saved commands) or run the recorder?
+export function bashReachesProgress(command, store) {
+  if (/record-answer\.mjs/.test(command)) return true;
+  const flat = command.replace(/\\/g, '/');
+  const storeFwd = store.replace(/\\/g, '/');
+  const mentionsStore = [command, flat].some(
+    (c) =>
+      c.includes(store) ||
+      c.includes(storeFwd) ||
+      c.includes(shiplineHome().replace(/\\/g, '/')) ||
+      c.includes('~/.shipline') ||
+      c.includes('$HOME/.shipline') ||
+      c.includes('${HOME}/.shipline') ||
+      c.includes('$SHIPLINE_HOME') ||
+      c.includes('${SHIPLINE_HOME}') ||
+      c.includes('%SHIPLINE_HOME%'),
+  );
+  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /machine\.json/.test(command) || /qa-commands\.txt/.test(command) || /\/state\//.test(flat));
+}
+
+// Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).
+// Claude Code's own worktrees (.claude/worktrees/**) hold ordinary repo files, not configuration.
+// Notes agents write under .claude/ (a research note, a plan, a report) steer nothing, so the rail leaves them alone. Only a Markdown
+// file in one of these folders counts, never a name Claude Code or an agent loads as instructions, and never one that a symlink
+// takes elsewhere.
+const NOTE_FOLDERS = ['research', 'research-reports', 'plans', 'reviews', 'design-reviews', 'audits', 'wireframes', 'reports', 'test-reports', 'qa-reports', 'qa-cases', 'notes'];
+const NOTE_PATH = new RegExp(`^\\.claude/(${NOTE_FOLDERS.join('|')})/([\\w .-]+/)*[\\w .-]+\\.md$`, 'i');
+const INSTRUCTION_NAME = /(^|\/)(claude|claude\.local|agents|skill|gemini)\.md$/i;
+const isNote = (rel) => NOTE_PATH.test(rel) && !INSTRUCTION_NAME.test(rel);
+function isAgentNote(root, rel) {
+  if (!isNote(rel)) return false;
+  try {
+    const base = realpathSync(root);
+    let head = path.join(root, rel);
+    const tail = [];
+    while (!existsSync(head)) {
+      if (lstatSync(head, { throwIfNoEntry: false })) return false; // a link to nothing: a write would create its target
+      tail.unshift(path.basename(head));
+      head = path.dirname(head);
+    }
+    const real = repoRelative(base, path.join(realpathSync(head), ...tail));
+    return real !== null && isNote(real);
+  } catch {
+    return false;
+  }
+}
+
+const isAgentConfigPath = (rel) =>
+  (/^(\.claude|\.shipline)(\/|$)/i.test(rel) && !/^\.claude\/worktrees(\/|$)/i.test(rel)) || /^(CLAUDE\.md|\.mcp\.json)$/i.test(rel);
+
+// The guardrails for one tool call: { deny, ask } (the first reason of each, or null), each { text, kind, id }. A rail set to
+// `off` is skipped.
+export function railDecisions(input, root, cfg) {
+  const tool = String(input.tool_name || '');
+  const ti = input.tool_input || {};
+  const ctx = makeMatchCtx(root, input.cwd || root, cfg);
+  ctx.commandText = tool === 'Bash' ? ti.command : '';
+  const denies = [];
+  const asks = [];
+  // soft: a finding that always asks, even for a rail set to deny (env consumers, `.env.<name>` reads).
+  const raise = (id, what, soft = false) => (cfg.rails[id] === 'deny' && !soft ? denies : asks).push({ text: railReason(id, what, soft ? 'ask' : cfg.rails[id]), kind: 'rail', id });
+  const on = (id) => cfg.rails[id] !== 'off';
+  const protectedPath = (rel) => {
+    if (isAgentConfigPath(rel)) {
+      if (on('agent_config') && !isAgentNote(root, rel)) raise('agent_config', `${rel} is Claude Code or Shipline configuration`);
+    } else if (cfg.protected_paths.some((g) => globMatches(g, rel) || globMatches(g, `${rel}/`))) {
+      const g = cfg.protected_paths.find((x) => globMatches(x, rel) || globMatches(x, `${rel}/`));
+      asks.push({ text: `Shipline: ${rel} is protected in this repo (protected_paths in .shipline/config.yml)`, kind: 'protected', id: g });
+    }
+  };
+
+  if (FILE_TOOLS.has(tool)) {
+    const p = ti.file_path || ti.notebook_path;
+    if (typeof p === 'string' && p) {
+      const rel = repoRelative(root, resolveTarget(ctx, null, p));
+      if (rel !== null) protectedPath(rel);
+    }
+  } else if (tool === 'Read') {
+    const p = ti.file_path;
+    const tier = typeof p === 'string' && p ? credentialTier(p, ctx, null) : null;
+    if (on('read_credentials') && tier) raise('read_credentials', `${p} holds credentials`, tier === 'ask');
+  } else if (tool === 'Grep') {
+    // Searching a credential file prints its lines: Grep goes through the same rail as Read.
+    if (on('read_credentials')) {
+      const tier = typeof ti.path === 'string' && ti.path ? credentialTier(ti.path, ctx, null) : null;
+      if (tier) raise('read_credentials', `${ti.path} holds credentials`, tier === 'ask');
+      else if (typeof ti.glob === 'string' && globNamesCredential(ti.glob)) raise('read_credentials', `the glob ${ti.glob} names credential files`, true);
+    }
+  } else if (tool === 'Bash' && typeof ti.command === 'string') {
+    const parts = parseCommand(ti.command);
+    for (const id of RAIL_IDS) {
+      if (!on(id)) continue;
+      if (id === 'install_packages') {
+        // One reason for the whole command, listing every package a chain fetches.
+        const what = matchInstallPackages(parts, ctx);
+        if (what) raise(id, what);
+        continue;
+      }
+      for (const part of parts) {
+        const hit = matchRailTier(part, id, ctx);
+        if (hit) {
+          raise(id, hit.what, hit.ask);
+          break;
+        }
+      }
+    }
+    for (const t of bashWriteTargets(parts, ctx)) if (!path.isAbsolute(t)) protectedPath(t);
+  }
+  return { deny: denies[0] || null, ask: asks[0] || null };
+}
+
+// What the guardrails say about one Bash command: { decision: 'allow' | 'deny' | 'ask', reason, kind, id }. `ctx` is the
+// context makeMatchCtx(root, cwd, cfg) builds. The store's progress files and the recorder are denied; then the rails
+// and protected paths (a rail set to deny is `deny`, an ask is `ask`).
+export function bashDecision(command, ctx) {
+  if (bashReachesProgress(command, storeDir(ctx.root))) return { decision: 'deny', reason: STORE_DENY, kind: 'store', id: 'store' };
+  const d = railDecisions({ tool_name: 'Bash', tool_input: { command }, cwd: ctx.cwd }, ctx.root, ctx.cfg);
+  if (d.deny) return { decision: 'deny', reason: d.deny.text, kind: d.deny.kind, id: d.deny.id };
+  if (d.ask) return { decision: 'ask', reason: d.ask.text, kind: d.ask.kind, id: d.ask.id };
+  return { decision: 'allow', reason: '', kind: null, id: null };
 }
 
 // ---------- scope check (`stage.mjs check`) ----------

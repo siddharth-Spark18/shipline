@@ -27,6 +27,9 @@ export const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 // A GET waits this long for a refresh, then answers with what is indexed so far (a cold index of hundreds of MB finishes
 // in the background; the page shows the progress and refetches on the SSE `usage` event).
 export const REFRESH_WAIT_MS = 1500;
+// A page's GET doesn't scan the session files again this soon after a scan. Without it, a chat that is writing its session file
+// keeps every open page in a loop: the scan finds a change, the `usage` event makes the page refetch, the refetch scans.
+export const REUSE_MS = 5000;
 
 const ID = /^[A-Za-z0-9._-]{1,200}$/; // repo ids, task slugs and session ids
 const AGENT_ID = /^[A-Za-z0-9_-]+$/;
@@ -93,7 +96,7 @@ function parseQuery(url) {
   return { range, group, filters };
 }
 
-// app: the server (hub). opts (tests): refreshWaitMs, intervalMs. -> { routes, start, stop, index, tick }.
+// app: the server (hub). opts (tests): refreshWaitMs, intervalMs, reuseMs. -> { routes, start, stop, index, tick }.
 export function createUsage(app, opts = {}) {
   const hub = app.hub;
   const index = createUsageIndex({
@@ -107,12 +110,36 @@ export function createUsage(app, opts = {}) {
   });
   let timer = null;
   let stopped = false;
+  let scannedAt = -Infinity; // when the last scan ended (monotonic ms)
+  let later = null; // the scan a skipped GET left for the end of the reuse time
 
   const buildPrep = () => prepare({ repos: listRepos(), sessions: loadAll() });
 
+  async function scan() {
+    try {
+      await index.refresh();
+    } catch (e) {
+      log('usage-refresh-error', { message: e && e.message });
+    }
+    scannedAt = performance.now();
+  }
+
+  // For the pages: as `refreshed`, but right after a scan it answers from the index and scans once when the reuse time is over,
+  // so what was written in between still arrives (that scan sends the `usage` event if it finds something).
+  async function fresh() {
+    const left = scannedAt + (opts.reuseMs ?? REUSE_MS) - performance.now();
+    if (left <= 0 || index.running()) return refreshed();
+    if (later || stopped) return;
+    later = setTimeout(() => {
+      later = null;
+      void tick();
+    }, left);
+    later.unref();
+  }
+
   // Refreshes the index (one refresh shared by everyone who asks) and waits for it, but not past `refreshWaitMs`.
   async function refreshed() {
-    const p = index.refresh().catch((e) => log('usage-refresh-error', { message: e && e.message }));
+    const p = scan();
     await Promise.race([
       p,
       new Promise((r) => setTimeout(r, opts.refreshWaitMs ?? REFRESH_WAIT_MS).unref()),
@@ -120,12 +147,7 @@ export function createUsage(app, opts = {}) {
   }
 
   async function tick() {
-    if (stopped) return;
-    try {
-      await index.refresh();
-    } catch (e) {
-      log('usage-refresh-error', { message: e && e.message });
-    }
+    if (!stopped) await scan();
   }
 
   const requireRepo = (prep, repoId) => {
@@ -141,7 +163,7 @@ export function createUsage(app, opts = {}) {
       path: '/api/usage',
       async handler({ url }) {
         const q = parseQuery(url);
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireFilterRepo(prep, q.filters);
         return {
@@ -158,7 +180,7 @@ export function createUsage(app, opts = {}) {
       async handler({ url }) {
         const repoId = mainIdOf(idParam(url, 'repoId'));
         const slug = idParam(url, 'slug');
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireRepo(prep, repoId);
         const chats = chatIndex([prep.repos.get(repoId)]);
@@ -177,7 +199,7 @@ export function createUsage(app, opts = {}) {
         const slug = idParam(url, 'slug');
         const step = url.searchParams.get('step') || '';
         if (!step || step.length > 200) throw bad('step is required');
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireRepo(prep, repoId);
         if (!prep.repos.get(repoId).tasks.some((t) => t.slug === slug))
@@ -191,7 +213,7 @@ export function createUsage(app, opts = {}) {
       async handler({ url }) {
         const repoId = mainIdOf(idParam(url, 'repoId'));
         const sessionId = idParam(url, 'sessionId');
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireRepo(prep, repoId);
         const out = sessionSummary(prep, repoId, sessionId);
@@ -205,7 +227,7 @@ export function createUsage(app, opts = {}) {
       async handler({ url }) {
         const repoId = mainIdOf(idParam(url, 'repoId'));
         const sessionId = idParam(url, 'sessionId');
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireRepo(prep, repoId);
         const out = sessionEntries(prep, repoId, sessionId);
@@ -221,7 +243,7 @@ export function createUsage(app, opts = {}) {
         const sessionId = idParam(url, 'sessionId');
         const agentId = url.searchParams.get('agentId') || '';
         if (!AGENT_ID.test(agentId)) throw bad('agentId is not valid');
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireRepo(prep, repoId);
         const out = subagentEntries(prep, repoId, sessionId, agentId);
@@ -234,7 +256,7 @@ export function createUsage(app, opts = {}) {
       path: '/api/usage/export.csv',
       async handler({ url, res }) {
         const q = parseQuery(url);
-        await refreshed();
+        await fresh();
         const prep = buildPrep();
         requireFilterRepo(prep, q.filters);
         const text = csvOf(explore(prep, q));
@@ -273,6 +295,8 @@ export function createUsage(app, opts = {}) {
       stopped = true;
       clearInterval(timer);
       timer = null;
+      clearTimeout(later);
+      later = null;
     },
     tick,
   };

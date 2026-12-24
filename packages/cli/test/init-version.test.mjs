@@ -33,10 +33,13 @@ describe('init writes VERSION', () => {
     // init installs the agents of the standard path; wireframe-proposer only with a detected UI (none here).
     const excluded = ['.claude/agents/wireframe-proposer.md'];
     assert.deepEqual(v.excluded, excluded, 'with no UI, wireframe-proposer is left out');
+    // The nine other agents are installed and hashed (plan 4 of 4.2.0: stage.mjs tells a team's own or edited agent from Shipline's by these).
+    for (const a of ['planner', 'researcher', 'debugger', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer'])
+      assert.match(v.files[`.claude/agents/${a}.md`], /^[0-9a-f]{64}$/, a);
     assert.equal(v.package, PACKAGE_VERSION);
     assert.equal(v.interface, INTERFACE);
     assert.equal(INTERFACE, 3);
-    assert.equal(PACKAGE_VERSION, '4.1.0');
+    assert.equal(PACKAGE_VERSION, '4.2.0');
     assert.deepEqual(readRepoVersion(dir), { package: PACKAGE_VERSION, interface: INTERFACE, files: v.files, excluded });
   });
 
@@ -69,7 +72,7 @@ describe('init writes VERSION', () => {
     writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls:*)', 'Read(~/.shipline/**)'] } }));
     assert.equal(runInit(dir).code, 0);
     const s = JSON.parse(readFileSync(path.join(dir, '.claude', 'settings.json'), 'utf8'));
-    assert.deepEqual(s.permissions.allow, ['Bash(ls:*)', 'Read(~/.shipline/**)', 'Edit(~/.shipline/**)', 'Bash(node .shipline/bin/stage.mjs:*)']);
+    assert.deepEqual(s.permissions.allow, ['Bash(ls:*)', 'Read(~/.shipline/**)', 'Edit(~/.shipline/**)', 'Bash(node .shipline/bin/stage.mjs:*)', 'Bash(node .shipline/bin/qa-run.mjs:*)']);
     assert.ok(s.hooks.PreToolUse.some((e) => JSON.stringify(e).includes('.shipline/bin/run-hook.mjs')));
   });
 
@@ -126,14 +129,14 @@ describe('init writes VERSION', () => {
     assert.ok(!/npx shipline/.test(r.stdout));
   });
 
-  test('init on an initialized repo points at `npx @forgeyard/shipline@latest upgrade`', () => {
+  test("init on an initialized repo points at the app's Update workflow", () => {
     const dir = fresh();
     assert.equal(runInit(dir).code, 0);
     const r = runInit(dir);
     assert.equal(r.code, 0);
     assert.match(r.stdout, /already set up/);
     assert.match(r.stdout, /already set up in .* \(version \S+\)\./);
-    assert.match(r.stdout, /npx @forgeyard\/shipline@latest upgrade/);
+    assert.match(r.stdout, /To update it, use the Shipline desktop app \(All projects, the repo's ⋯ menu, Update workflow…\)\./);
   });
 
   test('--dry-run lists VERSION and writes nothing', () => {
@@ -252,7 +255,7 @@ describe('compareInterface', () => {
     }
     assert.equal(
       preOneMessage({ package: '0.14.0' }),
-      'This repo was set up with a pre-1.0 Shipline (0.14.0). Run `npx @forgeyard/shipline uninstall --yes` then `init`; task data in ~/.shipline is kept.',
+      'This repo was set up with a pre-1.0 Shipline (0.14.0). Choose Update workflow… on All projects in the Shipline app; task data in ~/.shipline is kept.',
     );
     assert.match(preOneMessage({ legacy: true, interface: 1 }), /pre-1\.0 Shipline \(unknown version\)/);
   });

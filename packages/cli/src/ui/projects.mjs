@@ -25,6 +25,7 @@ import {
   findMachineRepo,
   isDirectory,
   machineChatFlags,
+  chatSettings,
   machinePaths,
   readMachineRepos,
   refreshMachineData,
@@ -34,6 +35,7 @@ import {
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { createChats } from './chat.mjs';
+import { createFreshChat } from './fresh-chat.mjs';
 import { stop as stopDevServer, stopForRoot as stopDevServersIn } from './dev-server.mjs';
 import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
 import {
@@ -266,17 +268,19 @@ export function createProjects(app) {
       // 'repo' (Shipline committed in the repo), 'machine' (the desktop app's setup; nothing in the repo) or 'scratch' (a chat
       // without a folder).
       projectMode: 'repo',
-      // The machine setup a chat is started with (claude.mjs buildArgs), or null for a committed repo.
-      machineFlags: () =>
-        ctx.projectMode === MACHINE
-          ? ctx.worktreeOf
-            ? // A worktree has no .claude/settings.local.json (untracked, so it stays in the main checkout): the hooks
-              // always come from --settings here, whatever the terminal toggle says.
-              { ...machineChatFlags(ctx.root), settings: machinePaths().settings }
-            : machineChatFlags(ctx.root)
-          : ctx.projectMode === SCRATCH
-            ? scratchChatFlags()
-            : null,
+      // The machine setup a chat is started with (claude.mjs buildArgs), or null for a committed repo. `chatId`: for a machine
+      // project, the chat's own settings file when it has personal skills to read (machine.mjs chatSettings), else the shared one.
+      machineFlags: (chatId) => {
+        if (ctx.projectMode === SCRATCH) return scratchChatFlags();
+        if (ctx.projectMode !== MACHINE) return null;
+        // A worktree has no .claude/settings.local.json (untracked, so it stays in the main checkout): the hooks
+        // always come from --settings here, whatever the terminal toggle says.
+        const flags = ctx.worktreeOf
+          ? { ...machineChatFlags(ctx.root), settings: machinePaths().settings }
+          : machineChatFlags(ctx.root);
+        const own = chatSettings(ctx.root, chatId, { full: Boolean(ctx.worktreeOf) });
+        return own ? { ...flags, settings: own } : flags;
+      },
       install: null,
       repo: null,
       group: null,
@@ -418,6 +422,7 @@ export function createProjects(app) {
       ctx.log('version', { repo: repo.version, ui: INTERFACE, state: repo.state });
       ctx.prompts = createPrompts(ctx);
       ctx.chats = createChats(ctx);
+      ctx.freshChat = createFreshChat(ctx);
       ctx.tickets = createTickets(ctx);
       ctx.pr = createPr(ctx);
       ctx.prWatch = createPrWatch(ctx);
@@ -1108,11 +1113,46 @@ export function createProjects(app) {
           title: v.title,
           type: v.type,
           branch: v.branch,
-          steps: v.steps.map((s) => ({ id: s.id, name: s.name, status: s.status })),
+          ticket: v.key ?? null,
+          steps: v.steps.map((s) => ({
+            id: s.id,
+            name: s.name,
+            status: s.status,
+            ...(s.custom ? { custom: true } : {}),
+          })),
         };
       });
     } catch {
       return [];
+    }
+  }
+
+  // The most recently active chat bound to a task: `chats` are the project's sessions (one store shared by its
+  // worktrees), so a worktree chat counts and a chat of a removed worktree does not. Null when none.
+  function latestChatOf(chats, known, dir) {
+    let best = null;
+    for (const c of chats) {
+      if (c.task_dir !== dir) continue;
+      if (c.worktree_id && !known.has(c.worktree_id)) continue;
+      const at = String(c.last_active || c.created || '');
+      if (!best || at > best.at) best = { id: c.id, at };
+    }
+    return best ? best.id : null;
+  }
+
+  // The unfinished task a waiting chat is on, as { repoId, slug, stepName }, from the chat's current task_dir.
+  // `repoId` is the main project's. Null for a chat without a task, a finished, abandoned or missing task.
+  function waitingTaskOf(root, mainId, chat) {
+    if (!chat || !chat.task_dir) return null;
+    try {
+      const t = readTask(root, chat.task_dir);
+      if (!t || t.legacy || t.manifest.complete || t.manifest.abandoned) return null;
+      const v = makeTaskView({ repo: { root } })(t);
+      const cur = v.steps.find((s) => s.status === 'current');
+      if (!cur) return null;
+      return { repoId: mainId, slug: v.slug, stepName: cur.name };
+    } catch {
+      return null;
     }
   }
 
@@ -1358,14 +1398,15 @@ export function createProjects(app) {
       const ctx = contexts.get(w.id);
       const main = w.worktreeOf && all.find((m) => m.id === w.worktreeOf);
       if (!main || !ctx || ctx.mode !== 'repo') continue;
-      const titles = new Map(listChats(w.root).map((c) => [c.id, c.title]));
+      const chatsOf = new Map(listChats(w.root).map((c) => [c.id, c]));
       for (const x of ctx.waitingInfo().items)
         needsYou.push({
           repoId: w.id,
           repoName: main.name,
           chatId: x.chatId,
-          title: titles.get(x.chatId) ?? 'Chat',
+          title: chatsOf.get(x.chatId)?.title ?? 'Chat',
           reason: x.reason,
+          task: waitingTaskOf(w.root, main.id, chatsOf.get(x.chatId)),
         });
     }
     for (const p of list0) {
@@ -1380,27 +1421,36 @@ export function createProjects(app) {
       };
       projects.push(card);
       if (p.state === 'install' || p.state === 'missing') continue;
-      const titles = new Map();
+      let chats = [];
       try {
-        for (const c of listChats(p.root)) titles.set(c.id, c.title);
+        chats = listChats(p.root);
       } catch {
         // No chats.
       }
+      const chatsOf = new Map(chats.map((c) => [c.id, c]));
       if (ctx && ctx.mode === 'repo') {
         for (const w of ctx.waitingInfo().items) {
           needsYou.push({
             repoId: p.id,
             repoName: p.name,
             chatId: w.chatId,
-            title: titles.get(w.chatId) ?? 'Chat',
+            title: chatsOf.get(w.chatId)?.title ?? 'Chat',
             reason: w.reason,
+            task: waitingTaskOf(p.root, p.id, chatsOf.get(w.chatId)),
           });
         }
       }
       if (p.state === 'ok') {
         const open = await openTasksOf({ root: p.root }, ctx);
+        const known = new Set(all.map((e) => e.id));
         card.unfinished = open.length;
-        for (const t of open) tasks.push({ repoId: p.id, repoName: p.name, ...t });
+        for (const t of open)
+          tasks.push({
+            repoId: p.id,
+            repoName: p.name,
+            ...t,
+            chatId: latestChatOf(chats, known, t.dir),
+          });
       }
     }
     return {
@@ -1621,7 +1671,8 @@ export function createProjects(app) {
       await stopDevServer(chatId).catch(() => {});
     }
     removeChat(main.root, chatId);
-    deleteTranscript(sessionRoot, chatId);
+    // An imported session (4.3.0) belongs to Claude Code, not to Shipline: it stays, also when a later version made the entry.
+    if (!chat.imported) deleteTranscript(sessionRoot, chatId);
     removeChatFiles(chatId);
     ctx.forgetUsageLimit(chatId);
     ctx.removeBanner(`lost-task:${chatId}`);

@@ -1,9 +1,18 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { cn } from '@/lib/cn';
 import {
   ArrowLeftIcon,
   BellIcon,
   CodeIcon,
+  FolderIcon,
   FolderPlusIcon,
   GitBranchIcon,
   GitPullRequestIcon,
@@ -77,40 +86,84 @@ const EDITOR_NAMES: Record<EditorId, string> = {
 
 const CHIP =
   'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-md border bg-card px-2 text-xs whitespace-nowrap';
+/** Line 2's quiet text: muted, no box; links and buttons underline on hover and keep a focus ring. */
+const META =
+  'inline-flex shrink-0 items-center gap-1 text-xs whitespace-nowrap text-muted-foreground';
+const META_LINK =
+  'rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none';
 
-/** The phone's chat header: back to the Chats tab, a title with an optional second line, and the actions. */
+/** The dot between two items of line 2. */
+const Dot = () => (
+  <span aria-hidden className="shrink-0 text-xs text-muted-foreground/60">
+    {'·'}
+  </span>
+);
+
+/** The items that exist, with a dot between each two. */
+function Dotted({ items }: { items: { key: string; node: ReactNode; shrink?: number }[] }) {
+  return (
+    <>
+      {items.map((it, i) => (
+        <span
+          key={it.key}
+          className={cn('flex min-w-0 items-center gap-1.5', it.shrink ? '' : 'shrink-0')}
+          style={it.shrink ? { flexShrink: it.shrink } : undefined}
+        >
+          {i > 0 && <Dot />}
+          {it.node}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** The header's width, kept current with a ResizeObserver (0 until measured). */
+function useWidth(ref: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return width;
+}
+
+/** Under this header width (the panel can narrow the chat) the cost and the ticket leave line 2 and Live review is an icon. */
+const NARROW_HEADER = 720;
+
+/**
+ * The phone's chat header, two lines. Line 1: back to the Chats tab, the title (a button when `onTitle` is set: the chat's
+ * details sheet) and the actions in `children`. Line 2 (`second`): the project and branch, the step, the time and the pill.
+ */
 export function MobileHeader({
   onBack,
   title,
-  subtitle,
-  projectLine,
-  onProject,
   onTitle,
-  trail,
+  second,
   children,
 }: {
   onBack?: () => void;
   title: string;
   /** Makes the title a button (the chat's details sheet). */
   onTitle?: () => void;
-  subtitle?: string;
-  /** The chat's project and branch; tapping it opens that project's Setup (Settings in the desktop app). */
-  projectLine?: string;
-  onProject?: () => void;
-  trail?: ReactNode;
+  second?: ReactNode;
   children?: ReactNode;
 }) {
   return (
-    <div className="flex shrink-0 items-center gap-1 border-b px-1 py-1">
-      <IconButton
-        size="icon"
-        className="size-11 shrink-0"
-        label="Back to chats"
-        icon={<ArrowLeftIcon />}
-        onClick={onBack}
-      />
-      <div className="min-w-0 flex-1 leading-tight">
-        <h2 className="truncate text-sm font-semibold">
+    <div className="flex shrink-0 flex-col border-b">
+      <div className="flex items-center gap-1 px-1 pt-1">
+        <IconButton
+          size="icon"
+          className="size-11 shrink-0"
+          label="Back to chats"
+          icon={<ArrowLeftIcon />}
+          onClick={onBack}
+        />
+        <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold">
           {onTitle ? (
             <button
               type="button"
@@ -124,23 +177,9 @@ export function MobileHeader({
             title
           )}
         </h2>
-        {(subtitle || projectLine) && (
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            {projectLine && (
-              <button
-                type="button"
-                className="min-w-0 shrink truncate underline-offset-2 active:underline"
-                onClick={onProject}
-              >
-                {projectLine}
-              </button>
-            )}
-            {subtitle && <span className="truncate">{subtitle}</span>}
-            {trail}
-          </div>
-        )}
+        {children}
       </div>
-      {children}
+      {second && <div className="flex h-8 items-center gap-2 pr-3 pl-[52px]">{second}</div>}
     </div>
   );
 }
@@ -267,26 +306,9 @@ export function RenameDialog({
   );
 }
 
-/** The header's "Make this a project" button (a chat without a folder). */
-function MakeProjectButton({
-  onClick,
-  disabled,
-  mobile,
-}: {
-  onClick?: () => void;
-  disabled?: boolean;
-  mobile?: boolean;
-}) {
-  return mobile ? (
-    <IconButton
-      size="icon"
-      className="size-11 shrink-0"
-      label="Make this a project"
-      icon={<FolderPlusIcon />}
-      disabled={disabled}
-      onClick={onClick}
-    />
-  ) : (
+/** The header's "Make this a project" button (a chat without a folder; on the phone it is in the … menu). */
+function MakeProjectButton({ onClick, disabled }: { onClick?: () => void; disabled?: boolean }) {
+  return (
     <Button
       variant="outline"
       size="sm"
@@ -311,10 +333,15 @@ function MoreMenu({
   onCommitWorkflow,
   onRename,
   onDelete,
+  onMakeProject,
+  makeProjectDisabled,
   mobile,
 }: Pick<TopBarProps, 'ended' | 'onEndChat' | 'reviewHref' | 'onCommitWorkflow' | 'onDelete'> & {
   /** Opens the rename dialog (hidden when the page can't rename). */
   onRename?: () => void;
+  /** Phone, chat without a folder: "Make this a project" (the desktop header has its own button). */
+  onMakeProject?: () => void;
+  makeProjectDisabled?: boolean;
   mobile?: boolean;
 }) {
   return (
@@ -333,6 +360,12 @@ function MoreMenu({
               <MessagesSquareIcon />
               Live review
             </a>
+          </DropdownMenuItem>
+        )}
+        {mobile && onMakeProject && (
+          <DropdownMenuItem disabled={makeProjectDisabled} onSelect={onMakeProject}>
+            <FolderPlusIcon />
+            Make this a project
           </DropdownMenuItem>
         )}
         {onCommitWorkflow && (
@@ -442,7 +475,7 @@ function SessionTimeChip({
   const end = busy ? now : Math.max(Number.isNaN(saved) ? start : saved, endedHere ?? 0);
   return (
     <span
-      className={cn(CHIP, 'text-muted-foreground tabular-nums')}
+      className={cn(META, 'tabular-nums')}
       role="timer"
       aria-live="off"
       title={busy ? 'Working · session time' : 'Session time'}
@@ -486,9 +519,12 @@ function SessionCostChip({
       <TooltipTrigger asChild>
         <a
           href={usageSessionHash(repoId, chatId)}
-          className={cn(CHIP, 'text-muted-foreground tabular-nums hover:bg-muted')}
+          className={cn(META, META_LINK, 'tabular-nums')}
           aria-label={`Session cost ${fmtCost(t.costUsd)}. Open usage`}
         >
+          <span aria-hidden className="inline-block text-muted-foreground/60 no-underline">
+            {'·'}
+          </span>
           {fmtCost(t.costUsd)}
         </a>
       </TooltipTrigger>
@@ -517,18 +553,36 @@ function PanelPill({
     <Button
       variant="secondary"
       size="xs"
-      className={cn('shrink-0', mobile && 'min-h-11')}
+      className="shrink-0"
+      aria-label={mobile ? `${pill.label}: view` : undefined}
       onClick={onOpen}
     >
-      {pill.label}: view
+      {mobile ? pill.label.replace(/ to review$/, '') : `${pill.label}: view`}
     </Button>
   );
 }
 
+/** The step as a filled chip: the one status to notice. */
+function StepChip({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        CHIP,
+        'border-transparent bg-accent text-accent-foreground hover:bg-accent/80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+      )}
+      title="Show the task"
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  );
+}
+
 /**
- * The phone's chat header: the title with the project line, the step chip (it opens the card), "Ended", and the
- * … menu and card toggle. The ticket, branch and pull request are left out; End chat and the notification settings are
- * in the … menu.
+ * The phone's chat header, two lines. Line 1: back, the title, the … menu and the panel button. Line 2: the project and branch
+ * (cut with an ellipsis), the step, the time or "Ended", and the pill. "Make this a project" is in the … menu. The ticket, pull
+ * request and cost are in the details sheet (tap the title).
  */
 export function ChatTopBarMobile(props: TopBarProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -546,28 +600,32 @@ export function ChatTopBarMobile(props: TopBarProps) {
         onBack={props.onBack}
         title={props.title || 'Chat'}
         onTitle={props.details ? () => setDetailsOpen(true) : undefined}
-        projectLine={projectLine}
-        onProject={
-          props.project && !props.scratch
-            ? () => props.onOpenProject?.(props.project!.id)
-            : undefined
+        second={
+          <>
+            {projectLine && (
+              <button
+                type="button"
+                className={cn(
+                  'min-w-[3.5rem] flex-1 truncate text-left text-xs text-muted-foreground active:underline',
+                  META_LINK,
+                )}
+                onClick={() => props.project && props.onOpenProject?.(props.project.id)}
+              >
+                {projectLine}
+              </button>
+            )}
+            {!projectLine && <span className="flex-1" />}
+            {label && <StepChip label={label} onClick={props.onOpenTask} />}
+            <SessionTimeChip
+              created={props.created}
+              lastTurnAt={props.lastTurnAt}
+              busy={props.busy && !props.ended}
+            />
+            {props.ended && <span className={META}>Ended</span>}
+            <PanelPill pill={props.pill} onOpen={props.onOpenPill} mobile />
+          </>
         }
       >
-        {label && (
-          <button
-            type="button"
-            className="inline-flex h-7 shrink-0 items-center rounded-md bg-accent px-2 text-xs text-accent-foreground"
-            onClick={props.onOpenTask}
-          >
-            {label}
-          </button>
-        )}
-        <SessionTimeChip
-          created={props.created}
-          lastTurnAt={props.lastTurnAt}
-          busy={props.busy && !props.ended}
-        />
-        {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
         <MoreMenu
           ended={props.ended}
           onEndChat={props.onEndChat}
@@ -575,16 +633,10 @@ export function ChatTopBarMobile(props: TopBarProps) {
           onCommitWorkflow={props.onCommitWorkflow}
           onRename={props.onRename ? () => setRenaming(true) : undefined}
           onDelete={props.onDelete}
+          onMakeProject={props.scratch ? props.onMakeProject : undefined}
+          makeProjectDisabled={props.makeProjectDisabled}
           mobile
         />
-        <PanelPill pill={props.pill} onOpen={props.onOpenPill} mobile />
-        {props.scratch && (
-          <MakeProjectButton
-            mobile
-            onClick={props.onMakeProject}
-            disabled={props.makeProjectDisabled}
-          />
-        )}
         {props.panelAvailable && (
           <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} mobile />
         )}
@@ -614,107 +666,155 @@ export function ChatTopBarMobile(props: TopBarProps) {
   );
 }
 
+/** The one sidebar button, at the header's far left (the same place as on the other pages). */
+function SidebarButton() {
+  const { state, toggleSidebar, isMobile, openMobile } = useSidebar();
+  const open = isMobile ? openMobile : state === 'expanded';
+  return (
+    <IconButton
+      label={open ? 'Hide sidebar' : 'Show sidebar'}
+      aria-expanded={open}
+      data-sidebar="trigger"
+      icon={<PanelLeftIcon />}
+      onClick={toggleSidebar}
+    />
+  );
+}
+
 /**
- * The chat's one-row top bar. Left, read as one heading: the title, the project as a chip (opens its Setup / Settings), the
- * ticket chip (links to Jira when the site is known), the step chip and "Ended". Right: the session time ("2h 14m", ticking with
- * a spinner while Claude works), the session cost, the context ring, the branch, the pull request, "Open in editor" (not on a paired phone), Live review, the … menu, the panel
- * toggle (a chat without a folder has none until it has a subagent) and the sidebar toggle.
+ * The chat's two-line top bar. Line 1: the sidebar button, the title (alone, with all the free width), the pill, "Make this a
+ * project", Live review, Open in editor, the … menu and the panel button. Line 2, starting under the title: the project, branch,
+ * pull request, ticket and "Ended" on the left; the step, the session time, the cost and the context ring on the right. Line 2 is
+ * quiet text; only the step is a chip. When the header is short of room line 2 cuts the branch, then the project; under 720px the
+ * cost and the ticket leave it (they stay in the session details) and Live review is an icon.
  */
 export function ChatTopBar(props: TopBarProps) {
-  const { toggleSidebar } = useSidebar();
+  const { state, isMobile } = useSidebar();
   const [renaming, setRenaming] = useState(false);
+  const header = useRef<HTMLElement>(null);
+  const width = useWidth(header);
+  const narrow = width > 0 && width < NARROW_HEADER;
   const { task, project } = props;
   const label = stepLabel(task);
   const key = task?.key ?? null;
-  const ticket = key ? (
-    props.jiraSite ? (
-      <a
-        href={`${props.jiraSite.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`}
-        target="_blank"
-        rel="noreferrer"
-        className={cn(CHIP, 'font-mono hover:bg-muted')}
-        title={`Open ${key} in Jira`}
-      >
-        <TicketIcon className="size-3 text-muted-foreground" aria-hidden />
-        {key}
-      </a>
-    ) : (
-      <span className={cn(CHIP, 'font-mono')}>
-        <TicketIcon className="size-3 text-muted-foreground" aria-hidden />
-        {key}
-      </span>
-    )
-  ) : null;
   const scratch = Boolean(props.scratch);
-  return (
-    <header className="desktop-drag shrink-0 border-b">
-      <div className="flex h-12 items-center gap-2 px-3">
-        <div className="flex min-w-0 shrink items-center gap-2">
-          <h2 className="min-w-0 truncate text-sm font-semibold" title={props.title}>
-            {props.title || 'Chat'}
-          </h2>
-          {project && !scratch && (
+  // With the sidebar collapsed in the desktop app the header starts under the window's traffic lights.
+  const clearLights = isDesktop() && !isMobile && state === 'collapsed';
+  const busy = props.busy && !props.ended;
+
+  const ticket =
+    key && !narrow ? (
+      props.jiraSite ? (
+        <a
+          href={`${props.jiraSite.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(META, META_LINK, 'font-mono')}
+          title={`Open ${key} in Jira`}
+        >
+          <TicketIcon className="size-3" aria-hidden />
+          {key}
+        </a>
+      ) : (
+        <span className={cn(META, 'font-mono')}>
+          <TicketIcon className="size-3" aria-hidden />
+          {key}
+        </span>
+      )
+    ) : null;
+  const leftItems: ({ key: string; node: ReactNode; shrink?: number } | null)[] = [
+    project && !scratch
+      ? {
+          key: 'project',
+          shrink: 1,
+          node: (
             <button
               type="button"
-              className={cn(CHIP, 'min-w-0 shrink-[2] text-muted-foreground hover:bg-muted')}
+              className={cn(META, META_LINK, 'min-w-0')}
               title={`Open ${isDesktop() ? 'settings' : 'Setup'} for ${project.name}`}
               onClick={() => props.onOpenProject?.(project.id)}
             >
+              <FolderIcon className="size-3 shrink-0" aria-hidden />
               <span className="min-w-0 truncate">{project.name}</span>
             </button>
-          )}
-          {ticket}
-          {label && (
-            <button
-              type="button"
-              className={cn(
-                CHIP,
-                'border-transparent bg-accent text-accent-foreground hover:bg-accent/80',
-              )}
-              title="Show the task"
-              onClick={props.onOpenTask}
+          ),
+        }
+      : null,
+    props.branch
+      ? {
+          key: 'branch',
+          shrink: 4,
+          node: (
+            <span className={cn(META, 'min-w-0')} title={props.branch}>
+              <GitBranchIcon className="size-3 shrink-0" aria-hidden />
+              <span className="min-w-0 truncate">{props.branch}</span>
+            </span>
+          ),
+        }
+      : null,
+    props.pr
+      ? {
+          key: 'pr',
+          node: (
+            <a
+              href={props.pr.url}
+              target="_blank"
+              rel="noreferrer"
+              className={cn(META, META_LINK)}
+              title="Open the pull request"
             >
-              {label}
-            </button>
-          )}
-          {props.ended && <span className="shrink-0 text-xs text-muted-foreground">Ended</span>}
-        </div>
-        <span className="flex-1" />
-        <SessionTimeChip
-          created={props.created}
-          lastTurnAt={props.lastTurnAt}
-          busy={props.busy && !props.ended}
-        />
-        <SessionCostChip
-          repoId={props.usageRepoId ?? null}
-          chatId={props.chatId}
-          busy={props.busy && !props.ended}
-          result={props.result ?? null}
-        />
-        <ChatContextRing
-          chatId={props.chatId}
-          ended={props.ended}
-          busy={props.busy}
-          onCompact={props.onCompact}
-        />
-        {props.branch && (
-          <span className={cn(CHIP, 'max-w-44')} title={props.branch}>
-            <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="min-w-0 truncate">{props.branch}</span>
-          </span>
+              <GitPullRequestIcon className="size-3" aria-hidden />
+              PR #{props.pr.number}
+            </a>
+          ),
+        }
+      : null,
+    ticket ? { key: 'ticket', node: ticket } : null,
+    props.ended ? { key: 'ended', node: <span className={META}>Ended</span> } : null,
+  ];
+  const left = leftItems.filter((x) => x !== null);
+
+  return (
+    <header
+      ref={header}
+      className="desktop-drag shrink-0 border-b pr-4"
+      style={{
+        paddingLeft: clearLights ? 'max(1rem, calc(84px - var(--sidebar-width-icon)))' : '1rem',
+      }}
+    >
+      <div className="flex h-10 items-center gap-2 pt-1">
+        <SidebarButton />
+        <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold" title={props.title}>
+          {props.title || 'Chat'}
+        </h2>
+        <PanelPill pill={props.pill} onOpen={props.onOpenPill} />
+        {scratch && (
+          <MakeProjectButton onClick={props.onMakeProject} disabled={props.makeProjectDisabled} />
         )}
-        {props.pr && (
-          <a
-            href={props.pr.url}
-            target="_blank"
-            rel="noreferrer"
-            className={cn(CHIP, 'hover:bg-muted')}
-            title="Open the pull request"
-          >
-            <GitPullRequestIcon className="size-3 text-muted-foreground" aria-hidden />
-            PR #{props.pr.number}
-          </a>
-        )}
+        {props.reviewHref &&
+          (narrow ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <a href={props.reviewHref} aria-label="Live review">
+                    <MessagesSquareIcon />
+                  </a>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>
+                Live review: ask Claude what happened in this task or chat
+              </TooltipContent>
+            </Tooltip>
+          ) : (
+            <a
+              href={props.reviewHref}
+              className={cn(CHIP, 'hover:bg-muted')}
+              title="Ask Claude what happened in this task or chat"
+            >
+              <MessagesSquareIcon className="size-3 text-muted-foreground" aria-hidden />
+              Live review
+            </a>
+          ))}
         {project && !scratch && isLocalBrowser() && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -730,19 +830,6 @@ export function ChatTopBar(props: TopBarProps) {
             <TooltipContent>Open in {EDITOR_NAMES[props.editor]}</TooltipContent>
           </Tooltip>
         )}
-        {props.reviewHref && (
-          <a
-            href={props.reviewHref}
-            className={cn(CHIP, 'hover:bg-muted')}
-            title="Ask Claude what happened in this task or chat"
-          >
-            <MessagesSquareIcon className="size-3 text-muted-foreground" aria-hidden />
-            Live review
-          </a>
-        )}
-        {scratch && (
-          <MakeProjectButton onClick={props.onMakeProject} disabled={props.makeProjectDisabled} />
-        )}
         <MoreMenu
           ended={props.ended}
           onEndChat={props.onEndChat}
@@ -751,9 +838,32 @@ export function ChatTopBar(props: TopBarProps) {
           onRename={props.onRename ? () => setRenaming(true) : undefined}
           onDelete={props.onDelete}
         />
-        <PanelPill pill={props.pill} onOpen={props.onOpenPill} />
         {props.panelAvailable && <CardToggle open={props.cardOpen} onToggle={props.onToggleCard} />}
-        <IconButton label="Toggle the sidebar" icon={<PanelLeftIcon />} onClick={toggleSidebar} />
+      </div>
+      <div className="flex h-7 items-center gap-3 pl-10">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Dotted items={left} />
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {label && <StepChip label={label} onClick={props.onOpenTask} />}
+          <div className="flex items-center gap-1.5">
+            <SessionTimeChip created={props.created} lastTurnAt={props.lastTurnAt} busy={busy} />
+            {!narrow && (
+              <SessionCostChip
+                repoId={props.usageRepoId ?? null}
+                chatId={props.chatId}
+                busy={busy}
+                result={props.result ?? null}
+              />
+            )}
+          </div>
+          <ChatContextRing
+            chatId={props.chatId}
+            ended={props.ended}
+            busy={props.busy}
+            onCompact={props.onCompact}
+          />
+        </div>
       </div>
       {props.onRename && (
         <RenameDialog

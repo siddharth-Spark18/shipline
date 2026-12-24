@@ -1,4 +1,4 @@
-// `shipline ui`: the local server. Node 20+, no dependencies.
+// The local server (the desktop app runs it in-process; scripts/dev-cli.mjs ui starts it on its own, for tests). Node 20+, no dependencies.
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -13,6 +13,7 @@ import { createLogger, serverLogFile, setDefaultLogger, withLogger } from './log
 import { openBrowser } from './open-browser.mjs';
 import { createProjects } from './projects.mjs';
 import { notInstalled } from './install-routes.mjs';
+import { routes as libraryRoutes } from './library.mjs';
 import { routes as machineRoutes } from './machine-routes.mjs';
 import { createRemote } from './remote.mjs';
 import { routes as remoteRoutes } from './remote-routes.mjs';
@@ -47,7 +48,7 @@ function fail(message) {
   process.exit(1);
 }
 
-const UI_USAGE = `Usage: npx @forgeyard/shipline ui [--dir <path>] [--port <n>] [--no-open] [--remote]
+const UI_USAGE = `Usage: node packages/cli/scripts/dev-cli.mjs ui [--dir <path>] [--port <n>] [--no-open] [--remote]
 
 Local web UI for setup and tasks (Node 20+). One server serves every repo on this machine: when one is already
 running, this opens the folder in it instead of starting another.
@@ -79,15 +80,16 @@ export function parseUiArgs(argv) {
     else if (a === '--remote') remote = true;
     else if (a === '--dir' || a.startsWith('--dir=')) {
       const value = a === '--dir' ? argv[++i] : a.slice('--dir='.length);
-      if (!value) usageError('--dir needs a path (see shipline ui --help)');
+      if (!value) usageError('--dir needs a path (see scripts/dev-cli.mjs ui --help)');
       dir = value;
     } else if (a === '--port' || a.startsWith('--port=')) {
       const value = a === '--port' ? argv[++i] : a.slice('--port='.length);
       if (value === undefined || !/^\d+$/.test(value) || Number(value) > 65535) {
-        usageError('--port needs a number from 0 to 65535 (see shipline ui --help)');
+        usageError('--port needs a number from 0 to 65535 (see scripts/dev-cli.mjs ui --help)');
       }
       port = Number(value);
-    } else if (a.startsWith('-')) usageError(`unknown option ${a} (see shipline ui --help)`);
+    } else if (a.startsWith('-'))
+      usageError(`unknown option ${a} (see scripts/dev-cli.mjs ui --help)`);
     else usageError(`unexpected argument ${a} (use --dir)`);
   }
   return { dir: dir === null ? process.cwd() : path.resolve(dir), port, open, remote };
@@ -164,12 +166,15 @@ function splitRepoPath(pathname) {
 // used, and the URL opens the overview. `dir: undefined` or null is the current folder, as for the CLI.
 // `desktop: true` (the desktop app's server host only) adds the accounts routes and git-init, appends <home>/tools/bin to PATH,
 // writes the node shim when there is no node, and reports committed repos as `managedByCli`.
+// `trash(file)` (the desktop app's server host only): moves a file or folder to the Trash and resolves, or rejects. Without it
+// (the CLI, the dev browser) the library cannot delete: GET /api/machine/agents says `canDelete: false`.
 export async function startServer({
   dir,
   port = 0,
   open = true,
   remote = false,
   desktop = false,
+  trash = null,
 } = {}) {
   const noStartFolder = dir === false;
   if (!noStartFolder && (dir === undefined || dir === null)) dir = process.cwd();
@@ -204,13 +209,14 @@ export async function startServer({
     hub,
     uiVersion: UI_VERSION,
     desktop: Boolean(desktop),
+    trash: typeof trash === 'function' ? trash : null,
     port: null,
     auth: null,
     remote: null,
     projects: null,
     serverLogger,
     log: (event, data) => serverLogger.log(event, data),
-    // The key a later `shipline ui` run shows to the handoff routes (it is also in server.json, mode 0600).
+    // The key a later `dev-cli.mjs ui` run shows to the handoff routes (it is also in server.json, mode 0600).
     serverKey: crypto.randomBytes(32).toString('hex'),
     table: [],
   };
@@ -329,6 +335,7 @@ export async function startServer({
   app.table = [
     ...app.projects.routes(),
     ...machineRoutes(app),
+    ...libraryRoutes(app),
     ...worktreeRoutes(app),
     ...remoteRoutes(app),
     ...(desktop ? accountsRoutes(app) : []),
@@ -360,7 +367,7 @@ export async function startServer({
       startedAt: new Date().toISOString(),
     });
   } catch (e) {
-    // The server works without it; a later `shipline ui` just can't find it to hand over.
+    // The server works without it; a later `dev-cli.mjs ui` just can't find it to hand over.
     console.error(
       `shipline: could not write ${recordFile} (${e.message}); other terminals will start their own UI.`,
     );
@@ -381,6 +388,8 @@ export async function startServer({
   // The running accounts job (a download, an installer, a sign-in) is stopped with the server.
   closers.push({ name: 'accounts', close: () => app.accounts && app.accounts.stop() });
   closers.push({ name: 'watch', close: () => app.projects.closeWatches() });
+  // A draft being written (library.mjs) is stopped with the server.
+  closers.push({ name: 'library', close: () => app.library && app.library.stop() });
   closers.push({
     name: 'http',
     close: () =>

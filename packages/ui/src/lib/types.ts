@@ -154,6 +154,8 @@ export interface Overview {
     chatId: string;
     title: string;
     reason: WaitingReason;
+    /** The unfinished task the chat is on (the main project's id); null without one. Missing from an older server. */
+    task?: { repoId: string; slug: string; stepName: string } | null;
   }[];
   /** One card per project: the Project fields plus its health dot. */
   projects: (Project & {
@@ -171,7 +173,11 @@ export interface Overview {
     title: string;
     type: string | null;
     branch: string | null;
-    steps: { id: string; name: string; status: StepStatus }[];
+    /** The ticket key; missing from an older server. */
+    ticket?: string | null;
+    /** The most recently active chat bound to the task; missing from an older server. */
+    chatId?: string | null;
+    steps: { id: string; name: string; status: StepStatus; custom?: boolean }[];
   }[];
   /** Projects whose health dot isn't green. */
   attention: number;
@@ -272,6 +278,63 @@ export interface ConfigModel {
     sensitive_extra?: string[] | null;
     [key: string]: unknown;
   } | null;
+  /** The customizable flow: PR follow-up and the two reviews, agents and skills per step, custom steps (Settings > Workflow > Steps). */
+  steps?: StepsModel | null;
+  [key: string]: unknown;
+}
+
+/** run: always done; ask: Claude asks the developer when the task reaches it; off: not in new tasks. */
+export type StepMode = 'run' | 'ask' | 'off';
+
+/** A model choice of Settings > Workflow > Steps: a family, or `chat` (the family the chat runs on). */
+export type ModelChoice = 'opus' | 'sonnet' | 'haiku' | 'chat';
+
+/** The uses of an agent that have a model of their own (`steps.models` in config.yml). QA has three: writing, matching and running cases. */
+export type ModelKey =
+  | 'plan'
+  | 'research'
+  | 'debug'
+  | 'wireframes'
+  | 'plan_review'
+  | 'qa_write'
+  | 'qa_match'
+  | 'build'
+  | 'docs'
+  | 'qa_run'
+  | 'reviewer'
+  | 'security_review';
+
+/** A custom step of `steps.custom` in config.yml: it goes after one of the four built-in steps before Commit & PR. */
+export interface CustomStep {
+  /** Made once, when the step is first saved; never changed. A temporary id while unsaved. */
+  id: string;
+  name: string;
+  after: 'understand' | 'plan' | 'build' | 'verify';
+  mode: StepMode;
+  agent?: string | null;
+  /** Only with an agent; a missing one leaves it to the agent's own file. */
+  model?: ModelChoice | null;
+}
+
+/** config.yml's `steps:`. */
+export interface StepsModel {
+  plan_review?: StepMode | null;
+  security_review?: StepMode | null;
+  followup?: StepMode | null;
+  /**
+   * Role (plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes) to agent: `shipline:<name>` is
+   * Shipline's, a bare name is the developer's own. `chat` (Plan and Build only): Claude does it in the chat.
+   */
+  agents?: { [role: string]: string | null | undefined } | null;
+  /** Model key to model; a key left out uses Shipline's default (or, for your own agent, the model in its file). */
+  models?: { [key: string]: ModelChoice | null | undefined } | null;
+  /**
+   * Worker to the names of the skills it uses: `understand`, `plan` (Claude's interview), `planner`, `build`, `qa`, `reviewer`,
+   * `plan_review`, `security_review`, `debug`, `docs`, `wireframes`, `pr`, `followup` or a custom step's id. The unreleased key `verify` is
+   * read by the server and never written here.
+   */
+  skills?: { [step: string]: string[] | null | undefined } | null;
+  custom?: CustomStep[] | null;
   [key: string]: unknown;
 }
 
@@ -324,8 +387,84 @@ export interface AllowedRules {
 
 /** GET /api/machine/agents: Shipline's agents and skills (the app's plugin) with a one-line description each. */
 export interface MachineAgents {
-  agents: { name: string; description: string }[];
+  /** Shipline's own agents; `canRead`: it has the Read tool (an agent without it is not given skill files). */
+  agents: { name: string; description: string; tools?: string[] | null; canRead?: boolean }[];
+  /** The model Shipline's own agent of each use runs on when Steps picks none (`opus`, `sonnet` or `haiku`). */
+  modelDefaults: Record<ModelKey, Exclude<ModelChoice, 'chat'>>;
   skills: { name: string; description: string }[];
+  /** The developer's own, from `~/.claude/agents` and `~/.claude/skills`. */
+  personal: { agents: AgentOrSkill[]; skills: AgentOrSkill[] };
+  /** Each registered project's own `.claude/agents` and `.claude/skills` (Shipline's own left out). */
+  projects: { id: string; name: string; agents: AgentOrSkill[]; skills: AgentOrSkill[] }[];
+  /** False outside the desktop app (no Trash): Delete is hidden. */
+  canDelete?: boolean;
+}
+
+export interface AgentOrSkill {
+  name: string;
+  description: string;
+  /** An agent's tool names (null: no `tools:` line, so all tools). */
+  tools?: string[] | null;
+  /** An agent: it has the Read tool, so it can open skill files. */
+  canRead?: boolean;
+  /** The file, or the folder it is in, is a link. */
+  link?: boolean;
+}
+
+/** The kind of an item of the library (`library.mjs`). */
+export type LibraryKind = 'agent' | 'skill';
+/** The groups of the agent form: read = Read, Glob, Grep; edit = Edit, Write; run = Bash; web = WebSearch, WebFetch. */
+export type ToolGroup = 'read' | 'edit' | 'run' | 'web';
+
+/** GET /api/machine/library/item (`scope: shipline` reads Shipline's own agent, for Duplicate). */
+export interface LibraryItem {
+  kind: LibraryKind;
+  description: string;
+  text: string;
+  /** An agent: `editable` false means the tools are set in the file (shown as `text`, left alone). */
+  tools: { editable: boolean; groups: ToolGroup[]; text: string | null } | null;
+  /** An agent: `editable` false means the model is set in the file (shown as `text`, left alone). */
+  model: {
+    editable: boolean;
+    value: 'opus' | 'sonnet' | 'haiku' | null;
+    text: string | null;
+  } | null;
+  file: string | null;
+  realFile: string | null;
+  link: boolean;
+  itemLink: boolean;
+  folderLink: boolean;
+  hash: string;
+}
+
+/** POST /api/machine/library/draft; `errors` are per field (the draft is shown anyway). */
+export interface LibraryDraft {
+  name: string;
+  description: string;
+  text: string;
+  errors?: { name?: string; description?: string; text?: string };
+}
+
+/** PUT /api/machine/library/item (`baseHash: null` creates). `tools` and `model` are left out when the file sets them. */
+export interface LibrarySaveBody {
+  kind: LibraryKind;
+  scope: string;
+  name: string;
+  description: string;
+  text: string;
+  tools?: ToolGroup[];
+  model?: 'opus' | 'sonnet' | 'haiku' | null;
+  baseHash: string | null;
+}
+
+/** DELETE /api/machine/library/item with `dryRun: true`: what a delete would do. */
+export interface LibraryDeletePlan {
+  removedFrom: string[];
+  blocked: string[];
+  link: boolean;
+  itemLink: boolean;
+  movesOriginal: boolean;
+  realFile: string | null;
 }
 
 export interface SetupData {
@@ -395,10 +534,26 @@ export interface SaveResponse {
 export type StepStatus = 'pending' | 'current' | 'done' | 'skipped';
 
 export interface TaskStep {
-  /** understand, explore, plan, build, test, verify, review, pr or followup. */
+  /** One of the six built-in ids, or a custom step's id. */
   id: string;
+  /** The name the task was started with (a custom step's own name). */
   name: string;
   status: StepStatus;
+  /** A step the team added. */
+  custom?: boolean;
+  /** Present for a step set to ask. */
+  mode?: 'ask';
+  /** The agent a custom step uses (a bare name is the developer's own, `shipline:<name>` is Shipline's). */
+  agent?: string;
+  /** The model picked for a custom step's agent, when one was. */
+  model?: ModelChoice;
+  /** The skills picked for the step. */
+  skills?: string[];
+  /**
+   * A built-in step's workers that have skills, in the step's order: `worker` is the settings key, `name` the worker's name ("Claude"
+   * for the chat, else the agent's label or its own name).
+   */
+  workers?: { worker: string; name: string; skills: string[] }[];
   /** The skip reason, for a skipped step. */
   reason?: string;
   /** The document the step leaves in the task folder (brief.md, plan.md, verification.md), or null. */
@@ -454,6 +609,73 @@ export interface TaskChecks {
   } | null;
 }
 
+/** `running`: the case QA is on now (only while the run is alive; it counts as not run). */
+export type TestCaseStatus = 'passed' | 'failed' | 'not-run' | 'running';
+
+/** This run's own progress (`lastRun` of test-cases.json): `interrupted` is a run that was killed before it ended. */
+export interface TestRun {
+  state: 'running' | 'finished' | 'interrupted';
+  total: number;
+  done: number;
+  /** The id of the case QA is on, or null. */
+  current: string | null;
+  passed: number;
+  failed: number;
+  notRun: number;
+}
+
+/** GET .../chats/:id/qa-live/:task: the run, and what the runner last wrote for the live view (null: nothing yet). */
+export interface QaLiveState {
+  run: TestRun | null;
+  live: {
+    /** `starting`: the QA copy of the app is starting. */
+    phase: 'starting' | 'case';
+    caseId: string | null;
+    title: string | null;
+    type: string | null;
+    stepIndex: number;
+    steps: { text: string; ok: boolean | null }[];
+    command: string | null;
+    output: string;
+    /** Grows with each picture; 0: none yet. */
+    frame: number;
+  } | null;
+}
+
+/** One piece of evidence of a test case, recorded by the QA runner. A screenshot's `path` is absolute, inside the task folder. */
+export type TestCaseEvidence =
+  | { kind: 'screenshot'; path: string; caption: string; missing: boolean }
+  | { kind: 'output'; command: string; exit: number | null; output: string }
+  | { kind: 'step'; text: string; ok: boolean; error?: string };
+
+export interface TestCase {
+  id: string;
+  title: string;
+  /** The acceptance criterion or edge case it covers, as written. */
+  criterion: string;
+  type: 'ui' | 'api' | 'cli' | 'unit';
+  expected: string;
+  status: TestCaseStatus;
+  /** Why it failed or didn't run. */
+  reason: string;
+  /** The steps in words. */
+  steps: string[];
+  evidence: TestCaseEvidence[];
+}
+
+/** The task's test-cases.json (QA's cases and the runner's results), `{ error }` when it can't be read, null when there is none. */
+export type TaskTestCases =
+  | {
+      rounds: number;
+      note: string;
+      counts: { passed: number; failed: number; notRun: number };
+      /** The run in progress or the last one; null (or absent in an older workflow) when there is none. */
+      run?: TestRun | null;
+      adjusted: { id: string; field: string; from: string; to: string }[];
+      cases: TestCase[];
+    }
+  | { error: string };
+
 export interface Task {
   /** Task folder: the absolute path of its store folder. Treat it as an opaque id. */
   dir: string;
@@ -464,11 +686,19 @@ export interface Task {
   /** feat, fix, chore, docs or refactor; null for a task from Shipline 2.x. */
   type: string | null;
   branch: string;
-  /** The nine steps in order; empty for a task from Shipline 2.x. */
+  /** The task's own steps in order (the six built-in ones plus custom ones); empty for a task from Shipline 2.x. */
   steps: TaskStep[];
+  /** The plan and security reviews the task started with; null for a task started before they existed. */
+  passes?: {
+    plan_review?: { mode: StepMode; agent?: string };
+    security_review?: { mode: StepMode; agent?: string };
+  } | null;
+  /** The model each use of an agent runs on in this task (null: the agent's own file decides); null for a task from Shipline 2.x. */
+  models?: Record<ModelKey, ModelChoice | null> | null;
   answers: TaskAnswers;
   files: TaskFile[];
   checks: TaskChecks | null;
+  testCases?: TaskTestCases | null;
   /** Set when the task was abandoned (`stage.mjs abandon`) or closed by the 3.0 upgrade; `resume` clears the former. */
   abandoned?: { at: string | null; reason: string } | null;
   /** A task from Shipline 2.x (a workflow task): its old stage list, read-only. */
@@ -499,9 +729,20 @@ export interface Change {
   deletions: number | null;
 }
 
+/** Everything since the branch left its base, committed and uncommitted together; the Changes view's "All changes". */
+export interface BranchChanges {
+  /** The branch it is compared with (the open pull request's base, else the default branch). */
+  base: string;
+  changes: Change[];
+  diffStat: DiffStat;
+}
+
 export interface TasksData {
   tasks: Task[];
+  /** The uncommitted changes. */
   changes: Change[];
+  /** The whole branch against its base; null on the base branch, a detached HEAD, a repo with no commits or no merge-base. */
+  branchChanges?: BranchChanges | null;
   /** The repo's checked-out branch (null on a detached HEAD). */
   branch?: string | null;
   /** The uncommitted totals against HEAD. */
@@ -580,6 +821,9 @@ export interface PrFollowup {
 
 export type FileMode = 'content' | 'diff';
 
+/** What a diff compares with: HEAD (the uncommitted changes) or the branch's merge-base with its base branch. */
+export type DiffAgainst = 'head' | 'base';
+
 export type FileResponse =
   | { path: string; content: string }
   | { path: string; hunks: DiffHunk[]; /** Cut at 3000 lines. */ truncated?: boolean }
@@ -633,8 +877,11 @@ export interface ChatEvent extends Partial<RepoTagged> {
     | 'dev'
     | 'dev-log'
     | 'dev-auto'
-    | 'dev-command-needed';
+    | 'dev-command-needed'
+    | 'fresh';
   event?: unknown;
+  /** kind 'fresh': the chat that continues this one (open it), or `error` says why it couldn't. */
+  newChatId?: string;
   /** The log's epoch and the entries this event created or changed (kinds `event`, `user`, `tools_cancelled`). */
   epoch?: string;
   entries?: ChatEntry[];
@@ -878,6 +1125,12 @@ export interface ChatSummary {
   worktree_id?: string;
   /** This chat's worktree was removed. */
   worktreeRemoved?: boolean;
+  /** Its size after the last turn and when that turn ended (ISO). */
+  context?: { tokens: number; at: string };
+  /** The chat this one continues in a fresh chat. */
+  continued_from?: string;
+  /** GET /api/chats/<id> only: the limits of the fresh-chat offer. */
+  fresh?: { tokens: number; breakMs: number };
 }
 
 export interface ChatsResponse {
@@ -1051,20 +1304,58 @@ export interface PromptEvent extends Partial<RepoTagged> {
   allowForChat?: boolean;
   /** What options 2 and 3 would remember (`Bash(git status:*)`, `Edit`); null when there is nothing to remember. */
   rule?: string | null;
+  /** The Shipline guardrail (or protected path) that made this call ask; null when Claude Code itself asked. */
+  askedBy?: { kind: 'rail' | 'protected'; id: string } | null;
   /** 'plan' or 'commit' when this is one of Shipline's two fixed questions (the server compares the text). */
   fixed?: 'plan' | 'commit' | null;
   /**
    * 'project': a "Create a project" card of a folderless chat (`input` is { name, reason }). `offer` is true when the header
    * button opened it, so no Claude call waits on it. 'workflow-export': a "Commit the workflow" card of an app repo chat (Claude
-   * called `commit_workflow`; its dialog is the preview). Absent on a permission or question prompt.
+   * called `commit_workflow`; its dialog is the preview). 'commands': a "Commands for this project" card (Claude called
+   * `propose_commands`; `input` is { reason, commands, current }). 'qa-commands': a "Run these test commands?" card (Claude called
+   * `request_test_run`; `input` is a QaCommandsInput). 'fresh-chat': the offer of a fresh chat at Verify (Claude called
+   * `offer_fresh_chat`; `input` is { tokens }). Absent on a permission or question prompt.
    */
-  kind?: 'project' | 'workflow-export';
+  kind?: 'project' | 'workflow-export' | 'commands' | 'qa-commands' | 'fresh-chat';
   offer?: boolean;
 }
 
 export interface PromptResolvedEvent extends Partial<RepoTagged> {
   id: string;
-  outcome: 'allow' | 'deny' | 'timeout' | 'created' | 'declined' | 'replaced';
+  outcome:
+    | 'allow'
+    | 'deny'
+    | 'timeout'
+    | 'created'
+    | 'declined'
+    | 'replaced'
+    | 'approved'
+    | 'changed'
+    | 'accepted';
+}
+
+/** The input of a 'qa-commands' prompt: every command of the task, new ones first. */
+export interface QaCommandsInput {
+  taskTitle: string;
+  commands: { command: string; isNew: boolean }[];
+  /** An earlier list was approved, so "New" marks mean something. */
+  hasPrevious: boolean;
+}
+
+/** The answer of POST /api/qa-commands/answer. `changed`: the commands changed while the card was open; nothing was recorded. */
+export interface QaCommandsAnswerResult {
+  ok: true;
+  result: 'approved' | 'declined' | 'changed';
+  count?: number;
+}
+
+/** GET /api/chats/<id>/fresh: is the fresh-chat line due? */
+export interface FreshChatView {
+  offer: boolean;
+  tokens: number;
+  at: string | null;
+  limit: number;
+  breakMs: number;
 }
 
 // --- Commit the workflow to the repo (the desktop app) ---
@@ -1286,6 +1577,10 @@ export interface UsageTrendDay extends UsageTotals {
   date: string;
 }
 
+/** Why a tool call was stopped on purpose: a guardrail or hook, a card nobody answered, the user's decline, a shutdown. */
+export type UsageStopKind = 'guardrail' | 'unanswered' | 'declined' | 'interrupted';
+export type UsageStops = Record<UsageStopKind, number>;
+
 /** One row of the explorer, or of a table on the task and session pages. */
 export interface UsageRow {
   key: string;
@@ -1302,6 +1597,8 @@ export interface UsageRow {
   runs?: number;
   /** Tool, target and step rows: failed calls, and the estimated tokens of their results (characters / 4). */
   errors?: number;
+  /** Failed calls that were stopped on purpose, counted apart from `errors`. */
+  stops?: UsageStops;
   estResultTokens?: number;
   /** What a click does: regroup by `group`, with `filter` added. Null when there is nowhere further to go. */
   drill: { group: UsageGroup; filter: UsageFilters } | null;
@@ -1345,7 +1642,14 @@ export interface UsageTaskDetail {
   byAgent: UsageRow[];
   byTool: UsageRow[];
   /** The step sections, in step order; `entryCount` is its requests plus its tool calls. */
-  steps: { step: string; totals: UsageTotals; entryCount: number; errors: number }[];
+  steps: {
+    step: string;
+    name?: string;
+    totals: UsageTotals;
+    entryCount: number;
+    errors: number;
+    stops?: UsageStops;
+  }[];
   indexing: UsageIndexing | null;
 }
 
@@ -1371,7 +1675,15 @@ export type UsageEntry =
   /** `text` is null when the file doesn't carry the thinking; `tokens` is then its size. */
   | { type: 'thinking'; text: string | null; tokens: number }
   | { type: 'tool_use'; id: string; name: string; input: string }
-  | { type: 'tool_result'; toolUseId: string; text: string; isError: boolean; estTokens: number }
+  | {
+      type: 'tool_result';
+      toolUseId: string;
+      text: string;
+      isError: boolean;
+      /** Why a failed call failed: an error, or a stop of one kind. */
+      kind?: 'error' | UsageStopKind;
+      estTokens: number;
+    }
   | {
       type: 'request';
       requestId: string;
@@ -1406,6 +1718,9 @@ export type ReviewModel = 'haiku' | 'sonnet' | 'opus';
 export type ReviewTarget =
   { kind: 'task'; repoId: string; slug: string } | { kind: 'chat'; repoId: string; chatId: string };
 
+/** A review row's status: a task is running, open, finished or abandoned; a chat is running or ended. */
+export type LiveReviewStatus = 'running' | 'open' | 'finished' | 'abandoned' | 'ended';
+
 /** GET /api/live-review?repoId=&slug= (or &chatId=) */
 export interface LiveReviewData {
   /** `task~<repoId>~<slug>` or `chat~<repoId>~<chatId>`: the key of its SSE events. */
@@ -1416,9 +1731,17 @@ export interface LiveReviewData {
     title: string;
     project: string;
     step: string | null;
+    /** The current step's name from the task; falls back to the id. */
+    stepName?: string | null;
     running: boolean;
+    /** The same values as the list's; missing from an older server. */
+    status?: LiveReviewStatus;
+    /** A task's steps in order, custom ones included; [] for a chat. Missing from an older server. */
+    steps?: { id: string; name: string; status: StepStatus; custom?: boolean }[];
     chatId: string | null;
   };
+  /** The last Auto review's verdict (the opening of the page marks a problem seen); null when none ran. */
+  auto?: LiveReviewAuto | null;
   /** What the reviewer may read, one line each. */
   readable: { label: string; path: string }[];
   /** The target's usage totals; null when the index has nothing yet. */
@@ -1445,9 +1768,11 @@ export interface LiveReviewListItem {
   chatId?: string;
   title: string;
   /** A task: running, open, finished or abandoned. A chat: running or ended. */
-  status: 'running' | 'open' | 'finished' | 'abandoned' | 'ended';
+  status: LiveReviewStatus;
   /** A task's current step id; null for a chat and for a finished or abandoned task. */
   step: string | null;
+  /** That step's name (a custom step has one of its own). */
+  stepName?: string | null;
   /** ISO time; null when nothing is known. */
   lastActivity: string | null;
   usage: { tokens: number; costUsd: number | null } | null;
@@ -1545,7 +1870,13 @@ export interface MachineSettings {
   dir: string;
   config: SetupFile<ConfigModel>;
   /** `raw` and `hash` are null when the file is missing. */
-  rules: { kind: 'rules'; raw: string | null; hash: string | null };
+  rules: {
+    kind: 'rules';
+    raw: string | null;
+    hash: string | null;
+    /** Set while the 4.2.0 merge of the new step rules into edited rules is unacknowledged. */
+    notice?: { version: string } | null;
+  };
 }
 
 /** One file of a machine-settings save or preview: the config model, or the whole rules text. */
@@ -1554,7 +1885,14 @@ export type MachineSettingsEntry =
   | { kind: 'rules'; text: string; baseHash: string | null };
 
 /** The commands of a machine project (a subset of config.yml's `commands`). */
-export type MachineCommands = Record<'test' | 'lint' | 'build' | 'dev', string>;
+export type MachineCommands = Record<'test' | 'lint' | 'build' | 'dev' | 'qa', string>;
+
+/** The commands card's `input`: what Claude proposed, and what is saved now (all five keys). */
+export interface CommandsProposal {
+  reason: string;
+  commands: Partial<MachineCommands>;
+  current: MachineCommands;
+}
 
 /** GET /api/projects/:repoId/machine. */
 export interface MachineRepo {

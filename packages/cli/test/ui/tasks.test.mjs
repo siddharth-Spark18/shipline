@@ -4,11 +4,20 @@
 // store is 400 bad-path). (1.0 dropped the pre-store interface-2 layout: every 1.x repo keeps its tasks in the store.)
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
-import { changeStatus, clearDiffStatCache, isSecretFile, parseNumstatZ, parseStatusZ } from '../../src/ui/tasks.mjs';
+import {
+  branchChangesOf,
+  changeStatus,
+  clearDiffStatCache,
+  collectChanges,
+  isSecretFile,
+  parseNameStatusZ,
+  parseNumstatZ,
+  parseStatusZ,
+} from '../../src/ui/tasks.mjs';
 
 let TASK; // the absolute store path of the first task
 let dir;
@@ -53,7 +62,7 @@ after(async () => {
 });
 
 describe('GET /api/tasks', () => {
-  test('lists the open task with its type, the nine steps, the answers, its files, and the changes', async () => {
+  test('lists the open task with its type, the six steps, the answers, its files, and the changes', async () => {
     const r = await api(ui, 'GET', '/api/tasks');
     assert.equal(r.status, 200);
     assert.equal(r.json.configError, undefined);
@@ -67,9 +76,10 @@ describe('GET /api/tasks', () => {
     assert.equal(t.workflow, undefined);
     assert.equal(t.stages, undefined);
     assert.deepEqual(t.steps[0], { id: 'understand', name: 'Understand', status: 'current', document: 'brief.md' });
-    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'explore', 'plan', 'build', 'test', 'verify', 'review', 'pr', 'followup']);
-    assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Explore', 'Plan', 'Build', 'Test', 'Verify', 'Self-review', 'Commit & PR', 'PR follow-up']);
-    assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', null, 'plan.md', null, null, 'verification.md', null, null, null]);
+    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'plan', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(t.steps.map((s) => s.name), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
+    assert.deepEqual(t.steps.map((s) => s.document), ['brief.md', 'plan.md', null, 'verification.md', null, null]);
+    assert.equal(t.testCases, null, 'no test-cases.json yet');
     assert.deepEqual(t.answers, {});
     assert.deepEqual(t.files, []); // manifest.json is Shipline's own state, not listed
     assert.equal(t.legacy, undefined);
@@ -78,9 +88,112 @@ describe('GET /api/tasks', () => {
     assert.equal(git(dir, 'status', '--porcelain', '--untracked-files=all'), '');
   });
 
+  test('a task with a custom step: the view carries its name, custom mark, ask mode, agent, skills and the passes it started with', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    writeFileSync(
+      cfgFile,
+      `${cfg.slice(0, start)}steps:\n  plan_review: run\n  security_review: ask\n  agents:\n    security_review: sec-agent\n  skills:\n    design-review: [house-style]\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: ask\n      agent: design-agent\n${cfg.slice(end)}`,
+    );
+    try {
+      assert.equal(stage(dir, ['start', '--title', 'Custom flow'], 's-custom').code, 0);
+    } finally {
+      writeFileSync(cfgFile, cfg);
+    }
+    const r = await api(ui, 'GET', '/api/tasks');
+    const t = r.json.tasks.find((x) => x.slug === 'custom-flow');
+    assert.deepEqual(t.steps.map((s) => s.id), ['understand', 'plan', 'design-review', 'build', 'verify', 'pr', 'followup']);
+    assert.deepEqual(t.steps[2], { id: 'design-review', name: 'Design review', status: 'pending', document: null, custom: true, mode: 'ask', agent: 'design-agent', skills: ['house-style'] });
+    assert.deepEqual(t.passes, { plan_review: { mode: 'run' }, security_review: { mode: 'ask', agent: 'sec-agent' } });
+    assert.equal(stage(dir, ['finish'], 's-custom').code, 0);
+  });
+
+  test('the view carries the model each use of an agent runs on: the defaults, then the task\'s own choices, your own agent\'s file', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    const run = (title, session, block) => {
+      writeFileSync(cfgFile, `${cfg.slice(0, start)}${block}${cfg.slice(end)}`);
+      try {
+        assert.equal(stage(dir, ['start', '--title', title], session).code, 0);
+      } finally {
+        writeFileSync(cfgFile, cfg);
+      }
+    };
+    run('Default models', 's-models-1', 'steps:\n');
+    run('Chosen models', 's-models-2', 'steps:\n  agents:\n    docs: my-docs\n    qa: shipline:planner\n  models:\n    build: opus\n    qa_run: chat\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n      agent: design-agent\n      model: haiku\n');
+    const r = await api(ui, 'GET', '/api/tasks');
+    const d = r.json.tasks.find((x) => x.slug === 'default-models');
+    assert.deepEqual(d.models, { plan: 'opus', research: 'sonnet', debug: 'sonnet', wireframes: 'sonnet', plan_review: 'opus', qa_write: 'opus', qa_match: 'sonnet', build: 'sonnet', docs: 'sonnet', qa_run: 'haiku', reviewer: 'opus', security_review: 'opus' });
+    const c = r.json.tasks.find((x) => x.slug === 'chosen-models');
+    assert.equal(c.models.build, 'opus', 'an explicit choice');
+    assert.equal(c.models.qa_run, 'chat');
+    assert.equal(c.models.qa_write, 'opus', 'QA\'s uses are independent; a Shipline agent in the role gets the role\'s default');
+    assert.equal(c.models.docs, null, 'your own agent with no choice: its own file decides');
+    assert.equal(c.models.plan, 'opus');
+    assert.equal(c.steps.find((x) => x.id === 'design-review').model, 'haiku');
+    assert.equal(d.steps.some((x) => 'model' in x), false);
+    for (const [slug, session] of [['default-models', 's-models-1'], ['chosen-models', 's-models-2']]) {
+      assert.equal(stage(dir, ['finish'], session).code, 0, slug);
+    }
+  });
+
+  test('the view names the workers that have skills at each built-in step; Claude for the interview and for a role set to chat', async () => {
+    const cfgFile = path.join(dir, '.shipline', 'config.yml');
+    const cfg = readFileSync(cfgFile, 'utf8');
+    const start = cfg.indexOf('\nsteps:') + 1;
+    const end = cfg.indexOf('  custom: []\n', start) + '  custom: []\n'.length;
+    const run = (title, session, block) => {
+      writeFileSync(cfgFile, `${cfg.slice(0, start)}${block}${cfg.slice(end)}`);
+      try {
+        assert.equal(stage(dir, ['start', '--title', title], session).code, 0);
+      } finally {
+        writeFileSync(cfgFile, cfg);
+      }
+    };
+    const SKILLS = '  skills:\n    plan: [ask-well, shared]\n    planner: [shared, plan-well]\n    build: [api]\n    qa: [cases]\n    reviewer: [strict]\n    pr: [ship]\n';
+    run('Agent workers', 's-w1', `steps:\n  agents:\n    reviewer: my-reviewer\n${SKILLS}    design-review: [ds]\n  custom:\n    - id: design-review\n      name: Design review\n      after: plan\n      mode: run\n`);
+    run('Chat workers', 's-w2', `steps:\n  agents:\n    plan: chat\n    build: chat\n${SKILLS}`);
+    run('Older task', 's-w3', 'steps:\n');
+    const old = path.join(storeOf(dir), 'tasks', 'older-task', 'manifest.json');
+    const m = JSON.parse(readFileSync(old, 'utf8'));
+    delete m.skills;
+    for (const s of m.steps) if (['plan', 'build', 'verify', 'pr'].includes(s.id)) s.skills = [`${s.id}-skill`];
+    writeFileSync(old, JSON.stringify(m));
+    const { tasks } = (await api(ui, 'GET', '/api/tasks')).json;
+    const workers = (slug) => Object.fromEntries(tasks.find((t) => t.slug === slug).steps.filter((s) => s.workers).map((s) => [s.id, s.workers]));
+    const qa = { worker: 'qa', name: 'QA tester', skills: ['cases'] };
+    const verify = [qa, { worker: 'reviewer', name: 'my-reviewer', skills: ['strict'] }];
+    const pr = [{ worker: 'pr', name: 'Claude', skills: ['ship'] }];
+    assert.deepEqual(workers('agent-workers'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['ask-well', 'shared'] }, { worker: 'planner', name: 'Planner', skills: ['shared', 'plan-well'] }, qa],
+      build: [{ worker: 'build', name: 'Builder', skills: ['api'] }],
+      verify,
+      pr,
+    });
+    assert.deepEqual(tasks.find((t) => t.slug === 'agent-workers').steps[2].skills, ['ds'], 'a custom step keeps its skills on the step');
+    assert.deepEqual(workers('chat-workers'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['ask-well', 'shared', 'plan-well'] }, qa],
+      build: [{ worker: 'build', name: 'Claude', skills: ['api'] }],
+      verify: [qa, { worker: 'reviewer', name: 'Reviewer', skills: ['strict'] }],
+      pr,
+    });
+    assert.deepEqual(workers('older-task'), {
+      plan: [{ worker: 'plan', name: 'Claude', skills: ['plan-skill'] }],
+      build: [{ worker: 'build', name: 'Builder', skills: ['build-skill'] }],
+      verify: [{ worker: 'qa', name: 'QA tester', skills: ['verify-skill'] }, { worker: 'reviewer', name: 'Reviewer', skills: ['verify-skill'] }],
+      pr: [{ worker: 'pr', name: 'Claude', skills: ['pr-skill'] }],
+    });
+    assert.deepEqual(workers('add-export'), {}, 'no skills: no workers');
+    for (const session of ['s-w1', 's-w2', 's-w3']) assert.equal(stage(dir, ['finish'], session).code, 0);
+  });
+
   test('a skipped step carries its reason; the recorded answers are returned; finished tasks are not listed', async () => {
     assert.equal(stage(dir, ['start', '--title', 'Quick'], 's2').code, 0);
-    assert.equal(stage(dir, ['step', 'explore', '--skip', 'one-line fix'], 's2').code, 0);
+    assert.equal(stage(dir, ['step', 'plan', '--skip', 'one-line fix'], 's2').code, 0);
     hook(dir, 'record-answer.mjs', {
       session_id: 's2',
       cwd: dir,
@@ -91,7 +204,7 @@ describe('GET /api/tasks', () => {
     });
     let r = await api(ui, 'GET', '/api/tasks');
     const quick = r.json.tasks.find((t) => t.slug === 'quick');
-    assert.deepEqual(quick.steps[1], { id: 'explore', name: 'Explore', status: 'skipped', reason: 'one-line fix', document: null });
+    assert.deepEqual(quick.steps[1], { id: 'plan', name: 'Plan', status: 'skipped', reason: 'one-line fix', document: 'plan.md' });
     assert.equal(quick.answers.plan.answer, 'Approve');
     assert.ok(Date.parse(quick.answers.plan.at) > 0);
     assert.equal(quick.answers.commit, undefined);
@@ -205,7 +318,7 @@ describe('SSE updates', () => {
     write(`${TASK}/brief.md`, '# Brief\n');
     await quiet();
     const since = ev.mark();
-    const r = stage(dir, ['step', 'explore'], 's1');
+    const r = stage(dir, ['step', 'plan'], 's1');
     assert.equal(r.code, 0, r.stderr);
     const done = Date.now();
     const hit = await ev.waitFor(
@@ -417,6 +530,17 @@ describe('parseStatusZ', () => {
       { path: 'docs/x y.md', index: '?', worktree: '?' },
       { path: 'c2.js', oldPath: 'c1.js', index: 'C', worktree: ' ' },
     ]);
+  });
+
+  test("the app's git status never writes the index, so it can't hold index.lock while Claude commits", async () => {
+    const { gitRun } = await import('../../src/ui/git.mjs');
+    const later = new Date(Date.now() - 5000);
+    utimesSync(path.join(dir, 'README.md'), later, later); // the index is out of date: a plain `git status` would save it
+    const index = path.join(dir, '.git', 'index');
+    const before = statSync(index, { bigint: true });
+    await gitRun(dir, ['status', '--porcelain']);
+    const after = statSync(index, { bigint: true });
+    assert.deepEqual([after.ino, after.mtimeNs], [before.ino, before.mtimeNs]);
   });
 
   test('a staged rename shows up in /api/tasks with oldPath', async () => {
@@ -657,6 +781,229 @@ describe('chat redesign fields: Task.key, branch and diffStat', () => {
       delete m.task.base_commit;
       writeFileSync(manifestFile, JSON.stringify(m, null, 2));
       assert.equal((await get()).task, null, 'a missing base_commit is null too');
+    } finally {
+      if (u) await u.close();
+      removeDir(d);
+    }
+  });
+});
+
+describe('branchChanges: the whole branch against its base (4.2.0)', () => {
+  const put = (d, rel, text) => {
+    mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
+    writeFileSync(path.join(d, rel), text);
+  };
+  const commit = (d, msg) => {
+    git(d, 'add', '-A');
+    git(d, 'commit', '-q', '-m', msg);
+  };
+  // An app stand-in for branchChangesOf: the repo root, the default branch names and the cached PR base.
+  const appOf = (d, prBase = null) => ({
+    repo: { root: d, lib: { defaultBranches: () => ['main'] } },
+    pr: { cachedBase: () => prBase },
+  });
+  const branchOf = async (d, prBase = null) => {
+    clearDiffStatCache();
+    return branchChangesOf(appOf(d, prBase), await collectChanges(d));
+  };
+  const byPath = (bc) => Object.fromEntries(bc.changes.map((c) => [c.path, c]));
+
+  test('parseNameStatusZ reads plain and renamed records', () => {
+    assert.deepEqual(parseNameStatusZ('M\0a.js\0A\0b.js\0D\0c.js\0R100\0old.js\0new.js\0T\0t.js\0'), [
+      { path: 'a.js', status: 'modified' },
+      { path: 'b.js', status: 'added' },
+      { path: 'c.js', status: 'deleted' },
+      { path: 'new.js', oldPath: 'old.js', status: 'renamed' },
+      { path: 't.js', status: 'modified' },
+    ]);
+  });
+
+  test('committed, committed then edited, untracked, deleted, renamed, and changed then reverted', async () => {
+    const d = makeRepo({ commitInit: true });
+    try {
+      put(d, 'keep.txt', 'one\ntwo\nthree\nfour\nfive\n');
+      put(d, 'gone.txt', 'bye\n');
+      put(d, 'was.txt', 'a\nb\nc\nd\ne\nf\n');
+      put(d, 'flip.txt', 'x\n');
+      commit(d, 'base files');
+      git(d, 'checkout', '-q', '-b', 'feat/x');
+      const empty = await branchOf(d);
+      assert.deepEqual(empty && empty.changes, [], 'no changes compared with main');
+      put(d, 'committed.txt', 'c1\nc2\n');
+      put(d, 'keep.txt', 'one\nTWO\nthree\nfour\nfive\n');
+      git(d, 'rm', '-q', 'gone.txt');
+      git(d, 'mv', 'was.txt', 'now.txt');
+      put(d, 'flip.txt', 'y\n');
+      commit(d, 'work');
+      put(d, 'flip.txt', 'x\n');
+      commit(d, 'revert flip');
+      // Edited again after the commit, plus an untracked file.
+      put(d, 'keep.txt', 'one\nTWO\nthree\nfour\nFIVE\n');
+      put(d, 'fresh/new.txt', 'n1\nn2\nn3\n');
+      const bc = await branchOf(d);
+      assert.equal(bc.base, 'main');
+      const rows = byPath(bc);
+      assert.deepEqual(Object.keys(rows).sort(), ['committed.txt', 'fresh/new.txt', 'gone.txt', 'keep.txt', 'now.txt']);
+      assert.equal(rows['committed.txt'].status, 'added');
+      assert.deepEqual([rows['committed.txt'].additions, rows['committed.txt'].deletions], [2, 0]);
+      assert.equal(rows['gone.txt'].status, 'deleted');
+      assert.equal(rows['now.txt'].status, 'renamed');
+      assert.equal(rows['now.txt'].oldPath, 'was.txt');
+      assert.equal(rows['fresh/new.txt'].status, 'added');
+      assert.equal(rows['fresh/new.txt'].additions, 3);
+      assert.equal(rows['keep.txt'].status, 'modified');
+      assert.deepEqual([rows['keep.txt'].additions, rows['keep.txt'].deletions], [2, 2], 'one combined diff');
+      assert.ok(!rows['flip.txt'], 'changed then reverted is not listed');
+      assert.deepEqual(bc.diffStat, {
+        additions: bc.changes.reduce((n, c) => n + c.additions, 0),
+        deletions: bc.changes.reduce((n, c) => n + c.deletions, 0),
+      });
+      // The uncommitted list stays what it was: only the edit and the untracked file.
+      assert.deepEqual((await collectChanges(d)).map((c) => c.path).sort(), ['fresh/new.txt', 'keep.txt']);
+    } finally {
+      removeDir(d);
+    }
+  });
+
+  test('the base moving ahead does not list its new commits; a base only on origin works', async () => {
+    const d = makeRepo({ commitInit: true });
+    const origin = tmpDir();
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/y');
+      put(d, 'mine.txt', 'mine\n');
+      commit(d, 'mine');
+      git(d, 'checkout', '-q', 'main');
+      put(d, 'theirs.txt', 'theirs\n');
+      commit(d, 'theirs on main');
+      git(d, 'checkout', '-q', 'feat/y');
+      let bc = await branchOf(d);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['mine.txt']);
+
+      // main exists only as origin/main: the local one is gone.
+      git(origin, 'init', '-q', '--bare');
+      git(d, 'remote', 'add', 'origin', origin);
+      git(d, 'push', '-q', 'origin', 'main');
+      git(d, 'fetch', '-q', 'origin');
+      git(d, 'branch', '-q', '-D', 'main');
+      bc = await branchOf(d);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['mine.txt']);
+    } finally {
+      removeDir(d);
+      removeDir(origin);
+    }
+  });
+
+  test('the pull request base wins over the default branch', async () => {
+    const d = makeRepo({ commitInit: true });
+    try {
+      git(d, 'checkout', '-q', '-b', 'feat/parent');
+      put(d, 'parent.txt', 'p\n');
+      commit(d, 'parent work');
+      git(d, 'checkout', '-q', '-b', 'feat/child');
+      put(d, 'child.txt', 'c\n');
+      commit(d, 'child work');
+      assert.deepEqual((await branchOf(d)).changes.map((c) => c.path), ['child.txt', 'parent.txt'], 'no PR: the default branch');
+      const bc = await branchOf(d, 'feat/parent');
+      assert.equal(bc.base, 'feat/parent');
+      assert.deepEqual(bc.changes.map((c) => c.path), ['child.txt']);
+      assert.equal((await branchOf(d, '--upload-pack=x')).base, 'main', 'an unsafe name is ignored');
+    } finally {
+      removeDir(d);
+    }
+  });
+
+  test('null on the base branch, on a detached HEAD, and in a repo with no commits', async () => {
+    const d = makeRepo({ commitInit: true });
+    const empty = tmpDir();
+    try {
+      put(d, 'wip.txt', 'w\n');
+      assert.equal(await branchOf(d), null, 'on main');
+      git(d, 'checkout', '-q', '-b', 'feat/z');
+      put(d, 'z.txt', 'z\n');
+      commit(d, 'z');
+      assert.ok(await branchOf(d));
+      git(d, 'checkout', '-q', '--detach');
+      assert.equal(await branchOf(d), null, 'detached HEAD');
+      git(empty, 'init', '-q');
+      git(empty, 'checkout', '-q', '-b', 'feat/none');
+      put(empty, 'a.txt', 'a\n');
+      assert.equal(await branchOf(empty), null, 'no commits');
+    } finally {
+      removeDir(d);
+      removeDir(empty);
+    }
+  });
+
+  describe('through the API', () => {
+    let d;
+    let u;
+    before(async () => {
+      d = makeRepo({ commitInit: true });
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 2;\n');
+      put(d, 'old.txt', 'old\n');
+      commit(d, 'base');
+      git(d, 'checkout', '-q', '-b', 'feat/api');
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 3;\nexport const c = 4;\n');
+      git(d, 'rm', '-q', 'old.txt');
+      put(d, 'added.txt', 'added\n');
+      commit(d, 'work');
+      put(d, 'src/a.js', 'export const a = 1;\nexport const b = 3;\nexport const c = 5;\n');
+      put(d, 'loose.txt', 'l1\nl2\n');
+      u = await startUi(d);
+    });
+    after(async () => {
+      if (u) await u.close();
+      removeDir(d);
+    });
+    const diff = (p) => api(u, 'GET', `/api/file?path=${encodeURIComponent(p)}&mode=diff&against=base`);
+
+    test('GET /api/tasks: branchChanges next to the uncommitted changes, counts matching the list', async () => {
+      clearDiffStatCache();
+      const r = await api(u, 'GET', '/api/tasks');
+      assert.equal(r.status, 200);
+      const { branchChanges: bc, changes } = r.json;
+      assert.equal(bc.base, 'main');
+      assert.deepEqual(changes.map((c) => c.path).sort(), ['loose.txt', 'src/a.js']);
+      assert.deepEqual(bc.changes.map((c) => c.path), ['added.txt', 'loose.txt', 'old.txt', 'src/a.js']);
+      assert.equal(bc.diffStat.additions, bc.changes.reduce((n, c) => n + c.additions, 0));
+      assert.equal(bc.diffStat.deletions, bc.changes.reduce((n, c) => n + c.deletions, 0));
+    });
+
+    test('against=base: the diff from the merge-base for edited, deleted, committed and untracked files', async () => {
+      const edited = await diff('src/a.js');
+      assert.equal(edited.status, 200);
+      const text = JSON.stringify(edited.json.hunks);
+      assert.match(text, /const c = 5/);
+      assert.match(text, /const b = 2/, 'the base side of the change');
+      const deleted = await diff('old.txt');
+      assert.equal(deleted.status, 200);
+      assert.match(JSON.stringify(deleted.json.hunks), /"type":"del"/);
+      const committed = await diff('added.txt');
+      assert.match(JSON.stringify(committed.json.hunks), /added/);
+      const loose = await diff('loose.txt');
+      assert.match(JSON.stringify(loose.json.hunks), /l2/);
+      // Without against=base the committed-only file has no diff, as before.
+      assert.equal((await file('added.txt', 'diff')).status, 404);
+    });
+
+    test('against=base: a path outside the list is 404, and so are absolute and ../ paths', async () => {
+      assert.equal((await diff('README.md')).status, 404);
+      assert.equal((await diff('../etc/passwd')).status, 404);
+      assert.equal((await diff(path.join(d, 'src/a.js'))).status, 404);
+      assert.equal((await api(u, 'GET', '/api/file?mode=diff&against=base')).status, 404);
+    });
+  });
+
+  test('against=base on the base branch is 404 and branchChanges is null', async () => {
+    const d = makeRepo({ commitInit: true });
+    let u;
+    try {
+      put(d, 'src/a.js', 'export const a = 2;\n');
+      u = await startUi(d);
+      clearDiffStatCache();
+      assert.equal((await api(u, 'GET', '/api/tasks')).json.branchChanges, null);
+      const r = await api(u, 'GET', `/api/file?path=${encodeURIComponent('src/a.js')}&mode=diff&against=base`);
+      assert.equal(r.status, 404);
     } finally {
       if (u) await u.close();
       removeDir(d);

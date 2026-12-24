@@ -2,9 +2,12 @@
 // shrinks, a partial last line, a cwd outside the registered repos, a repoId that outlives its worktree. Node 20+.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createUsageIndex, indexDir, loadAll } from '../../src/ui/usage/index.mjs';
+import { AGENT_LABELS, agentName } from '../../src/ui/agent-names.mjs';
+import { DENY_MESSAGE, stopKindOf, stopWord } from '../../src/ui/tool-stops.mjs';
+import { createUsageIndex, indexDir, listRepos, loadAll } from '../../src/ui/usage/index.mjs';
+import { csvOf, explore, prepare } from '../../src/ui/usage/report.mjs';
 import { SESSIONS, useUsageEnv } from './usage-helpers.mjs';
 
 let env;
@@ -49,7 +52,7 @@ describe('parsing a session file', () => {
     const t1 = r.tools.find((t) => t.id === 'tu_1');
     assert.deepEqual([t1.n, t1.g, t1.z, t1.e], ['Read', 'src/a.js', 100, false]);
     const t4 = r.tools.find((t) => t.id === 'tu_4');
-    assert.deepEqual([t4.n, t4.g, t4.z, t4.e], ['Bash', 'npm test', 50, true]);
+    assert.deepEqual([t4.n, t4.g, t4.z, t4.e], ['Bash', 'npm test', 50, 'error']);
     assert.equal(r.tools.find((t) => t.id === 'tu_7').z, 5000);
     assert.ok(!readFileSync(path.join(indexDir(), `${SESSIONS.main}.json`), 'utf8').includes('xxxxxxxx'), 'no tool output body in the index');
   });
@@ -91,7 +94,7 @@ describe('subagent files', () => {
   });
 });
 
-describe('which subagent (index format version 2)', () => {
+describe('which subagent (index format version 3)', () => {
   const agentOf = (r, id) => Object.values(r.files).map((f) => f.agent).find((a) => a && a.id === id);
 
   test('every subagent file keeps its meta (type, description, the Agent call that started it) and rows and tools carry their agent', async () => {
@@ -100,7 +103,7 @@ describe('which subagent (index format version 2)', () => {
     env.install('explorer-agent-explore', SESSIONS.ex, { sub: 'b1', meta: 'explorer-agent-explore' });
     await refresh();
     const r = rec(SESSIONS.ex);
-    assert.equal(r.version, 2);
+    assert.equal(r.version, 3);
     assert.deepEqual(agentOf(r, 'a1'), { id: 'a1', type: 'plan-reviewer', description: 'Review the plan', toolUseId: 'tu_agent1' });
     assert.deepEqual(agentOf(r, 'b1'), { id: 'b1', type: 'Explore', description: 'Find usages', toolUseId: 'tu_agent2' });
     assert.equal(Object.values(r.files).filter((f) => f.agent === null).length, 1, 'the session file has no agent');
@@ -126,16 +129,16 @@ describe('which subagent (index format version 2)', () => {
     assert.deepEqual(agentOf(rec(session), 'nometa'), { id: 'nometa', type: 'Explore', description: 'late', toolUseId: 'mtu_1' });
   });
 
-  test('a version-1 index file is ignored by loadAll and rebuilt once by the next refresh', async () => {
+  test('a version-2 index file is ignored by loadAll and rebuilt once by the next refresh', async () => {
     const session = 'aaaaaaaa-0000-4000-8000-000000000008';
     env.install('clean', session);
     await refresh();
     const file = path.join(indexDir(), `${session}.json`);
-    writeFileSync(file, JSON.stringify({ ...rec(session), version: 1, rows: [{ r: 'stale', t: 1, m: 'x', i: 1, o: 1, cr: 0, c5: 0, c1: 0, th: null, s: 0, f: 0 }] }));
-    assert.ok(!loadAll().some((s) => s.sessionId === session), 'a version-1 file is not read');
+    writeFileSync(file, JSON.stringify({ ...rec(session), version: 2, rows: [{ r: 'stale', t: 1, m: 'x', i: 1, o: 1, cr: 0, c5: 0, c1: 0, th: null, s: 0, f: 0 }] }));
+    assert.ok(!loadAll().some((s) => s.sessionId === session), 'an older file is not read');
     await refresh();
     const after = rec(session);
-    assert.equal(after.version, 2);
+    assert.equal(after.version, 3);
     assert.deepEqual(after.rows.map((x) => x.r).sort(), ['creq_1', 'creq_2'], 'rebuilt from the session file');
     assert.ok(after.rows.every((x) => x.a === 'main'));
     assert.ok(loadAll().some((s) => s.sessionId === session));
@@ -231,5 +234,51 @@ describe('which sessions are indexed', () => {
     const r = rec(id);
     assert.equal(r.missing, true);
     assert.equal(r.rows.length, 2);
+  });
+});
+
+describe('why a tool call failed (4.2.0 plan 8)', () => {
+  const GUARD = 'PreToolUse:Bash hook error: [node .shipline/bin/guard.mjs]: Shipline: no push to main';
+  const TEXTS = [
+    ['guardrail', GUARD],
+    ['unanswered', 'No answer within 25 minutes'],
+    ['declined', DENY_MESSAGE],
+    ['interrupted', 'The command was killed while Claude Code was shutting down'],
+    ['error', 'Exit code 1'],
+  ];
+
+  test('stopKindOf: each kind by its words; a typed reason, an unknown text or the words further on are an error', () => {
+    for (const [kind, text] of TEXTS) assert.equal(stopKindOf(text), kind, text);
+    for (const text of ['', null, 'use the other file instead', `Exit code 1\n${GUARD}`, `log: ${DENY_MESSAGE}`]) assert.equal(stopKindOf(text), 'error', String(text));
+    assert.equal(stopWord('guardrail'), 'STOPPED (guardrail)');
+    assert.equal(stopWord('error'), 'ERROR');
+  });
+
+  test('stops are counted by kind and left out of errors, in the rows and the CSV; the texts are not stored', async () => {
+    const session = 'aaaaaaaa-0000-4000-8000-0000000000f7';
+    const file = env.install('clean', session);
+    const line = (o) => JSON.stringify({ timestamp: '2026-12-01T10:30:00.000Z', cwd: env.root, ...o });
+    const use = TEXTS.map((_, i) => ({ type: 'tool_use', id: `st_${i}`, name: 'StopTool', input: {} }));
+    const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    const results = TEXTS.map(([, text], i) => ({ type: 'tool_result', tool_use_id: `st_${i}`, is_error: true, content: i % 2 ? [{ type: 'text', text }] : text }));
+    appendFileSync(file, `${line({ type: 'assistant', requestId: 'stop_r', message: { id: 'stop_m', role: 'assistant', model: 'claude-opus-5-5', usage, content: use } })}\n${line({ type: 'user', message: { role: 'user', content: results } })}\n`);
+    await refresh();
+    const r = rec(session);
+    assert.deepEqual(r.tools.filter((t) => t.n === 'StopTool').map((t) => t.e), TEXTS.map(([kind]) => kind));
+    assert.ok(!JSON.stringify(r).includes('no push to main'));
+    const report = explore(prepare({ repos: listRepos(), sessions: loadAll().filter((x) => x.sessionId === session) }), { range: 'all', group: 'tool' });
+    const row = report.rows.find((x) => x.label === 'StopTool');
+    assert.equal(row.errors, 1);
+    assert.deepEqual(row.stops, { guardrail: 1, unanswered: 1, declined: 1, interrupted: 1 });
+    const csv = csvOf(report).trim().split('\n').map((l) => l.split(','));
+    assert.equal(csv.find((c) => c[0] === 'StopTool').at(-1), '4');
+  });
+
+  test('agent names: the server has the same labels as the app; only Shipline\'s own agents get one', () => {
+    const flow = readFileSync(new URL('../../../ui/src/lib/flow.ts', import.meta.url), 'utf8');
+    const block = /export const AGENT_LABELS: Record<string, string> = \{\n([\s\S]*?)\n\};/.exec(flow)[1];
+    const ui = Object.fromEntries([...block.matchAll(/^ {2}'?([\w-]+)'?: '([^']+)',$/gm)].map((m) => [m[1], m[2]]));
+    assert.deepEqual(ui, AGENT_LABELS);
+    assert.deepEqual(['main', 'shipline:qa-bug-hunter', 'qa-bug-hunter', 'Explore'].map(agentName), ['Main chat', 'QA tester', 'qa-bug-hunter', 'Explore']);
   });
 });

@@ -53,7 +53,7 @@ export function AppearanceCard() {
           <div
             role="group"
             aria-label="Palette"
-            className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2"
+            className="grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-2"
           >
             {PALETTES.map((p) => {
               const selected = current === p.id;
@@ -85,38 +85,46 @@ export function AppearanceCard() {
             })}
           </div>
         </div>
-        <SettingsRow
-          label="Theme"
-          control={
-            <Segmented
-              label="Theme"
-              value={theme}
-              options={THEMES.map((t) => ({
-                value: t.value,
-                label: (
-                  <>
-                    <t.icon className="size-3.5" aria-hidden />
-                    {t.label}
-                  </>
-                ),
-              }))}
-              onChange={setTheme}
-            />
-          }
-        />
-        <SettingsRow
-          label="Open in"
-          description="The editor the chat's code button opens the repo in."
-          control={
-            <Segmented
-              label="Open in"
-              value={editor}
-              options={EDITORS.map((e) => ({ value: e.id, label: e.name }))}
-              onChange={(id) => setEditor.mutate(id)}
-            />
-          }
-        />
       </SettingsGroup>
+      {/* Two cards side by side when the page is wide (container query: the narrow Setup pages stay one column). */}
+      <div className="grid items-start gap-2 @[760px]:grid-cols-2">
+        <SettingsGroup>
+          <SettingsRow
+            label="Theme"
+            below={
+              <Segmented
+                label="Theme"
+                value={theme}
+                options={THEMES.map((t) => ({
+                  value: t.value,
+                  label: (
+                    <>
+                      <t.icon className="size-3.5" aria-hidden />
+                      {t.label}
+                    </>
+                  ),
+                }))}
+                onChange={setTheme}
+              />
+            }
+          />
+        </SettingsGroup>
+        <SettingsGroup>
+          <SettingsRow
+            label="Open in"
+            description="The editor the chat's code button opens the repo in."
+            below={
+              <Segmented
+                label="Open in"
+                value={editor}
+                options={EDITORS.map((e) => ({ value: e.id, label: e.name }))}
+                onChange={(id) => setEditor.mutate(id)}
+                className="max-w-full flex-wrap"
+              />
+            }
+          />
+        </SettingsGroup>
+      </div>
       <p className="text-meta">
         {inApp
           ? 'Palette, theme and editor apply to every project in the app.'

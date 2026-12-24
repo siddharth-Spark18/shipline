@@ -124,9 +124,9 @@ describe('--dry-run', () => {
     assert.match(r.stdout, /! \.shipline\/workflows\/custom\.yml was edited\. Workflows no longer exist/);
     assert.ok(!/! \.shipline\/workflows\/feature\.yml was edited/.test(r.stdout), 'the shipped feature workflow is not "edited"');
     assert.match(r.stdout, /- remove {3}\.github\/workflows\/shipline\.yml \(unedited/);
-    assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/verify\.md -> "Test" in rules\.md/);
+    assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/verify\.md -> "Build" in rules\.md/);
     assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/verify\.md -> "Verify" in rules\.md/);
-    assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/review\.md -> "Self-review"/);
+    assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/review\.md -> "Verify"/);
     assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/pr\.md -> "Commit & PR"/);
     assert.match(r.stdout, /~ carry {4}\.shipline\/rules\/security\.md -> "Other old rules \(review\)"/);
     assert.match(r.stdout, /- drop {5}unedited rules: assess\.md, plan\.md, ticket\.md/);
@@ -145,14 +145,17 @@ describe('the upgrade', () => {
     const dir = oldRepo();
     const r = upgrade(dir, '--yes');
     assert.equal(r.code, 0, r.stderr);
-    for (const rel of ['.shipline/workflows', '.shipline/rules', '.shipline/bin/shipped', '.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs', CI, '.claude/skills/shipline-workflow-designer', '.claude/agents/researcher.md']) {
+    for (const rel of ['.shipline/workflows', '.shipline/rules', '.shipline/bin/shipped', '.shipline/bin/ci-check.mjs', '.shipline/bin/workflow-check.mjs', CI, '.claude/skills/shipline-workflow-designer']) {
       assert.ok(!exists(dir, rel), `${rel} is gone`);
     }
     assert.ok(!exists(dir, '.github'), 'the empty .github folders are not left behind');
     assert.ok(exists(dir, RULES_FILE));
+    // 3.0 dropped the researcher; 4.2.0 ships one again (web tools only), so the unedited old copy is replaced by the new one.
+    assert.ok(exists(dir, '.claude/agents/researcher.md'));
+    assert.doesNotMatch(readFileSync(path.join(dir, '.claude/agents/researcher.md'), 'utf8'), /researcher 2\.2\.0/);
     const v = version(dir);
     assert.equal(v.interface, 3);
-    assert.ok(!Object.keys(v.files).some((p) => /workflows\/|rules\/[a-z_]+\.md$|ci-check|workflow-check|shipped|designer|researcher|\.github/.test(p)), Object.keys(v.files).join(', '));
+    assert.ok(!Object.keys(v.files).some((p) => /workflows\/|rules\/[a-z_]+\.md$|ci-check|workflow-check|shipped|designer|\.github/.test(p)), Object.keys(v.files).join(', '));
     assert.equal(v.files[RULES_FILE], sha(readFileSync(path.join(FIXTURES, '..', '..', 'templates', 'claude', 'skills', 'shipline-workflow', 'rules.md'))), 'the recorded hash is the pristine template');
   });
 
@@ -165,12 +168,12 @@ describe('the upgrade', () => {
       assert.ok(m, name);
       return m[1];
     };
-    for (const name of ['Test', 'Verify']) {
+    for (const name of ['Build', 'Verify']) {
       assert.match(section(name), new RegExp(`### ${OLD_RULES_HEADING.replace(/[()]/g, '\\$&')}`));
       assert.match(section(name), /\*\*verify\.md\*\* \(from your old `\.shipline\/rules\/`\):/);
       assert.match(section(name), /- Also run the e2e suite\./);
     }
-    const review = section('Self-review');
+    const review = section('Verify');
     assert.match(review, /- Docs link check passes\./);
     assert.match(review, /\*\*Checklist\*\*/, 'a heading in an old file becomes bold text, so it cannot end the section');
     assert.ok(!/^# Review rules/m.test(text) && !text.includes('<!-- team -->'), 'the old title and HTML comment are dropped');
@@ -181,14 +184,12 @@ describe('the upgrade', () => {
     assert.ok(!text.includes('gh issue view <n> --json number,title,body,labels,url,state` and save the result'), 'ticket.md was an unedited stub');
     // Each step still finds its section: every `## <Step>` heading is intact and in order.
     const headings = [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
-    assert.deepEqual(headings.slice(0, 9), ['Understand', 'Explore', 'Plan', 'Build', 'Test', 'Verify', 'Self-review', 'Commit & PR', 'PR follow-up']);
+    assert.deepEqual(headings.slice(0, 6), ['Understand', 'Plan', 'Build', 'Verify', 'Commit & PR', 'PR follow-up']);
     // The migrated rules reach `stage.mjs` through its step guidance.
     assert.equal(stage(dir, ['start', '--title', 'After upgrade', '--type', 'fix'], 'after-up').code, 0);
-    assert.equal(stage(dir, ['step', 'explore'], 'after-up').code, 0);
     assert.equal(stage(dir, ['step', 'plan'], 'after-up').code, 0);
-    assert.equal(stage(dir, ['step', 'build'], 'after-up').code, 0);
-    const test_ = stage(dir, ['step', 'test'], 'after-up');
-    assert.match(test_.stdout, /- Also run the e2e suite\./);
+    const build = stage(dir, ['step', 'build'], 'after-up');
+    assert.match(build.stdout, /- Also run the e2e suite\./);
   });
 
   test('config.yml: the removed keys go (each is printed), the rest stays byte for byte', () => {
@@ -248,7 +249,7 @@ describe('the upgrade', () => {
     const before = { files: tree(dir), store: tree(storeOf(dir)) };
     const r = upgrade(dir, '--yes');
     assert.equal(r.code, 0, r.stderr);
-    // The carried rules make rules.md the team's file now, so it is named as skipped, but nothing is written.
+    // The carried rules make rules.md the team's file now (recorded by the shipped hash), so it is not merged again.
     assert.match(r.stdout, /^Already up to date\.\n/);
     assert.deepEqual({ files: tree(dir), store: tree(storeOf(dir)) }, before);
   });
@@ -308,7 +309,7 @@ describe('appendOldRules and the mapping', () => {
   test('the mapping covers every file 2.x shipped', () => {
     const names = Object.keys(RULE_SECTIONS).sort();
     assert.equal(names.length, 21);
-    assert.deepEqual(RULE_SECTIONS.verify, ['Test', 'Verify']);
+    assert.deepEqual(RULE_SECTIONS.verify, ['Build', 'Verify']);
     assert.deepEqual(RULE_SECTIONS.ticket, ['Understand']);
     assert.deepEqual(RULE_SECTIONS.root_cause, ['Plan']);
     assert.deepEqual(RULE_SECTIONS.publish, ['Commit & PR']);

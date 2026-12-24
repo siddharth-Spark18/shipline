@@ -2,6 +2,7 @@
 // manifests change, so the index keeps only raw rows. Node 20+, no dependencies.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { RETIRED_STEPS, migrateManifest } from '../../../templates/shipline/bin/lib.mjs';
 import { stateDir, tasksDir } from '../../store.mjs';
 
 const readJson = (file) => {
@@ -20,7 +21,7 @@ const ms = (iso) => {
 // Every task of a repo's store (open, done, abandoned) as the usage analysis needs it:
 // { slug, dir, title, type, branch, created, updated, complete, abandoned, stepLog [{ step, at, ms, session, cwd, event }],
 //   sessions (from the step log and `sessions`), bound (sessions of the owner and state files: the older-task link), cwds }.
-// A 2.x manifest and an unreadable one are left out.
+// A 2.x manifest and an unreadable one are left out; a nine-step (version 2) one is read as version 3.
 export function readTasks(root) {
   const base = tasksDir(root);
   if (!existsSync(base)) return [];
@@ -45,12 +46,18 @@ export function readTasks(root) {
   for (const d of readdirSync(base, { withFileTypes: true })) {
     if (!d.isDirectory()) continue;
     const dir = path.join(base, d.name);
-    const m = readJson(path.join(dir, 'manifest.json'));
-    if (!isObj(m) || !isObj(m.task) || m.version !== 2 || !Array.isArray(m.steps)) continue;
+    // A version 2 manifest (nine steps) is read as version 3; the retired step ids in its log are mapped (explore -> plan, ...).
+    const m = migrateManifest(readJson(path.join(dir, 'manifest.json')));
+    if (!isObj(m) || !isObj(m.task) || m.version !== 3 || !Array.isArray(m.steps)) continue;
     const stepLog = (Array.isArray(m.step_log) ? m.step_log : [])
       .filter((e) => isObj(e) && ms(e.at) !== null && typeof e.event === 'string')
       .map((e) => ({
-        step: typeof e.step === 'string' ? e.step : null,
+        step:
+          typeof e.step === 'string'
+            ? Object.prototype.hasOwnProperty.call(RETIRED_STEPS, e.step)
+              ? RETIRED_STEPS[e.step]
+              : e.step
+            : null,
         at: e.at,
         ms: ms(e.at),
         session: typeof e.session === 'string' ? e.session : null,
@@ -75,6 +82,15 @@ export function readTasks(root) {
       updated: ms(m.task.updated),
       complete: m.complete === true,
       abandoned: isObj(m.abandoned),
+      // The task's own steps, in its order, with their names (custom steps have ids of their own).
+      stepOrder: m.steps.filter((s) => isObj(s) && typeof s.id === 'string').map((s) => s.id),
+      stepNames: Object.fromEntries(
+        m.steps
+          .filter(
+            (s) => isObj(s) && typeof s.id === 'string' && typeof s.name === 'string' && s.name,
+          )
+          .map((s) => [s.id, s.name]),
+      ),
       stepLog,
       sessions: [...sessions],
       bound: [...bound],

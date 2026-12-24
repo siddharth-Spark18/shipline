@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { agentName } from '@/lib/flow';
 import { usageSessionHash, usageTaskHash } from '@/lib/routes';
+import { stopsText } from '@/lib/stops';
 import { GROUP_TITLE, cacheWrite, fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
 import type { UsageGroup, UsageRow } from '@/lib/types';
 
@@ -25,14 +27,19 @@ interface TableProps {
   hrefOf?: (row: UsageRow) => string | null;
 }
 
+/** What a row is called: an agent by its friendly name (the row's key stays the raw type, for filters and links). */
+const labelOf = (row: UsageRow, group: UsageGroup) =>
+  group === 'agent' ? agentName(row.label) : row.label;
+
 /** The name of a row and, under it, its context (the project, the agent's description, the tool of a target). */
 function Name({
   row,
+  group,
   onDrill,
   hrefOf,
-}: Pick<TableProps, 'onDrill' | 'hrefOf'> & { row: UsageRow }) {
+}: Pick<TableProps, 'onDrill' | 'hrefOf' | 'group'> & { row: UsageRow }) {
   const href = hrefOf ? hrefOf(row) : null;
-  const text = <span className="min-w-0 break-words font-medium">{row.label}</span>;
+  const text = <span className="min-w-0 break-words font-medium">{labelOf(row, group)}</span>;
   return (
     <span className="flex min-w-0 flex-col items-start gap-0.5 text-left">
       {href ? (
@@ -88,6 +95,14 @@ function OutputCell({ row }: { row: UsageRow }) {
       )}
     </td>
   );
+}
+
+/** The stops of a row under its error count, muted: they are not errors. Nothing when there are none. */
+function Stops({ stops }: { stops: UsageRow['stops'] }) {
+  const text = stopsText(stops);
+  return text ? (
+    <span className="block text-xs font-normal text-muted-foreground">{text}</span>
+  ) : null;
 }
 
 const hasTools = (group: UsageGroup) => group === 'tool' || group === 'target';
@@ -158,7 +173,7 @@ export function RowsTable(props: TableProps) {
           {rows.map((r) => (
             <tr key={r.key} className="border-b last:border-b-0">
               <th scope="row" className="px-2 py-1.5 text-left font-normal">
-                <Name row={r} onDrill={onDrill} hrefOf={hrefOf} />
+                <Name row={r} group={group} onDrill={onDrill} hrefOf={hrefOf} />
               </th>
               <td className={TD}>{fmtTokens(r.totals.input)}</td>
               <OutputCell row={r} />
@@ -170,7 +185,10 @@ export function RowsTable(props: TableProps) {
               {group === 'agent' && <td className={TD}>{r.runs ?? ''}</td>}
               {hasTools(group) && (
                 <>
-                  <td className={TD}>{r.errors ?? 0}</td>
+                  <td className={TD}>
+                    {r.errors ?? 0}
+                    <Stops stops={r.stops} />
+                  </td>
                   <td className={TD}>~{fmtTokens(r.estResultTokens ?? 0)}</td>
                 </>
               )}
@@ -221,7 +239,7 @@ function RowCard({
           <ChevronRightIcon className="size-4 shrink-0" aria-hidden />
         )}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="break-words text-sm font-medium">{row.label}</span>
+          <span className="break-words text-sm font-medium">{labelOf(row, group)}</span>
           {row.context && (
             <span className="break-words text-xs text-muted-foreground">{row.context}</span>
           )}
@@ -247,6 +265,7 @@ function RowCard({
             {hasTools(group) && (
               <>
                 <Fact label="Errors" value={String(row.errors ?? 0)} />
+                {stopsText(row.stops) && <Fact label="Stopped" value={stopsText(row.stops)} />}
                 <Fact
                   label="Est. result tokens"
                   value={`~${fmtTokens(row.estResultTokens ?? 0)}`}

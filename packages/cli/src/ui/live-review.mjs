@@ -35,6 +35,8 @@ import {
   summarize,
   transcriptSignature,
 } from './transcript.mjs';
+import { agentName } from './agent-names.mjs';
+import { stopKindOf, stopWord } from './tool-stops.mjs';
 import { knownProjects, listRepos, loadAll, usageRow } from './usage/index.mjs';
 import { costOf } from './usage/prices.mjs';
 import { prepare, sessionSummary, taskSummary } from './usage/report.mjs';
@@ -277,7 +279,7 @@ function transcriptItems(file, name) {
           const text = toolResultText(b);
           const trimmed = text.length > RESULT_CAP;
           add(
-            `← ${b.is_error === true ? 'ERROR' : 'ok'} ${text.slice(0, RESULT_CAP)}${trimmed ? ` (${text.length} chars)` : ''}`,
+            `← ${b.is_error === true ? stopWord(stopKindOf(text)) : 'ok'} ${text.slice(0, RESULT_CAP)}${trimmed ? ` (${text.length} chars)` : ''}`,
           );
         } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
           const note = taskNotificationText(b.text.trim());
@@ -358,9 +360,9 @@ function buildTranscript({ repo, sessions, stepLog }) {
       const sub = transcriptItems(path.join(subDir, f), `subagents/${f}`);
       if (!sub.items.length) continue;
       push(sub.first ?? sub.items[0].t, [
-        `### Subagent ${type} (${agentId}): ${description}`,
+        `### Subagent ${agentName(type)} (${agentId}): ${description}`,
         ...sub.items.map((i) => i.text),
-        `### End of subagent ${type}`,
+        `### End of subagent ${agentName(type)}`,
       ]);
     }
   }
@@ -384,6 +386,37 @@ function writeTranscript(key, input) {
     log('live-review-transcript-failed', { key, message: e && e.message });
     return false;
   }
+}
+
+// The name of a task entry's current step, from its manifest; null when it has none.
+function stepNameOf(entry) {
+  const steps =
+    entry && entry.manifest && Array.isArray(entry.manifest.steps) ? entry.manifest.steps : [];
+  const cur = steps.find((s) => s && s.id === entry.next);
+  return cur && typeof cur.name === 'string' && cur.name ? cur.name : null;
+}
+
+// The status word the list and the details page share: a task is running, abandoned, finished or open; a chat is
+// running or ended. One helper, so the two can't differ.
+function reviewStatus({ kind, running, abandoned, complete }) {
+  if (kind === 'chat') return running ? 'running' : 'ended';
+  if (running) return 'running';
+  if (abandoned) return 'abandoned';
+  return complete ? 'finished' : 'open';
+}
+
+// A task's steps as the details page's timeline reads them, custom ones included; [] without steps.
+function stepsOf(entry) {
+  const steps =
+    entry && entry.manifest && Array.isArray(entry.manifest.steps) ? entry.manifest.steps : [];
+  return steps
+    .filter((s) => s && typeof s.id === 'string')
+    .map((s) => ({
+      id: s.id,
+      name: typeof s.name === 'string' && s.name ? s.name : s.id,
+      status: typeof s.status === 'string' ? s.status : 'pending',
+      ...(s.custom === true ? { custom: true } : {}),
+    }));
 }
 
 // What a Shipline run is, one line per step, for the system prompt.
@@ -411,7 +444,7 @@ export function buildSystemPrompt({ kind, title, readable }) {
     '',
     ...(readable.some((r) => r.label === READABLE_LABEL)
       ? [
-          `Read the Readable transcript first: it is the whole story in time order, with the step markers and the subagent runs inline. Each entry starts with its time and [file:line], the raw line it came from. Open the raw session files only for detail the transcript lacks (long texts and tool results are shortened in it).`,
+          `Read the Readable transcript first: it is the whole story in time order, with the step markers and the subagent runs inline. Each entry starts with its time and [file:line], the raw line it came from. A failed tool call reads ERROR, or STOPPED (guardrail | unanswered | declined | interrupted) when it was stopped on purpose (a guardrail or hook, a card nobody answered, the user's decline, a shutdown): a stop is not a failure of the work, so say "stopped" for those and "error" only for ERROR. Subagents are named as the app names them (for example "QA tester"), not by their raw type. Open the raw session files only for detail the transcript lacks (long texts and tool results are shortened in it).`,
           '',
         ]
       : []),
@@ -568,6 +601,7 @@ export function createLiveReview(app, opts = {}) {
       const latest = [...withTask].sort((a, b) =>
         String(b.last_active || '').localeCompare(String(a.last_active || '')),
       )[0];
+      const running = withTask.some((c) => chatRunning(repo, c));
       return {
         target,
         key,
@@ -579,8 +613,17 @@ export function createLiveReview(app, opts = {}) {
             ? entry.manifest.task.title
             : target.slug,
         step: entry.next || null,
+        // The current step's name (a custom step has one of its own); the page falls back to the id.
+        stepName: stepNameOf(entry),
         stepLog: task ? task.stepLog : [],
-        running: withTask.some((c) => chatRunning(repo, c)),
+        running,
+        status: reviewStatus({
+          kind: 'task',
+          running,
+          abandoned: task ? task.abandoned : Boolean(entry.manifest.abandoned),
+          complete: task ? task.complete : Boolean(entry.manifest.complete),
+        }),
+        steps: stepsOf(entry),
         chatId: latest ? latest.id : null,
         sessions,
         chatIds: new Set(withTask.map((c) => c.id)),
@@ -590,6 +633,7 @@ export function createLiveReview(app, opts = {}) {
     }
     const chat = chats.find((c) => c.id === target.chatId);
     if (!chat) throw new HttpError(404, 'unknown-chat', 'No such chat');
+    const chatIsRunning = chatRunning(repo, chat);
     return {
       target,
       key,
@@ -599,7 +643,9 @@ export function createLiveReview(app, opts = {}) {
       title: chat.title || `Chat ${short(chat.id)}`,
       step: null,
       stepLog: [],
-      running: chatRunning(repo, chat),
+      running: chatIsRunning,
+      status: reviewStatus({ kind: 'chat', running: chatIsRunning }),
+      steps: [],
       chatId: chat.id,
       sessions: new Set([chat.id]),
       chatIds: new Set([chat.id]),
@@ -642,9 +688,13 @@ export function createLiveReview(app, opts = {}) {
         title: r.title,
         project: r.repo.name,
         step: r.step,
+        ...(r.stepName ? { stepName: r.stepName } : {}),
         running: r.running,
+        status: r.status,
+        steps: r.steps,
         chatId: r.chatId,
       },
+      auto: record && record.auto ? record.auto : null,
       readable: readableFor(r).readable,
       usage: summary && summary.totals.requests > 0 ? summary.totals : null,
       review: {
@@ -729,14 +779,14 @@ export function createLiveReview(app, opts = {}) {
           project: repo.name,
           slug: task.slug,
           title: task.title || task.slug,
-          status: running
-            ? 'running'
-            : task.abandoned
-              ? 'abandoned'
-              : task.complete
-                ? 'finished'
-                : 'open',
+          status: reviewStatus({
+            kind: 'task',
+            running,
+            abandoned: task.abandoned,
+            complete: task.complete,
+          }),
           step: entry && !task.abandoned && !task.complete ? entry.next || null : null,
+          stepName: entry && !task.abandoned && !task.complete ? stepNameOf(entry) : null,
           lastActivity,
           usage: usageOf(taskUse, `${repo.repoId}~${task.slug}`),
           review: reviewOf(key),
@@ -753,7 +803,7 @@ export function createLiveReview(app, opts = {}) {
           project: repo.name,
           chatId: chat.id,
           title: chat.title || `Chat ${short(chat.id)}`,
-          status: chatRunning(repo, chat) ? 'running' : 'ended',
+          status: reviewStatus({ kind: 'chat', running: chatRunning(repo, chat) }),
           step: null,
           lastActivity: chat.last_active || chat.created || null,
           usage: usageOf(sessionUse, `${repo.repoId}~${chat.id}`),

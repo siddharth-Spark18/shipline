@@ -6,6 +6,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { detectEol, toEol } from '../templates/shipline/bin/lib.mjs';
 import {
@@ -15,6 +16,7 @@ import {
 import { INTERFACE, compareInterface, isPreOne, preOneMessage, readRepoVersion, semverGt } from './interface.mjs';
 import { mergeSettingsObject, parseSettings } from './init.mjs';
 import { KNOWN_STUB_RULES } from './known-stub-rules.mjs';
+import { mergeRules } from './rules-migration.mjs';
 import { listProjects, probeStateOf, registerQuietly } from './registry.mjs';
 import { DROPPED_CONFIG_KEYS } from './setup-schema.mjs';
 import { isInside, peekStore, storeDir } from './store.mjs';
@@ -23,6 +25,17 @@ const require = createRequire(import.meta.url);
 const KNOWN = require('./known-hashes.json');
 
 const readText = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
+
+// The released rules.md texts: the default the repo's file started from is the one whose hash VERSION recorded.
+const RELEASED_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'released');
+const RULES_PATH = '.claude/skills/shipline-workflow/rules.md';
+// A rules.md written for the nine-step path still has one of these headings (a merged or new one doesn't).
+const OLD_STEP_HEADINGS = /^##[ \t]+(Explore|Test|Self-review)[ \t]*$/m;
+function oldRulesDefault(record) {
+  const texts = ['3.0.0', '3.1.0'].map((v) => readFileSync(path.join(RELEASED_DIR, `rules-${v}.md`), 'utf8'));
+  const recorded = record && record[RULES_PATH];
+  return texts.find((t) => sha256(Buffer.from(t)) === recorded) || texts[texts.length - 1];
+}
 
 // ---------- small helpers ----------
 
@@ -90,7 +103,7 @@ export function isUnedited(cur, to, record) {
 // repo already has that are left as they are. Both are for the workflow export.
 function planFiles(root, version, force, { source = null, keep = [] } = {}) {
   const record = version.files || null;
-  const plan = { add: [], replace: [], remove: [], skip: [], same: [], hashes: {} };
+  const plan = { add: [], replace: [], remove: [], skip: [], same: [], merged: [], hashes: {} };
   const owned = ownedTemplateFiles();
   const ownedPaths = new Set(owned.map((f) => f.to));
   const excluded = new Set(version.excluded || []);
@@ -119,6 +132,13 @@ function planFiles(root, version, force, { source = null, keep = [] } = {}) {
       plan.hashes[f.to] = recordHash;
     } else if (isUnedited(curHash, f.to, record) || force || over) {
       plan.replace.push({ to: f.to, data, forced: !isUnedited(curHash, f.to, record) });
+      plan.hashes[f.to] = recordHash;
+    } else if (f.to === RULES_PATH && !over && (record && record[f.to] ? record[f.to] !== recordHash : OLD_STEP_HEADINGS.test(current.toString('utf8')))) {
+      // An edited rules.md written for the nine-step path: merged into the new one, its edits marked "(review)". It is recorded
+      // by the shipped file's hash, so a later upgrade still sees it as edited.
+      const r = mergeRules(current.toString('utf8'), oldRulesDefault(record), shipped.toString('utf8'));
+      plan.replace.push({ to: f.to, data: Buffer.from(r.text), forced: false, merged: r.merged });
+      if (r.merged) plan.merged.push(f.to);
       plan.hashes[f.to] = recordHash;
     } else {
       plan.skip.push({ to: f.to, data, newHash, diff: lineDiff(current.toString('utf8'), data.toString('utf8')) });
@@ -216,10 +236,10 @@ const CLOSED_REASON = 'Closed by the 3.0 upgrade';
 // Which section(s) of rules.md each old rules file moves to.
 export const RULE_SECTIONS = {
   ticket: ['Understand'], questions: ['Understand'], question: ['Understand'], reproduce: ['Understand'],
-  feasibility: ['Explore'], research: ['Explore'],
+  feasibility: ['Plan'], research: ['Plan'],
   plan: ['Plan'], refactor_plan: ['Plan'], root_cause: ['Plan'], wireframes: ['Plan'], outline: ['Plan'], assess: ['Plan'],
   implement: ['Build'], fix: ['Build'], write: ['Build'], upgrade: ['Build'], prepare: ['Build'],
-  verify: ['Test', 'Verify'], review: ['Self-review'], pr: ['Commit & PR'], publish: ['Commit & PR'],
+  verify: ['Build', 'Verify'], review: ['Verify'], pr: ['Commit & PR'], publish: ['Commit & PR'],
 };
 
 const normalizeLf = (text) => toEol(text, '\n');
@@ -637,7 +657,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
     return 1;
   }
   if (!existsSync(path.join(root, '.shipline', 'config.yml'))) {
-    console.error('shipline: no .shipline/ found here. Run `npx @forgeyard/shipline init` first.');
+    console.error('shipline: no .shipline/ found here. Set the repo up first (Commit workflow to repo in the Shipline app).');
     return 1;
   }
   // The repo has Shipline: it belongs in the machine-wide project list (a dry run changes nothing).
@@ -652,7 +672,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   const rel = compareInterface(version, INTERFACE);
   if (rel === 'repo-newer' || (rel === 'same' && semverGt(version.package, PACKAGE_VERSION))) {
     const v = version.package || `interface ${version.interface}`;
-    console.error(`shipline: this repo was set up with Shipline ${v}, which is newer than this CLI (${PACKAGE_VERSION}). Run \`npx @forgeyard/shipline@${version.package || 'latest'} ...\` instead. Nothing was changed.`);
+    console.error(`shipline: this repo was set up with Shipline ${v}, which is newer than this version (${PACKAGE_VERSION}). Update the Shipline app. Nothing was changed.`);
     return 1;
   }
 
@@ -673,7 +693,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   const editedBin = force ? [] : files.skip.filter((f) => !f.removed && /^\.shipline\/bin\/[^/]+$/.test(f.to) && f.to !== VERSION_FILE);
   if (editedBin.length) {
     const lines = [
-      `shipline: .shipline/bin/ has local edits (${editedBin.map((f) => f.to.replace('.shipline/bin/', '')).join(', ')}). Its scripts must all be the same version, so upgrade won't replace only some of them. Save your edits, run \`shipline upgrade --force\`, then re-apply them. Nothing was changed.`,
+      `shipline: .shipline/bin/ has local edits (${editedBin.map((f) => f.to.replace('.shipline/bin/', '')).join(', ')}). Its scripts must all be the same version, so upgrade won't replace only some of them. Save your edits, run \`node packages/cli/scripts/dev-cli.mjs upgrade --force\`, then re-apply them. Nothing was changed.`,
     ];
     for (const f of editedBin) lines.push('', `  ${f.to}: changes it would get`, ...f.diff);
     console.error(lines.join('\n'));
@@ -702,7 +722,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   out.push(`  repo: ${version.package || 'unknown'} (interface ${version.interface}) -> ${PACKAGE_VERSION} (interface ${INTERFACE})`);
   out.push('', 'Files');
   for (const f of files.add) out.push(`  + add      ${f.to}`);
-  for (const f of files.replace) out.push(`  ~ replace  ${f.to}${f.forced ? ' (edited, --force)' : ''}`);
+  for (const f of files.replace) out.push(`  ~ replace  ${f.to}${f.forced ? ' (edited, --force)' : f.merged ? ': merged with your edits; look for (review)' : ''}`);
   for (const f of files.remove) out.push(`  - remove   ${f.to}`);
   if (![...files.add, ...files.replace, ...files.remove].length) out.push('  (no file changes)');
   for (const s of skipped) {
@@ -783,7 +803,7 @@ export async function runUpgrade({ target, yes = false, dryRun = false, force = 
   console.log(`\nUpgraded to ${PACKAGE_VERSION} (interface ${INTERFACE}).
 
 Next:
-  - review and commit the changes;${migration.carry.items.length ? '\n  - review "From your old rules (review)" in .claude/skills/shipline-workflow/rules.md (/shipline-setup helps fold it in);' : ''}
+  - review and commit the changes;${files.merged.length ? '\n  - rules.md: merged with your edits; look for (review) in .claude/skills/shipline-workflow/rules.md;' : ''}${migration.carry.items.length ? '\n  - review "From your old rules (review)" in .claude/skills/shipline-workflow/rules.md (/shipline-setup helps fold it in);' : ''}
   - restart any running Claude Code sessions so they pick up the new hooks.`);
   report.outcome = 'upgraded';
   return 0;

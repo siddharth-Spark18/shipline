@@ -33,6 +33,7 @@ import {
 } from '@/lib/queries';
 import {
   ALL_HASH,
+  allHash,
   CHATS_HASH,
   NEW_HASH,
   OLD_HEALTH_HASH,
@@ -69,6 +70,7 @@ import { LiveReviewPage } from '@/pages/review/live-review-page';
 import { UsageDetailPage } from '@/pages/usage/usage-detail-page';
 import { UsagePage } from '@/pages/usage/usage-page';
 import { OnboardingPage } from '@/pages/onboarding/onboarding-page';
+import { mayLeave } from '@/lib/leave-guard';
 import SettingsPage from '@/pages/settings/settings-page';
 
 /** /pair is the phone's pairing screen (it has no cookie yet); everything else is the app. */
@@ -291,6 +293,8 @@ function MainApp() {
   // Whether this server is the desktop app's (a phone paired to it has no bridge), and the app-wide usage limit.
   useAppInfo();
   const [hash, setHash] = useState(() => window.location.hash);
+  // The address of the view on screen (a view with unsaved changes may keep it, see lib/leave-guard.ts).
+  const shownHash = useRef(hash);
   const sidebar = useSidebarState(hash.startsWith('#/chat/'));
   // A folder that is not a git repository: the dialog offers to start one (the desktop app).
   const [gitInitDir, setGitInitDir] = useState<string | null>(null);
@@ -331,7 +335,18 @@ function MainApp() {
   }, [theme]);
 
   useEffect(() => {
-    const onHash = () => setHash(window.location.hash);
+    const onHash = () => {
+      const next = window.location.hash;
+      if (next === shownHash.current) return;
+      if (!mayLeave(next)) {
+        // The view on screen has unsaved changes and is asking about them: the address goes back to it, as a new entry, so
+        // the page that Back pointed at stays in the history.
+        window.history.pushState(null, '', shownHash.current || '#');
+        return;
+      }
+      shownHash.current = next;
+      setHash(next);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -505,6 +520,8 @@ function MainApp() {
   if (redirectTo) return null;
 
   const navigate = (next: string) => {
+    if (next !== shownHash.current && !mayLeave(next)) return;
+    shownHash.current = next;
     if (window.location.hash !== next) window.location.hash = next;
     setHash(next);
   };
@@ -565,6 +582,9 @@ function MainApp() {
       content = (
         <Scroll>
           <OverviewPage
+            tab={route.tab}
+            project={route.project}
+            onTab={(tab, project) => navigate(allHash(tab, project))}
             onOpenFolder={pickFolder}
             onOpenChat={(id) => navigate(chatHash(id))}
             onNewChat={(id) => navigate(newHash(id))}
@@ -611,6 +631,7 @@ function MainApp() {
             section={route.section}
             project={route.project}
             tab={route.tab}
+            step={route.step}
             projects={projects}
             projectId={currentId}
             navigate={navigate}
@@ -940,6 +961,8 @@ function MobileShell({
           : { top: viewport.offsetTop, height: viewport.height }
       }
     >
+      {/* The Mac app zoomed in far enough gets this layout too: a strip to drag, with room for the window's buttons. */}
+      {desktop() && <div className="desktop-drag h-12 shrink-0 border-b" aria-hidden />}
       <main id={MAIN_ID} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
         {children}
       </main>

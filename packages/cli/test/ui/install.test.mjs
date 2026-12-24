@@ -141,7 +141,7 @@ describe('GET /api/install/info', () => {
     assert.equal(i.detected.lint, 'npm run lint');
     assert.equal(i.detected.build, '');
     assert.ok(i.detected.sources.test);
-    assert.deepEqual(i.agents.map((a) => a.name), ['builder', 'reviewer', 'qa-bug-hunter']);
+    assert.deepEqual(i.agents.map((a) => a.name), ['researcher', 'debugger', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
     assert.ok(i.agents.every((a) => typeof a.description === 'string' && a.description.length > 10));
     assert.deepEqual(i.repoAgents, ['planner']);
     assert.deepEqual(i.excluded, [AGENT('planner'), AGENT('wireframe-proposer')]);
@@ -149,7 +149,7 @@ describe('GET /api/install/info', () => {
     assert.deepEqual(i.base, { settings: null, claudeMd: null });
     const paths = i.files.map((f) => f.path);
     for (const p of ['.shipline/config.yml', '.shipline/bin/VERSION', '.claude/skills/shipline-workflow/rules.md', '.claude/settings.json', 'CLAUDE.md']) assert.ok(paths.includes(p), p);
-    assert.ok(!paths.some((p) => /workflows\/|\.shipline\/rules|ci-check|researcher|designer|\.github/.test(p)), paths.join(', '));
+    assert.ok(!paths.some((p) => /workflows\/|\.shipline\/rules|ci-check|designer|\.github/.test(p)), paths.join(', '));
     assert.deepEqual(i.files.find((f) => f.path === 'CLAUDE.md'), { path: 'CLAUDE.md', action: 'create' });
     assert.ok(!paths.includes(AGENT('planner')), "the team's own agent is not written");
     assert.deepEqual(snapshot(dir), before, 'reading the summary writes nothing');
@@ -208,7 +208,7 @@ describe('POST /api/install', () => {
     assert.equal(s.json.versionState, 'same');
     const setup = await api(u, 'GET', '/api/setup');
     assert.equal(setup.status, 200, setup.text);
-    assert.deepEqual(setup.json.agents.shipline.filter((a) => a.installed).map((a) => a.name), ['planner', 'builder', 'reviewer', 'qa-bug-hunter']);
+    assert.deepEqual(setup.json.agents.shipline.filter((a) => a.installed).map((a) => a.name), ['planner', 'researcher', 'debugger', 'plan-reviewer', 'qa-bug-hunter', 'builder', 'docs-writer', 'reviewer', 'security-reviewer']);
     assert.equal((await api(u, 'GET', '/api/tasks')).status, 200);
     assert.equal((await api(u, 'GET', '/api/diagnostics')).status, 404);
     const ev = await openEvents(u);

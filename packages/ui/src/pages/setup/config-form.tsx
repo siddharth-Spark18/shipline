@@ -12,12 +12,12 @@ import {
   withPlansDir,
   withPlansOutOfRepo,
 } from '@/pages/setup/config-edits';
-import { MachineCommandsCard } from '@/pages/setup/machine-setup';
+import { MachineCommandsCard, QA_HELP } from '@/pages/setup/machine-setup';
 import { OtherFields } from '@/pages/setup/other-fields';
 import type { ConfigModel, SetupFile } from '@/lib/types';
 
-// `skills` is edited in the Agents & skills section and the guardrail keys in the Guardrails section, so none of
-// them is listed as an "other field" here.
+// `skills` is edited in the Agents & skills section, the guardrail keys in the Guardrails section and `steps` in the Steps
+// tab, so none of them is listed as an "other field" here.
 const TOP_KEYS = [
   'branch_pattern',
   'stale_task_days',
@@ -29,6 +29,7 @@ const TOP_KEYS = [
   'rails_commands',
   'protected_paths',
   'scope_check',
+  'steps',
 ];
 const COMMAND_KEYS = ['test', 'lint', 'build'];
 const COMMAND_HELP: Record<string, string> = {
@@ -185,8 +186,15 @@ export function ConfigForm({
             hint="Starts the app from the chat's Preview tab, for example npm run dev. stage.mjs check never runs it."
             onChange={(v) => onChange(withDevCommand(model, v))}
           />
+          <TextField
+            id="cfg-cmd-qa"
+            label="QA"
+            value={(model.commands?.qa as string | undefined) ?? ''}
+            hint={QA_HELP}
+            onChange={(v) => setCommand('qa', v)}
+          />
           {model.commands && (
-            <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev']} />
+            <OtherFields value={model.commands} known={[...COMMAND_KEYS, 'dev', 'qa']} />
           )}
         </FormCard>
       )}
@@ -194,12 +202,12 @@ export function ConfigForm({
       {sharedFields && (
         <>
           {/* Two independent groups: side by side when the form is wide. */}
-          <div className="grid items-start gap-4 @[900px]:grid-cols-2">
+          <div className="grid items-start gap-4 @[760px]:grid-cols-2">
             <FormCard
               title="Tasks and tickets"
               description="How branches are named and when a task counts as stale."
             >
-              <div className="grid gap-4 sm:grid-cols-2 @[900px]:grid-cols-1">
+              <div className="grid gap-4 sm:grid-cols-2 @[760px]:grid-cols-1">
                 <TextField
                   id="cfg-branch-pattern"
                   label="Branch pattern"
@@ -237,32 +245,30 @@ export function ConfigForm({
               </div>
             </FormCard>
 
-            <FormCard
-              title="Plans"
-              description="Where a task's plan and wireframes are written. In the repo they are committed with the PR."
-            >
+            <FormCard title="Plans" description="Where a task's plan and wireframes are written.">
               <div className="flex flex-col gap-4">
-                <TextField
-                  id="cfg-plans-dir"
-                  label="Plans folder"
-                  value={typeof model.plans_dir === 'string' ? model.plans_dir : ''}
-                  error={plansDirError(model.plans_dir)}
-                  disabled={model.plans_dir === false}
-                  hint="A folder inside the repo, for example docs/plans (the default). Each task writes <task>.md and <task>.wireframes.html there."
-                  onChange={(v) => onChange(withPlansDir(model, v))}
-                />
                 <div className="flex items-center gap-3">
                   <Switch
                     id="cfg-plans-out"
                     checked={model.plans_dir === false}
                     onCheckedChange={(on) => onChange(withPlansOutOfRepo(model, on))}
                   />
-                  <Label htmlFor="cfg-plans-out">
+                  <Label htmlFor="cfg-plans-out" className="leading-snug">
                     {inApp
                       ? "Keep plans out of the repo (they stay in Shipline's task folder on this Mac)"
                       : 'Keep plans out of the repo (they stay in the task folder under ~/.shipline)'}
                   </Label>
                 </div>
+                {model.plans_dir !== false && (
+                  <TextField
+                    id="cfg-plans-dir"
+                    label="Plans folder"
+                    value={typeof model.plans_dir === 'string' ? model.plans_dir : ''}
+                    error={plansDirError(model.plans_dir)}
+                    hint="A folder inside the repo, for example docs/plans (the default). Each task writes <task>.md and <task>.wireframes.html there, committed with the PR."
+                    onChange={(v) => onChange(withPlansDir(model, v))}
+                  />
+                )}
               </div>
             </FormCard>
           </div>

@@ -169,14 +169,19 @@ async function materialize(root, ref, dir) {
 const shQuote = (p) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
 const MACHINE_HEADER = /^# Shipline machine config:.*\n# `commands` below is not used:.*\n/;
 
-// config.yml: the machine one (Workflow settings) with this repo's commands (test, lint, build, dev) filled in.
+// config.yml: the machine one (Workflow settings) with this repo's commands (test, lint, build, dev, qa) filled in.
 function exportConfig(root) {
   let t = readFileSync(machinePaths().config, 'utf8').replace(
     MACHINE_HEADER,
     '# Shipline config. Edit by hand or run /shipline-setup in Claude Code.\n',
   );
   t = fillCommands(t, readMachineData(root).commands);
-  return t;
+  // `steps.agents` and a custom step's `agent` name Shipline's agents as `shipline:<name>`; in a committed repo they are the
+  // repo's own `.claude/agents` files, named bare.
+  return t.replace(
+    /^([ \t]*(?:-[ \t]+)?(?:agent|plan|build|qa|reviewer|plan_review|security_review|research|debug|docs|wireframes):[ \t]+)(["']?)shipline:([A-Za-z0-9][A-Za-z0-9_.-]*)\2([ \t]+#.*)?$/gm,
+    '$1$3$4',
+  );
 }
 
 // rules.md: the machine one, with the machine's paths and the plugin's names turned back into the committed form
@@ -195,6 +200,10 @@ function exportRules() {
   };
   swap(shQuote(p.stage), 'node .shipline/bin/stage.mjs');
   swap(p.stage, 'node .shipline/bin/stage.mjs');
+  swap(shQuote(p.qaRun), 'node .shipline/bin/qa-run.mjs');
+  swap(p.qaRun, 'node .shipline/bin/qa-run.mjs');
+  swap(`${p.security}/`, '.claude/skills/shipline-workflow/security/');
+  swap(`${p.contracts}/`, '.claude/skills/shipline-workflow/contracts/');
   swap(p.rules, RULES_PATH);
   swap(p.config, CONFIG_PATH);
   swap(`${p.bin}/`, '.shipline/bin/');
@@ -202,7 +211,7 @@ function exportRules() {
   if (homeForModel() !== '~/.shipline') swap(homeForModel(), '~/.shipline');
   return t
     .replace(/shipline:(shipline-(?:workflow|setup))/g, '$1')
-    .replace(/shipline:(planner|builder|reviewer|qa-bug-hunter|wireframe-proposer)/g, '$1');
+    .replace(new RegExp(`shipline:(${shippedAgents().join('|')})(?![\\w-])`, 'g'), '$1');
 }
 
 // ---------- planning one tree ----------

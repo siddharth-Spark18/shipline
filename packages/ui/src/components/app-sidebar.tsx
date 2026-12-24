@@ -33,7 +33,7 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar';
 import { sortChats } from '@/components/chat-row';
-import { FolderlessDeleteDialog } from '@/components/folderless-chats';
+import { FolderlessDeleteDialog, withoutMoved } from '@/components/folderless-chats';
 import {
   ChatGroup,
   SidebarChatRow,
@@ -42,6 +42,7 @@ import {
   useCollapsedGroups,
   type ChatRowData,
 } from '@/components/sidebar-chat-row';
+import { useNow } from '@/lib/time';
 import { SidebarSearch, matchesSearch } from '@/components/sidebar-search';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -172,6 +173,8 @@ export function AppSidebar({
   const [query, setQuery] = useState('');
   const searching = query.trim() !== '';
   const [collapsed, toggleGroup] = useCollapsedGroups();
+  // One timer for every row's age.
+  const now = useNow();
   const [renaming, setRenaming] = useState<ChatRowData | null>(null);
   const [deleting, setDeleting] = useState<ChatRowData | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
@@ -191,8 +194,10 @@ export function AppSidebar({
       g.rows.push(rowFromChat(c));
       g.newest = Math.max(g.newest, stamp(c.updatedAt));
     }
-    if (folderless && folderless.length > 0) {
-      const rows = [...folderless]
+    // A chat that moved into a project is listed there; its "No folder" entry stays only when that chat isn't listed.
+    const loose = withoutMoved(folderless ?? [], listed);
+    if (loose.length > 0) {
+      const rows = [...loose]
         .sort((a, b) => stamp(b.lastActive ?? b.createdAt) - stamp(a.lastActive ?? a.createdAt))
         .map(rowFromFolderless);
       out.set(NO_FOLDER, {
@@ -418,6 +423,7 @@ export function AppSidebar({
                     active={
                       active === 'chat' && (r.id === selectedChatId || r.target === selectedChatId)
                     }
+                    now={now}
                     onOpen={() => openRow(r)}
                     onRename={r.movedTo ? undefined : () => setRenaming(r)}
                     onDelete={

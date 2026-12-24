@@ -1,11 +1,10 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { FolderIcon, MoreHorizontalIcon } from 'lucide-react';
+import { AlertTriangleIcon, BellIcon, FolderIcon, MoreHorizontalIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
 import { DOT_CLASS, DOT_LABEL } from '@/components/app-sidebar';
 import { STATE_LABEL } from '@/components/banners';
-import { WAITING_LABEL } from '@/components/chat-row';
 import { EmptyState } from '@/components/empty-state';
 import { IconButton } from '@/components/icon-button';
 import { Page, PageHeader } from '@/components/page';
@@ -26,46 +25,27 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { StepTrail } from '@/components/stage-dots';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { api, getCurrentRepo, setCurrentRepo } from '@/lib/api';
 import { desktop, isDesktop, useIsApp } from '@/lib/desktop';
 import { queryKeys } from '@/lib/events';
 import { useOverview } from '@/lib/queries';
+import { ALL_TABS, type AllTab } from '@/lib/routes';
 import type { Overview } from '@/lib/types';
+import { NeedsYou } from '@/pages/overview/needs-you';
+import { TaskBoard } from '@/pages/overview/task-board';
 import { WorkflowExportDialog } from '@/pages/chat/workflow-export-dialog';
 
 type Card = Overview['projects'][number];
 
-function Section({
-  title,
-  count,
-  children,
-}: {
-  title: string;
-  count?: number;
-  children: ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-2">
-      <h2 className="text-section-title flex items-center gap-2">
-        {title}
-        {count !== undefined && count > 0 && (
-          <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-            {count}
-          </Badge>
-        )}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-const rowClass =
-  'flex min-h-12 w-full min-w-0 items-center gap-2 rounded-lg border bg-card px-3 py-2 text-left text-sm hover:bg-muted active:bg-muted';
-
-/** The step a task is at. */
-const currentStep = (steps: Overview['tasks'][number]['steps']) =>
-  steps.find((s) => s.status === 'current') ?? steps.find((s) => s.status === 'pending');
+const ALL_FILTER = '__all__';
 
 /** A long path with its middle cut out (`~/Projects/…/acme-shop`): the start says where, the end says which. */
 function middleTruncate(path: string, max = 38): string {
@@ -95,11 +75,16 @@ function groupProjects(projects: Card[]): Group[] {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-/** What a project that isn't ok says in the Health section: "acme-shop: the folder is gone". */
-function healthLine(p: Card): string {
-  if (p.state === 'missing') return `${p.name}: the folder is gone`;
-  const why = p.message ?? STATE_LABEL[p.state];
-  return why ? `${p.name}: ${why}` : `${p.name}: needs a look`;
+/** The problem a project card writes out (text with an icon, never colour alone), or null when it has none. */
+function problemOf(p: Card): string | null {
+  if (p.state === 'missing') return 'The folder is gone';
+  if (p.state !== 'ok' && p.state !== 'install')
+    return p.message ?? STATE_LABEL[p.state] ?? 'Needs a look';
+  if (p.committedOlder)
+    return "Its committed Shipline is older than this app's. Update workflow… is in the menu.";
+  if (p.message) return p.message;
+  if (p.dot !== 'green') return 'Needs a look';
+  return null;
 }
 
 function ProjectCard({
@@ -116,6 +101,7 @@ function ProjectCard({
   onUpdateWorkflow: (p: Card) => void;
 }) {
   const state = STATE_LABEL[p.state];
+  const problem = problemOf(p);
   const inApp = useIsApp();
   const where = p.displayRoot ?? p.root;
   const canSettings = p.state === 'ok' || p.state === 'install';
@@ -204,6 +190,12 @@ function ProjectCard({
           )}
         </div>
       )}
+      {problem && (
+        <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden />
+          <span className="min-w-0 break-words">{problem}</span>
+        </p>
+      )}
       {p.note && <div className="text-meta">{p.note}</div>}
       <div className="mt-auto flex flex-wrap gap-2 pt-1">
         {p.state === 'ok' ? (
@@ -225,16 +217,24 @@ function ProjectCard({
 }
 
 /**
- * `#/all`: what needs you across projects (only when something does), one card per project (worktrees grouped under their
- * repo), the tasks in progress (only when there are any) and the projects that aren't healthy (only when one isn't). It reads
+ * `#/all`: three tabs (Board, Projects, Needs you), each with a count. The Board has a column per step with the unfinished
+ * tasks of every project; Projects is one card per project (worktrees grouped under their repo, a problem written on its
+ * card); Needs you lists every waiting chat. The tab and the Board's project filter are in the address. It reads
  * GET /api/overview, which never opens a repo.
  */
 export function OverviewPage({
+  tab,
+  project,
+  onTab,
   onOpenFolder,
   onOpenChat,
   onNewChat,
   onSetup,
 }: {
+  tab: AllTab;
+  /** The Board's project filter from the address; an id that is not a project shows all. */
+  project: string | null;
+  onTab: (tab: AllTab, project: string | null) => void;
   /** The desktop app's native "Open Folder…" (absent in a browser). */
   onOpenFolder?: () => void;
   onOpenChat: (chatId: string) => void;
@@ -277,15 +277,21 @@ export function OverviewPage({
     );
   }
   const { needsYou, projects, tasks } = overview.data;
-  const unhealthy = projects.filter((p) => p.dot !== 'green');
-  const tasksByProject = new Map<string, typeof tasks>();
-  for (const t of tasks) tasksByProject.set(t.repoId, [...(tasksByProject.get(t.repoId) ?? []), t]);
   const cardProps = {
     onNewChat,
     onSetup,
     onRemove: setRemoving,
     onUpdateWorkflow: openUpdate,
   };
+  // The filter only counts when it names a project; the tab counts ignore it.
+  const filter = project && projects.some((p) => p.id === project) ? project : null;
+  const shownTasks = filter ? tasks.filter((t) => t.repoId === filter) : tasks;
+  const countBadge = (n: number) =>
+    n > 0 ? (
+      <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+        {n}
+      </Badge>
+    ) : null;
 
   return (
     <Page width="wide" className="flex flex-col gap-6">
@@ -301,26 +307,6 @@ export function OverviewPage({
         }
       />
 
-      {needsYou.length > 0 && (
-        <Section title="Needs you" count={needsYou.length}>
-          <ul className="flex flex-col gap-2">
-            {needsYou.map((n) => (
-              <li key={`${n.repoId}:${n.chatId}`}>
-                <button type="button" className={rowClass} onClick={() => onOpenChat(n.chatId)}>
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-medium">{n.title || 'Untitled chat'}</span>
-                    <span className="text-meta truncate">
-                      {n.repoName} · {WAITING_LABEL[n.reason]}
-                    </span>
-                  </div>
-                  <Badge className="h-4 px-1.5 text-[10px]">Needs you</Badge>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
       {projects.length === 0 ? (
         <EmptyState
           icon={<FolderIcon />}
@@ -328,83 +314,99 @@ export function OverviewPage({
           description={
             onOpenFolder
               ? 'Open a folder with your code'
-              : 'Run `shipline init` or `shipline ui` in a repo.'
+              : 'Open a folder in the Shipline app on your Mac.'
           }
           action={onOpenFolder && <Button onClick={onOpenFolder}>Open folder…</Button>}
         />
       ) : (
-        <Section title="Projects" count={projects.length}>
-          <div className="flex flex-col gap-4">
-            {/* Projects without worktrees share one grid; a repo with worktrees gets its own labelled grid. */}
-            {solos.length > 0 && (
-              <div className={gridClass}>
-                {solos.map((p) => (
-                  <ProjectCard key={p.id} p={p} {...cardProps} />
-                ))}
+        <Tabs
+          value={ALL_TABS.includes(tab) ? tab : 'board'}
+          onValueChange={(v) => onTab(v as AllTab, filter)}
+          className="gap-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <TabsList className="max-md:h-11" aria-label="All projects views">
+              <TabsTrigger value="board" className="text-foreground/75 max-md:min-h-9">
+                Board {countBadge(tasks.length)}
+              </TabsTrigger>
+              <TabsTrigger value="projects" className="text-foreground/75 max-md:min-h-9">
+                Projects {countBadge(projects.length)}
+              </TabsTrigger>
+              <TabsTrigger value="needs" className="text-foreground/75 max-md:min-h-9">
+                {needsYou.length > 0 && <BellIcon aria-hidden />}
+                Needs you {countBadge(needsYou.length)}
+              </TabsTrigger>
+            </TabsList>
+            {tab === 'board' && projects.length >= 2 && (
+              <div className="flex items-center gap-2 text-sm">
+                <span id="board-project-label" className="text-meta">
+                  Project
+                </span>
+                <Select
+                  value={filter ?? ALL_FILTER}
+                  onValueChange={(id) => onTab('board', id === ALL_FILTER ? null : id)}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="max-md:h-11"
+                    aria-labelledby="board-project-label"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_FILTER}>All projects</SelectItem>
+                    {projects.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
-            {multis.map((g) => (
-              <div key={g.key} className="flex flex-col gap-2">
-                <h3 className="text-meta truncate">{g.label}</h3>
-                <div className={cn(gridClass, 'pl-3')}>
-                  {g.items.map((p) => (
+          </div>
+
+          <TabsContent value="board">
+            {shownTasks.length === 0 ? (
+              <p className="py-6 text-sm text-muted-foreground">
+                {filter ? 'No tasks in progress in this project.' : 'No tasks in progress.'}
+              </p>
+            ) : null}
+            <TaskBoard
+              tasks={shownTasks}
+              needsYou={needsYou}
+              onOpenChat={onOpenChat}
+              onNewChat={onNewChat}
+            />
+          </TabsContent>
+
+          <TabsContent value="projects">
+            <div className="flex flex-col gap-4">
+              {/* Projects without worktrees share one grid; a repo with worktrees gets its own labelled grid. */}
+              {solos.length > 0 && (
+                <div className={gridClass}>
+                  {solos.map((p) => (
                     <ProjectCard key={p.id} p={p} {...cardProps} />
                   ))}
                 </div>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {tasks.length > 0 && (
-        <Section title="Tasks in progress" count={tasks.length}>
-          <div className="flex flex-col gap-3">
-            {projects
-              .filter((p) => tasksByProject.has(p.id))
-              .map((p) => (
-                <div key={p.id} className="flex flex-col gap-2">
-                  <h3 className="text-meta truncate">
-                    {p.name}
-                    {p.branch ? ` · ${p.branch}` : ''}
-                  </h3>
-                  <ul className="flex flex-col gap-2">
-                    {(tasksByProject.get(p.id) ?? []).map((t) => {
-                      const step = currentStep(t.steps);
-                      return (
-                        <li key={t.dir}>
-                          <button
-                            type="button"
-                            className={rowClass}
-                            onClick={() => onNewChat(t.repoId)}
-                          >
-                            <div className="flex min-w-0 flex-1 flex-col gap-1">
-                              <span className="truncate font-medium">{t.title || t.slug}</span>
-                              <span className="text-meta truncate">
-                                {t.type ?? 'task'}
-                                {step ? ` · ${step.name}` : ''}
-                              </span>
-                            </div>
-                            <StepTrail steps={t.steps} />
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
+              )}
+              {multis.map((g) => (
+                <div key={g.key} className="flex flex-col gap-2">
+                  <h3 className="text-meta truncate">{g.label}</h3>
+                  <div className={cn(gridClass, 'pl-3')}>
+                    {g.items.map((p) => (
+                      <ProjectCard key={p.id} p={p} {...cardProps} />
+                    ))}
+                  </div>
                 </div>
               ))}
-          </div>
-        </Section>
-      )}
+            </div>
+          </TabsContent>
 
-      {unhealthy.length > 0 && (
-        <Section title="Health">
-          <ul className="flex flex-col gap-1 text-sm">
-            {unhealthy.map((p) => (
-              <li key={p.id}>{healthLine(p)}</li>
-            ))}
-          </ul>
-        </Section>
+          <TabsContent value="needs">
+            <NeedsYou items={needsYou} onOpenChat={onOpenChat} />
+          </TabsContent>
+        </Tabs>
       )}
 
       {updating && (
@@ -429,7 +431,7 @@ export function OverviewPage({
             <DialogDescription>
               {onOpenFolder
                 ? 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are. Open the folder again to add it back.'
-                : 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are, and `shipline init`, `ui` or `upgrade` in it adds it back.'}
+                : 'This only forgets the project here. The folder, its Shipline files and its task data stay where they are. Open the folder again in the Shipline app to add it back.'}
             </DialogDescription>
           </DialogHeader>
           <code className="rounded bg-muted px-2 py-1 font-mono text-xs break-all">

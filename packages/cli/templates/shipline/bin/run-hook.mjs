@@ -20,14 +20,14 @@ process.stdout.write = (chunk, ...rest) => {
 
 function crashed(err) {
   const first = String((err && err.message) || err || 'unknown error').split(/\r?\n/)[0];
-  const message = `Shipline ${name} hook crashed: ${first}. Its checks are off for this call; run \`npx @forgeyard/shipline upgrade\` or fix .shipline/bin.`;
+  const message = `Shipline ${name} hook crashed: ${first}. Its checks are off for this call. Update the workflow from the Shipline desktop app (All projects, the repo's ⋯ menu, Update workflow…), or ask whoever added Shipline to this repo to update it, or fix .shipline/bin.`;
   if (wrote) process.stderr.write(`${message}\n`);
   else write(JSON.stringify({ systemMessage: message }));
   process.exit(0);
 }
 
 if (!NAMES.includes(name)) {
-  write(JSON.stringify({ systemMessage: `Shipline run-hook: unknown hook "${name}"; its checks are off for this call. Run \`npx @forgeyard/shipline upgrade\`.` }));
+  write(JSON.stringify({ systemMessage: `Shipline run-hook: unknown hook "${name}"; its checks are off for this call. Update the workflow from the Shipline desktop app (All projects, the repo's ⋯ menu, Update workflow…), or ask whoever added Shipline to this repo to update it.` }));
   process.exit(0);
 }
 

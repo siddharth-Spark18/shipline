@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronRightIcon,
   CircleXIcon,
   FileDiffIcon,
@@ -16,6 +17,7 @@ import {
 import { cn } from '@/lib/cn';
 import { agentName } from '@/lib/flow';
 import { DiffCounts } from '@/components/changes-view';
+import { panelSections, usePanelSections, type PanelSection } from '@/lib/panel-sections';
 import { itemKey, type PanelItem } from '@/lib/review-panel';
 import type { AgentState, BackgroundState, BackgroundTask, ChatAgent, DiffStat } from '@/lib/types';
 import { toMs } from '@/pages/chat/timeline';
@@ -168,44 +170,77 @@ function Row({
   );
 }
 
-/** A headed section "Subagents 3", "2 running" on the right, its rows (the first five, then "Show all n"). */
+/**
+ * A list that folds: "Subagents 3", "2 running" on the right, and a dot while folded when a row needs a look. Opening one folds
+ * the others (lib/panel-sections.ts). Open, it shows the first five rows, then "Show all n".
+ */
 function Section({
+  id,
   title,
   count,
   running = 0,
+  attention = false,
   hideEmpty = false,
   children,
 }: {
+  id: PanelSection;
   title: string;
   count: number;
   running?: number;
+  /** A row of the list needs a look. */
+  attention?: boolean;
   /** Leave the section out at zero. */
   hideEmpty?: boolean;
   children: (limit: number) => ReactNode;
 }) {
   const [all, setAll] = useState(false);
+  const open = usePanelSections().section === id;
+  const listId = `panel-section-${id}`;
   if (hideEmpty && count === 0) return null;
   return (
     <section aria-label={`${title} (${count})`} className="flex flex-col">
-      <h3 className="flex items-center gap-2 px-2 pt-2 pb-1 text-xs font-semibold">
-        {title}
-        <span className="rounded-full bg-secondary px-1.5 text-[11px] leading-4 font-medium text-secondary-foreground">
-          {count}
-        </span>
-        <span className="flex-1" />
-        {running > 0 && (
-          <span className="text-xs font-normal text-muted-foreground">{running} running</span>
-        )}
-      </h3>
-      {count > 0 && children(all ? count : SECTION_ROWS)}
-      {count > SECTION_ROWS && !all && (
+      <h3>
         <button
           type="button"
-          className="min-h-8 w-fit rounded-md px-2 text-left text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline max-md:min-h-11"
-          onClick={() => setAll(true)}
+          aria-expanded={open}
+          aria-controls={open ? listId : undefined}
+          onClick={() => {
+            setAll(false);
+            panelSections.toggle(id);
+          }}
+          className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-semibold hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
         >
-          Show all {count}
+          {title}
+          <span className="rounded-full bg-secondary px-1.5 text-[11px] leading-4 font-medium text-secondary-foreground">
+            {count}
+          </span>
+          <span className="flex-1" />
+          {attention && !open && <Dot />}
+          {running > 0 && (
+            <span className="text-xs font-normal text-muted-foreground">{running} running</span>
+          )}
+          <ChevronDownIcon
+            className={cn(
+              'size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none',
+              open && 'rotate-180',
+            )}
+            aria-hidden
+          />
         </button>
+      </h3>
+      {open && (
+        <div id={listId} className="flex flex-col pb-1">
+          {count > 0 && children(all ? count : SECTION_ROWS)}
+          {count > SECTION_ROWS && !all && id !== 'docs' && (
+            <button
+              type="button"
+              className="min-h-8 w-fit rounded-md px-2 text-left text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline max-md:min-h-11"
+              onClick={() => setAll(true)}
+            >
+              Show all {count}
+            </button>
+          )}
+        </div>
       )}
     </section>
   );
@@ -213,7 +248,7 @@ function Section({
 
 /**
  * The panel's Overview: the task block (when the chat has a task), the Changes, Files and Preview rows, then the Subagents,
- * Background tasks and Documents sections with their counts. Every row opens its tab. A chat without a folder shows only
+ * Background tasks and Documents lists with their counts, folded at first and one open at a time. Every row opens its tab. A chat without a folder shows only
  * Subagents; a plain chat has no task block or Documents.
  */
 export function OverviewList({
@@ -298,7 +333,14 @@ export function OverviewList({
         </div>
       )}
 
-      <Section title="Subagents" count={agents.length} running={runningAgents} hideEmpty>
+      <Section
+        id="agents"
+        title="Subagents"
+        count={agents.length}
+        running={runningAgents}
+        attention={agents.some((a) => flagged({ kind: 'agent', agentId: a.agentId }))}
+        hideEmpty
+      >
         {(limit) =>
           ordered.slice(0, limit).map((a) => {
             const elapsed = agentElapsed(a, now);
@@ -328,9 +370,11 @@ export function OverviewList({
 
       {!folderless && (
         <Section
+          id="background"
           title="Background tasks"
           count={background.length}
           running={runningTasks}
+          attention={background.some((t) => flagged({ kind: 'background', taskId: t.taskId }))}
           hideEmpty
         >
           {(limit) =>
@@ -366,7 +410,14 @@ export function OverviewList({
       )}
 
       {hasTask && !folderless && (
-        <Section title="Documents" count={docs.length}>
+        <Section
+          id="docs"
+          title="Documents"
+          count={docs.length}
+          attention={docs.some((d) =>
+            flagged(d.item ?? { kind: 'doc', path: d.path, name: d.name }),
+          )}
+        >
           {() =>
             docs.map((d) => {
               const item: PanelItem = d.item ?? { kind: 'doc', path: d.path, name: d.name };

@@ -793,7 +793,7 @@ function scenarios(ctx) {
     page.addInitScript(() => {
       try {
         for (const k of Object.keys(localStorage))
-          if (k.startsWith('shipline.panel.tabs')) localStorage.removeItem(k);
+          if (k.startsWith('shipline.panel.tabs') || k === 'shipline.panel.open') localStorage.removeItem(k);
       } catch {}
     });
   // The side panel's Overview: the Overview tab of the expanded panel, Back on the phone's sheet, or the panel shown from the
@@ -809,13 +809,16 @@ function scenarios(ctx) {
     await page.getByRole('heading', { name: 'Overview', exact: true }).first().waitFor();
   };
   // An Overview row (Changes, Files, Preview, a subagent, a document) opens its tab.
-  const openRow = async (page, name) => {
+  const PANEL = 'aside[aria-label="Task card"], aside[aria-label="Review panel"], [role="dialog"]';
+  // Unfolds a list of the Overview (Subagents, Background tasks, Documents); the others fold.
+  const openSection = async (page, title) => {
+    const head = page.locator(PANEL).getByRole('button', { name: new RegExp(`^${title}`), expanded: false }).first();
+    if (await head.isVisible()) await head.click();
+  };
+  const openRow = async (page, name, section) => {
     await showOverview(page);
-    await page
-      .locator('aside[aria-label="Task card"], aside[aria-label="Review panel"], [role="dialog"]')
-      .getByRole('button', { name })
-      .first()
-      .click();
+    if (section) await openSection(page, section);
+    await page.locator(PANEL).getByRole('button', { name }).first().click();
   };
   // The plan-approval chat, with the fixed plan question waiting (in the composer's dock, or the panel's approval bar).
   const planChat = async (page, s) => {
@@ -1336,12 +1339,24 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'chat: the side panel with Subagents unfolded',
+        phone: true,
+        async run(page, s) {
+          await freshPanel(page);
+          await go(page, s, `#/chat/${s.chatId}`);
+          await showOverview(page);
+          await openSection(page, 'Subagents');
+          await page.locator(PANEL).getByRole('button', { name: /^explorer Look around/ }).first().waitFor();
+          await settle(page, 300);
+        },
+      },
+      {
         name: "chat: a subagent tab of the side panel (from the Overview's Subagents)",
         phone: true,
         async run(page, s) {
           await freshPanel(page);
           await go(page, s, `#/chat/${s.chatId}`);
-          await openRow(page, /^explorer Look around the export code/);
+          await openRow(page, /^explorer Look around the export code/, 'Subagents');
           await page
             .getByRole('heading', { name: 'explorer', level: 3 })
             .waitFor({ timeout: 10_000 });
@@ -1877,7 +1892,7 @@ function scenarios(ctx) {
         phone: true,
         async run(page, s) {
           await planChat(page, s);
-          await openRow(page, /^verification\.md/);
+          await openRow(page, /^verification\.md/, 'Documents');
           await page.waitForSelector('text=Verification');
         },
       },
@@ -1896,11 +1911,24 @@ function scenarios(ctx) {
         },
       },
       {
+        name: 'panel: the Overview with every list folded, and the task block folded',
+        phone: true,
+        async run(page, s) {
+          await planChat(page, s);
+          await showOverview(page);
+          const panel = page.locator(PANEL);
+          await panel.getByRole('button', { name: /^Documents/, expanded: false }).first().waitFor();
+          await page.getByRole('region', { name: 'Task', exact: true }).getByRole('button', { expanded: true }).first().click();
+          await settle(page, 300);
+        },
+      },
+      {
         name: "panel: the Overview's Documents section (rows with step chips)",
         phone: true,
         async run(page, s) {
           await planChat(page, s);
           await showOverview(page);
+          await openSection(page, 'Documents');
           await page.getByRole('region', { name: /^Documents \(/ }).waitFor();
           await page.waitForSelector('text=/updated/');
         },
@@ -1910,7 +1938,7 @@ function scenarios(ctx) {
         phone: true,
         async run(page, s) {
           await planChat(page, s);
-          await openRow(page, /^test-cases\.md/);
+          await openRow(page, /^test-cases\.md/, 'Documents');
           const section = page.getByRole('region', { name: 'Test cases' });
           await section.waitFor();
           await section.getByRole('button', { name: /TC-2/ }).click();
@@ -1924,7 +1952,7 @@ function scenarios(ctx) {
         name: 'panel: an open document with checklists (verification.md)',
         async run(page, s) {
           await planChat(page, s);
-          await openRow(page, /^verification\.md/);
+          await openRow(page, /^verification\.md/, 'Documents');
           await page.waitForSelector('[role="img"][aria-label="Done"]');
         },
       },
@@ -2008,7 +2036,7 @@ function scenarios(ctx) {
         name: 'panel: wireframes.html in the sandboxed iframe',
         async run(page, s) {
           await planChat(page, s);
-          await openRow(page, /^wireframes\.html/);
+          await openRow(page, /^wireframes\.html/, 'Documents');
           await page.waitForSelector('iframe[sandbox="allow-scripts"]');
           await page.waitForTimeout(400);
         },

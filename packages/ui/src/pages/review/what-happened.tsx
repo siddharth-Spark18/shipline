@@ -77,7 +77,7 @@ function Indexing({ indexing }: { indexing: UsageIndexing | null }) {
   );
 }
 
-/** Tokens · cost · requests · tool calls · failed calls, then the link to the Usage page. */
+/** Tokens · cost · requests · tool calls · errors, then the link to the Usage page. */
 function TotalsLine({
   totals,
   toolCalls,
@@ -99,7 +99,7 @@ function TotalsLine({
       <span>{totals.requests} requests</span>
       <span>{toolCalls} tool calls</span>
       <span className={errors > 0 ? 'text-destructive' : 'text-muted-foreground'}>
-        {errors} failed calls
+        {errors} {errors === 1 ? 'error' : 'errors'}
       </span>
       {stopsText(stops) && (
         <span className="text-xs text-muted-foreground">{stopsText(stops)}</span>
@@ -138,7 +138,9 @@ function TopList({
               {fmtTokens(totalTokens(r.totals))} tokens · {fmtCost(r.totals.costUsd)}
             </span>
             {(r.errors ?? 0) > 0 && (
-              <span className="text-xs text-destructive">{r.errors} failed</span>
+              <span className="text-xs text-destructive">
+                {r.errors} {r.errors === 1 ? 'error' : 'errors'}
+              </span>
             )}
             {stopsText(r.stops) && (
               <span className="text-xs text-muted-foreground">{stopsText(r.stops)}</span>

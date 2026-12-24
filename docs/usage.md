@@ -394,6 +394,9 @@ To update a committed workflow, use **Update workflow...** on All projects (see 
     brief) on the right, read-only, with Ask Claude about this.
   - **Changes** shows `<branch> · +N −M`, the lines added and removed from where the task started (its base commit) to
     the working tree, commits included, and under it the uncommitted files (a file opens its diff in the review panel).
+  - **Subagents**, **Background tasks** and **Documents** are folded to one line each, with their count, how many are
+    running and a dot when something needs a look. A click opens one and folds the others. A click on the task's title folds
+    the task to its title and step. The app remembers what you left open.
   - **Documents** has one row per document: its name, the step that owns it (Understand, Plan or Verify), when it was
     updated and, for the plan and wireframes, their repo path. A row opens in the review panel, where a slim Back row
     (Back, the file name, the "Plan ready: view" pill) shows only while something is open. Checklist items show a tick or

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Markdown } from '@/components/markdown';
 import { agentName } from '@/lib/flow';
 import { useSubagentTranscript } from '@/lib/queries';
 import { STOP_LABEL, stopKind } from '@/lib/stops';
@@ -133,7 +134,7 @@ function Entry({ entry, repoId }: { entry: UsageEntry; repoId: string }) {
         </div>
       );
     case 'text':
-      return <Text text={entry.text} className="text-sm" />;
+      return <Markdown className="text-sm">{entry.text}</Markdown>;
     case 'thinking':
       return (
         <Fold

@@ -41,6 +41,7 @@ import {
   useReviewPanel,
   type PanelItem,
 } from '@/lib/review-panel';
+import { panelSections, usePanelSections } from '@/lib/panel-sections';
 import { getCurrentRepo } from '@/lib/api';
 import { AGENT_LABELS } from '@/lib/flow';
 import { useChatBackground, useTaskUsage } from '@/lib/queries';
@@ -647,7 +648,8 @@ export const TASK_BLOCK_ID = 'task-block';
 /**
  * The task block at the top of the Overview: the notes (abandoned, another session), the title with its current step as a
  * chip, the approvals given, the step timeline (the current step expanded, with its approvals and PR status; a 2.x task
- * shows its old stages), and a footer with the task's usage (per-step split on click) and the Live review link.
+ * shows its old stages), and a footer with the task's usage (per-step split on click) and the Live review link. A click on the
+ * title folds it to the title and its step.
  */
 function TaskBlock({
   task,
@@ -671,6 +673,7 @@ function TaskBlock({
   ended: boolean;
 }) {
   const label = stepLabel(task);
+  const open = usePanelSections().task;
   return (
     <section
       id={TASK_BLOCK_ID}
@@ -678,17 +681,38 @@ function TaskBlock({
       className="mb-1 flex scroll-mt-2 flex-col gap-3 rounded-lg border bg-muted/30 p-3"
     >
       <TaskNotes task={task} chatId={chatId} />
-      <div className="flex items-start gap-2">
-        <h4 className="min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
-          {task.title || task.slug}
-        </h4>
-        {label && (
-          <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent px-2 text-xs whitespace-nowrap text-accent-foreground">
-            {label}
+      <h4>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => panelSections.setTask(!open)}
+          className="-m-1 flex w-[calc(100%+0.5rem)] items-start gap-2 rounded-md p-1 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11"
+        >
+          <span className="min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
+            {task.title || task.slug}
           </span>
-        )}
-      </div>
-      {task.legacy ? (
+          {!open && waiting && (
+            <span className="shrink-0 rounded-full bg-enf-warn/15 px-2 text-[11.5px] leading-5 font-semibold text-enf-warn">
+              Needs you
+            </span>
+          )}
+          {label && (
+            <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-accent px-2 text-xs font-normal whitespace-nowrap text-accent-foreground">
+              {label}
+            </span>
+          )}
+          <span className="flex h-5 shrink-0 items-center">
+            <ChevronDownIcon
+              className={cn(
+                'size-3.5 text-muted-foreground transition-transform motion-reduce:transition-none',
+                open && 'rotate-180',
+              )}
+              aria-hidden
+            />
+          </span>
+        </button>
+      </h4>
+      {!open ? null : task.legacy ? (
         <LegacyStages task={task} />
       ) : (
         <>
@@ -704,10 +728,12 @@ function TaskBlock({
           />
         </>
       )}
-      <div className="flex flex-col gap-1 border-t pt-2">
-        <TaskUsage task={task} />
-        <TaskReviewLink task={task} />
-      </div>
+      {open && (
+        <div className="flex flex-col gap-1 border-t pt-2">
+          <TaskUsage task={task} />
+          <TaskReviewLink task={task} />
+        </div>
+      )}
     </section>
   );
 }

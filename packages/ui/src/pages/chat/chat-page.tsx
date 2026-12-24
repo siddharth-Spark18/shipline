@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { ApprovalBar } from '@/components/approval-bar';
 import { Checkbox } from '@/components/ui/checkbox';
+import { panelSections } from '@/lib/panel-sections';
 import { ChatRightCard, PanelResizeHandle, TASK_BLOCK_ID } from '@/components/task-panel';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { ApiError, api, claudeIssueStore, getCurrentRepo } from '@/lib/api';
@@ -781,6 +782,7 @@ function ChatView({
   // The header's step chip: the Overview shows (the card is opened when it was hidden) and scrolls to the task block.
   const showTask = () => {
     showCard();
+    panelSections.setTask(true);
     reviewPanel.configure({ hidden: false, phone: mobile });
     if (panel.size !== 'compact' || mobile) reviewPanel.select(OVERVIEW);
     setTimeout(

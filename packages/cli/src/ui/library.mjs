@@ -764,10 +764,10 @@ const WORKER_LABELS = {
   followup: 'PR follow-up',
 };
 
-// The config with `name` taken out of the checkpoints that use it. Never changes `model`.
-//   agent: a role goes back to Shipline's agent with its model cleared; a custom checkpoint's worker becomes Claude, model cleared.
+// The config with `name` taken out of the steps that use it. Never changes `model`.
+//   agent: a role goes back to Shipline's agent with its model cleared; a custom step's worker becomes Claude, model cleared.
 //   skill: removed from every worker's list.
-// -> { model, removedFrom: [labels], blocked: [names of custom checkpoints left with no agent, skill or rules text] }
+// -> { model, removedFrom: [labels], blocked: [names of custom steps left with no agent, skill or rules text] }
 export function cleanConfig(model, kind, name, rulesText = null) {
   const out = structuredClone(model);
   const removedFrom = [];
@@ -860,7 +860,7 @@ async function settingsApp(app) {
 }
 
 // Works out the settings clean-up of a delete without writing anything: { removedFrom, blocked, save } where `save` is the
-// { files } body for setup.mjs's save, or null when no checkpoint names the item. The cleaned config is validated here, so a delete
+// { files } body for setup.mjs's save, or null when no step names the item. The cleaned config is validated here, so a delete
 // that would leave invalid settings is refused before anything is moved.
 async function planCleanup(app, kind, name, sc) {
   if (otherCopy(kind, name, sc.base)) return { removedFrom: [], blocked: [], save: null };
@@ -871,7 +871,7 @@ async function planCleanup(app, kind, name, sc) {
     throw new HttpError(
       409,
       'settings-unreadable',
-      "The settings file can't be read, so the checkpoints can't be updated. Fix it first, then delete.",
+      "The settings file can't be read, so the steps can't be updated. Fix it first, then delete.",
     );
   const { model, removedFrom, blocked } = cleanConfig(
     cfg.model,
@@ -950,7 +950,7 @@ async function deleteItem(app, body) {
         throw new HttpError(
           500,
           'cleanup-failed',
-          `It is in the Trash, but these checkpoints still name it: ${plan.removedFrom.join(', ')}. Remove it from them in Steps.`,
+          `It is in the Trash, but these steps still name it: ${plan.removedFrom.join(', ')}. Remove it from them in Steps.`,
           { trashed: true, stillNamed: plan.removedFrom },
         );
       }

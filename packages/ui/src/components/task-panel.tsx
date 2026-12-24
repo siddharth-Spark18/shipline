@@ -13,6 +13,7 @@ import {
   ChevronRightIcon,
   ExternalLinkIcon,
   FileTextIcon,
+  LoaderCircleIcon,
   Maximize2Icon,
   MessagesSquareIcon,
   XIcon,
@@ -24,12 +25,13 @@ import { PreviewPane } from '@/components/preview-pane';
 import { ReviewViewer, itemTitle } from '@/components/review-panel';
 import {
   OverviewList,
+  agentState,
   backgroundTitle,
   type OverviewDoc,
 } from '@/components/side-panel/overview-list';
 import { Gone, TabStrip } from '@/components/side-panel/tab-strip';
 import { StepDot } from '@/components/stage-dots';
-import { TestCasesSection } from '@/components/test-cases';
+import { TestCasesLine, casesText, taskFolder } from '@/components/test-cases';
 import {
   MAX_WIDTH,
   MIN_WIDTH,
@@ -40,6 +42,7 @@ import {
   type PanelItem,
 } from '@/lib/review-panel';
 import { getCurrentRepo } from '@/lib/api';
+import { AGENT_LABELS } from '@/lib/flow';
 import { useChatBackground, useTaskUsage } from '@/lib/queries';
 import { reviewTaskHash, usageTaskHash } from '@/lib/routes';
 import { STATUS_LABEL, answerText, currentStep, pushRows } from '@/lib/stages';
@@ -288,12 +291,11 @@ function PrFollowupBlock({
   );
 }
 
-/** What the current step shows in its tinted block: its document, whether Claude is working or needs you, and the checks. */
+/** What the current step shows in its tinted block: its document, whether Claude needs you, the checks and the test cases. */
 function CurrentBlock({
   task,
   step,
   waiting,
-  busy,
   pr,
   follow,
   onAddress,
@@ -302,7 +304,6 @@ function CurrentBlock({
   task: Task;
   step: TaskStep;
   waiting: boolean;
-  busy: boolean;
   pr: PullRequest | null | undefined;
   follow: PrFollowup | null | undefined;
   onAddress?: () => void;
@@ -311,6 +312,11 @@ function CurrentBlock({
   const file: TaskFile | undefined = step.document
     ? task.files.find((f) => f.name === step.document)
     : undefined;
+  const cases = step.id === 'verify' ? task.testCases : null;
+  const prStep = step.id === 'pr' || step.id === 'followup';
+  // Nothing to say (a custom step, or Commit & PR before there is a PR): no empty block.
+  if (!step.document && !waiting && !cases && step.id !== 'build' && !(prStep && pr))
+    if (step.id !== 'followup' || !(follow || task.followup?.pr)) return null;
   return (
     <div
       className={cn(
@@ -341,55 +347,33 @@ function CurrentBlock({
           )}
         </div>
       )}
-      {waiting ? (
-        <p>Claude is waiting for your answer.</p>
-      ) : busy ? (
-        <p className="text-muted-foreground">Claude is working.</p>
-      ) : null}
-      {pr && (step.id === 'pr' || step.id === 'followup') && <PrLink pr={pr} />}
+      {waiting ? <p>Claude is waiting for your answer.</p> : null}
+      {pr && prStep && <PrLink pr={pr} />}
       {step.id === 'followup' && (
         <PrFollowupBlock task={task} follow={follow} onAddress={onAddress} ended={ended} />
       )}
       {step.id === 'build' && <ChecksRows checks={task.checks} />}
+      {cases && <TestCasesLine testCases={cases} taskId={taskFolder(task.dir)} />}
     </div>
   );
 }
 
-/** A step's worker and its skills: the names in a line when there are one or two, else a count that opens the list. */
-function WorkerSkills({ name, skills }: { name: string | null; skills: string[] }) {
-  const [open, setOpen] = useState(false);
-  if (skills.length <= 2) {
-    const list = skills.length > 0 ? skills.join(', ') : null;
-    return (
-      <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
-        {list ? [name, list].filter(Boolean).join(': ') : `Agent: ${name}`}
-      </p>
-    );
-  }
-  const Chevron = open ? ChevronDownIcon : ChevronRightIcon;
-  return (
-    <div className="text-xs text-muted-foreground">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex min-h-6 items-center gap-1 rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      >
-        {name && <span>{name}:</span>}
-        <span>{skills.length} skills</span>
-        <Chevron className="size-3 shrink-0" aria-hidden />
-      </button>
-      {open && (
-        <ul className="ml-1 flex flex-col gap-0.5 border-l pl-2">
-          {skills.map((s) => (
-            <li key={s} className="[overflow-wrap:anywhere]">
-              {s}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
+/** What works on the task right now: the running subagents by name, else QA's runner, else Claude; null when nothing runs. */
+function runningNow(task: Task, agents: ChatAgent[], busy: boolean): string | null {
+  const now = Date.now();
+  const names = [
+    ...new Set(
+      agents
+        .filter((a) => agentState(a, now) === 'running')
+        .map((a) => a.type.replace(/^shipline:/, ''))
+        .map((t) => AGENT_LABELS[t] ?? t),
+    ),
+  ];
+  if (names.length > 2) return `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
+  if (names.length > 0) return names.join(', ');
+  if (task.testCases && !('error' in task.testCases) && task.testCases.run?.state === 'running')
+    return AGENT_LABELS['qa-bug-hunter'];
+  return busy ? 'Claude' : null;
 }
 
 /**
@@ -400,7 +384,7 @@ function WorkerSkills({ name, skills }: { name: string | null; skills: string[] 
 export function StepTimeline({
   task,
   waiting = false,
-  busy = false,
+  running = null,
   pr = null,
   follow = null,
   onAddress,
@@ -408,7 +392,8 @@ export function StepTimeline({
 }: {
   task: Task;
   waiting?: boolean;
-  busy?: boolean;
+  /** Who works on the task now ("QA tester"), shown beside the current step's name; null when nothing runs. */
+  running?: string | null;
   pr?: PullRequest | null;
   /** The PR watcher's state for this task. */
   follow?: PrFollowup | null;
@@ -448,7 +433,7 @@ export function StepTimeline({
               )}
               <StepDot
                 status={s.status}
-                working={current && busy}
+                working={current && running !== null}
                 waiting={current && waiting}
                 className="absolute top-2 left-0 z-10"
               />
@@ -474,6 +459,17 @@ export function StepTimeline({
                   <span className="rounded-full bg-enf-warn/15 px-2 text-[11.5px] font-semibold text-enf-warn">
                     Needs you
                   </span>
+                ) : current && running ? (
+                  <span className="inline-flex min-w-0 items-center gap-1 self-center text-xs text-muted-foreground">
+                    <LoaderCircleIcon
+                      className="size-3 shrink-0 animate-spin text-stage-progress motion-reduce:animate-none"
+                      aria-hidden
+                    />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">
+                      {running}
+                      <span className="sr-only"> is working</span>
+                    </span>
+                  </span>
                 ) : (
                   !current && (
                     <span className="text-xs text-muted-foreground">
@@ -484,21 +480,11 @@ export function StepTimeline({
                   )
                 )}
               </div>
-              {(s.agent || (s.skills && s.skills.length > 0)) && (
-                <WorkerSkills
-                  name={s.agent ? s.agent.replace(/^shipline:/, '') : null}
-                  skills={s.skills ?? []}
-                />
-              )}
-              {s.workers?.map((w) => (
-                <WorkerSkills key={w.worker} name={w.name} skills={w.skills} />
-              ))}
               {current ? (
                 <CurrentBlock
                   task={task}
                   step={s}
                   waiting={waiting}
-                  busy={busy}
                   pr={pr}
                   follow={follow}
                   onAddress={onAddress}
@@ -518,6 +504,9 @@ export function StepTimeline({
                   )}
                   {s.id === 'build' && s.status !== 'pending' && (
                     <ChecksRows checks={task.checks} />
+                  )}
+                  {s.id === 'verify' && s.status !== 'skipped' && task.testCases && (
+                    <TestCasesLine testCases={task.testCases} taskId={taskFolder(task.dir)} />
                   )}
                 </>
               )}
@@ -663,6 +652,7 @@ export const TASK_BLOCK_ID = 'task-block';
 function TaskBlock({
   task,
   chatId,
+  agents,
   waiting,
   busy,
   pr,
@@ -672,6 +662,7 @@ function TaskBlock({
 }: {
   task: Task;
   chatId?: string | null;
+  agents: ChatAgent[];
   waiting: boolean;
   busy: boolean;
   pr: PullRequest | null;
@@ -705,18 +696,12 @@ function TaskBlock({
           <StepTimeline
             task={task}
             waiting={waiting}
-            busy={busy}
+            running={runningNow(task, agents, busy)}
             pr={pr}
             follow={follow}
             onAddress={onAddress}
             ended={ended}
           />
-          {task.testCases && (
-            <TestCasesSection
-              testCases={task.testCases}
-              taskId={task.dir.split(/[\\/]/).filter(Boolean).pop()}
-            />
-          )}
         </>
       )}
       <div className="flex flex-col gap-1 border-t pt-2">
@@ -741,7 +726,7 @@ function overviewDocs(task: Task): OverviewDoc[] {
   }
   // A step that was skipped has no document to wait for; one it wrote before being skipped still shows.
   const skipped = new Set(task.steps.filter((s) => s.status === 'skipped').map((s) => s.document));
-  return names
+  const docs: OverviewDoc[] = names
     .filter((n) => written.has(n) || !skipped.has(n))
     .map((name) => {
       const file = written.get(name);
@@ -754,6 +739,22 @@ function overviewDocs(task: Task): OverviewDoc[] {
         written: Boolean(file),
       };
     });
+  const { testCases } = task;
+  if (testCases) {
+    const row: OverviewDoc = {
+      name: 'test-cases.md',
+      path: `${normDir(task.dir)}/test-cases.md`,
+      item: { kind: 'cases', taskId: taskFolder(task.dir) },
+      chip: 'Verify',
+      repoPath: null,
+      updated: 'error' in testCases ? "can't be read" : casesText(testCases),
+      written: true,
+    };
+    // Beside the other Verify document.
+    const at = docs.findIndex((d) => d.name === 'verification.md');
+    docs.splice(at >= 0 ? at : docs.length, 0, row);
+  }
+  return docs;
 }
 
 /** The width of an element, kept current with a ResizeObserver (0 until measured). */
@@ -952,6 +953,7 @@ export function ChatRightCard({
           <TaskBlock
             task={currentTask}
             chatId={chatId}
+            agents={agents}
             waiting={waiting}
             busy={busy}
             pr={pr}

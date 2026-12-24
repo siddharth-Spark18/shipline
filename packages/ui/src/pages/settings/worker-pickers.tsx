@@ -17,7 +17,7 @@ import { cn } from '@/lib/cn';
 import { AGENT_LABELS, CHAT_AGENT, ROLE_DEFAULT } from '@/lib/flow';
 import type { AgentOrSkill, MachineAgents } from '@/lib/types';
 
-// The two pickers of the Steps tab: Add skill and Change (who does this checkpoint). Both change the page's form only; the page's
+// The two pickers of the Steps tab: Add skill and Change (who does this step). Both change the page's form only; the page's
 // Save bar writes.
 
 /** Where an agent value of config.yml comes from, and what we know of it. */
@@ -127,7 +127,7 @@ export function AddSkillDialog({
         <DialogHeader>
           <DialogTitle>Add a skill</DialogTitle>
           <DialogDescription>
-            For {worker}. A skill belongs to this worker at this checkpoint only.
+            For {worker}. A skill belongs to this worker at this step only.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-1.5">
@@ -240,7 +240,7 @@ export function AddSkillDialog({
 interface Option {
   /** The radio's value. */
   id: string;
-  /** The config.yml value it writes (`null`: Shipline's agent of the role, or Claude with no agent at a custom checkpoint). */
+  /** The config.yml value it writes (`null`: Shipline's agent of the role, or Claude with no agent at a custom step). */
   value: string | null;
   label: string;
   code?: string;
@@ -255,7 +255,7 @@ const canEditFiles = (tools: string[] | null | undefined) =>
   !tools?.length || tools.some((t) => ['Edit', 'Write', '*'].includes(t));
 
 /**
- * Who does a checkpoint's piece of work. Claude only where it can do it (Plan, Build, a custom checkpoint). Choosing another
+ * Who does a step's piece of work. Claude only where it can do it (Plan, Build, a custom step). Choosing another
  * worker keeps the skills and puts the model back to the new worker's default: the dialog says so before Done.
  */
 export function ChangeWorkerDialog({
@@ -274,12 +274,12 @@ export function ChangeWorkerDialog({
 }: {
   /** "Change who does Build". */
   title: string;
-  /** The agent role, or null for a custom checkpoint. */
+  /** The agent role, or null for a custom step. */
   role: string | null;
-  /** The agent value now: `chat`, `shipline:<name>`, your agent's name, or null (Claude at a custom checkpoint). */
+  /** The agent value now: `chat`, `shipline:<name>`, your agent's name, or null (Claude at a custom step). */
   current: string | null;
   allowClaude: boolean;
-  /** Research and custom checkpoints may use the researcher. */
+  /** Research and custom steps may use the researcher. */
   includeResearcher: boolean;
   data: MachineAgents | undefined;
   skillCount: number;
@@ -392,8 +392,8 @@ export function ChangeWorkerDialog({
     skillCount === 0
       ? null
       : skillCount === 1
-        ? 'The skill here stays with the checkpoint.'
-        : `The ${skillCount} skills here stay with the checkpoint.`;
+        ? 'The skill here stays with the step.'
+        : `The ${skillCount} skills here stay with the step.`;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>

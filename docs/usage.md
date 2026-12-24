@@ -24,21 +24,21 @@ an obvious cause) still goes through the path: Claude states a one-line plan ins
 steps that don't apply (Verify, which also skips QA and the review), each with a reason. Claude picks the **task type** (`feat`, `fix`, `chore`,
 `docs` or `refactor`): it fills `{type}` in `branch_pattern` and prefixes the commit message. It is not a gate.
 
-**Your own flow.** In the app, **Settings > Workflow > Steps** shows the path as checkpoints, each with who does it. Select one
+**Your own flow.** In the app, **Settings > Workflow > Steps** shows the path step by step, each with who does it. Select one
 to see its workers, their skills and their models. Understand, Plan, Build, Verify and Commit & PR always run and keep their
-order; between them you can add a **custom checkpoint** (it needs an agent, a skill or instructions; reorder within a gap with
+order; between them you can add a **custom step** (it needs an agent, a skill or instructions; reorder within a gap with
 Move up and Move down), set **PR follow-up** to run, ask or off, pick the **model** of each agent (Opus, Sonnet, Haiku or the family your chat runs on; Shipline's default for each is
 shown first, and for your own agent the first choice leaves it to the agent's file), and turn on **Plan review** (an independent reviewer reads the plan before you approve it) and **Security
 review** (a security pass over the diff at Verify, next to QA and the code review), each run, ask or off. **Change** picks
 who does the work: Shipline's agent, one of your own (`~/.claude/agents`, or a project's `.claude/agents`) or, at Plan and
 Build, Claude itself in the chat. **Add skill** gives a skill (your `~/.claude/skills`, or a project's) to that worker, who
 reads it before starting. Plan has two workers, Claude for the interview and the Planner for the plan, each with its own
-skills. An agent that can't read files can't use skills. A custom checkpoint's instructions are its own section of the rules.
+skills. An agent that can't read files can't use skills. A custom step's instructions are its own section of the rules.
 
 **Your agents and skills.** **Settings > Agents & skills** lists them with where each is used. **New skill** and **New
 agent** take a short description and let Claude (Sonnet) write a draft you edit before saving, or you write it yourself. The
 draft uses your description only: no project files are read. You can edit and delete your own, and duplicate Shipline's agents
-as your own. Delete moves the file to the Trash and takes it out of the checkpoints that used it. Both pages are in the app on
+as your own. Delete moves the file to the Trash and takes it out of the steps that used it. Both pages are in the app on
 your Mac; a paired phone doesn't show them.
 
 Changes in Steps go through the same review of changes as the other Workflow tabs and apply to **new** tasks; a task keeps
@@ -54,9 +54,9 @@ Verify the runner (`qa-run.mjs`) runs every case and records the status and the 
 case, the output and exit code of each command, the steps with a check or a cross. UI cases run in a hidden window of the
 app's own browser against the dev app the Preview started, or against a separate copy of the app that `commands.qa` starts (they
 are "not run" in a terminal without the app, or with no dev app). Before the first run Claude shows the list of commands the cases run and asks "Run the test commands listed above?";
-each command still goes through the guardrails. The **Test cases** section of the task panel's Overview shows the counts and
-each case with its evidence, on a laptop and a phone. While a run goes it starts with "QA is running: 12 of 54" and, in the
-app on your Mac, a **Watch** button: it opens a live view in the side panel (nothing opens by itself, and nothing is captured
+each command still goes through the guardrails. In the task panel the Verify step shows how many cases there are, and
+**test-cases.md** under Documents opens them in their own tab: the counts and each case with its evidence, on a laptop and a
+phone. While a run goes the step says "12 of 54 test cases" and has, in the app on your Mac, a **Watch** button: it opens a live view in the side panel (nothing opens by itself, and nothing is captured
 while it is closed). The view shows the page as QA uses it, with the steps ticking off, or, for a command case, the command and
 its output as it is printed; QA always runs at full speed. When the run ends the view shows the result, failed cases first, then
 the cases that were not run, then the passed ones; a run that was cut short says so. A paired phone shows the progress and the
@@ -185,8 +185,8 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
   waits for you. There is no project switcher: projects are reached through All projects, the project dropdown on New
   chat and the one on Settings, and the chat header names the chat's project (click it to open that project's Settings).
   **Remove from list** (on a project card) only forgets the project; the folder and its task data stay.
-- **All projects** (`#/all`) has three tabs. **Board** shows every unfinished task as a card under the checkpoint it has
-  reached; your own checkpoints are named on the card. A task that waits for you is marked and comes first. A card opens the
+- **All projects** (`#/all`) has three tabs. **Board** shows every unfinished task as a card under the step it has
+  reached; your own steps are named on the card. A task that waits for you is marked and comes first. A card opens the
   chat that waits, else the task's latest chat, else a new chat. With more than one project the board can be filtered to one.
   **Projects** has one card per project (worktrees grouped under their repo), with **New chat**, **Settings**, **Update
   workflow...** for a repo with Shipline committed, and **Remove from list**. **Needs you** lists every chat that waits on a
@@ -259,17 +259,17 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
   the page's menu removes the conversation. The review runs in its own folder, so it never counts in Usage and never shows
   as a chat. It is always on and needs Claude Code like the chats do.
 - **Live review: Auto mode.** On the Live review list, **Live review mode** is **On demand** (the default: nothing runs until
-  you ask) or **Auto**. With Auto on, Shipline asks the task's review for a short verdict by itself at three checkpoints: when
+  you ask) or **Auto**. With Auto on, Shipline asks the task's review for a short verdict by itself at three moments: when
   a task's step ends, when a task finishes or is abandoned, and when a chat turn ends with an error (a usage limit does not
-  count). A chat's checkpoint goes to the review of its latest task, or to its own review when it has no task. Every Auto run
-  uses Haiku, is read-only like any question, and appears in the conversation as an "[Auto review]" question. Checkpoints that
+  count). A chat's verdict goes to the review of its latest task, or to its own review when it has no task. Every Auto run
+  uses Haiku, is read-only like any question, and appears in the conversation as an "[Auto review]" question. Moments that
   arrive while that review is busy are merged into one run. The **Daily cap** (default $2, API-equivalent, from $0.10 to
   $100) stops Auto runs for the rest of the day once reached; they start again after local midnight, and your own questions
   are never blocked. The list marks each row **Problem found** (with its summary, and the title in bold until you open it)
   or **Auto: OK**, and the sidebar's Live review item (the Review tab on a phone) shows a dot while a problem is unseen;
-  opening the review clears it. Not covered: continuous watching of running tasks, checkpoints that happened while the app
+  opening the review clears it. Not covered: continuous watching of running tasks, moments that happened while the app
   wasn't running or Auto was off (switching Auto on does not review the past), projects the app hasn't loaded, and queued
-  checkpoints across a server restart.
+  moments across a server restart.
 - A repo set up with a newer Shipline (or before 1.0) shows a card instead of its pages, and only that repo is
   affected: the others keep working. For a newer one, update the Shipline app; for an older one, choose **Update workflow...**.
 - Chats can run in two repos at once. Inside one repo the first chat uses the checkout and every chat started while

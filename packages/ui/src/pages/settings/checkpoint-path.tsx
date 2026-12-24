@@ -13,7 +13,7 @@ import {
 } from '@/lib/flow';
 import type { StepsModel } from '@/lib/types';
 
-/** Who does a checkpoint, in a few words ("Planner", "QA tester and Reviewer", "Custom, by Claude"). */
+/** Who does a step, in a few words ("Planner", "QA tester and Reviewer", "Custom, by Claude"). */
 export function workerSummary(steps: StepsModel | null | undefined, id: string): string {
   const agent = (role: string) => {
     const v = steps?.agents?.[role];
@@ -47,7 +47,7 @@ const ROLE_DEFAULT_OF: Record<string, string> = {
 const FOLLOWUP_STATE = { run: 'On', ask: 'Asks first', off: 'Off' } as const;
 
 /**
- * The path on the left: each checkpoint with its number, name and worker, and "Add checkpoint" in the four gaps. At a narrow pane
+ * The path on the left: each step with its number, name and worker, and "Add step" in the four gaps. At a narrow pane
  * (a Steps pane under 44rem wide: the nearest container) only the names show; the worker is in the detail then.
  */
 export function CheckpointPath({
@@ -60,7 +60,7 @@ export function CheckpointPath({
 }: {
   steps: StepsModel;
   selected: string;
-  /** The custom checkpoints that need a fix. */
+  /** The custom steps that need a fix. */
   errorIds: Set<string>;
   onSelect: (id: string) => void;
   onAdd: (after: Gap) => void;
@@ -72,9 +72,7 @@ export function CheckpointPath({
     <nav aria-label="Path of a task" className={cn('flex flex-col gap-2', className)}>
       <div className="flex flex-col gap-0.5 px-1">
         <h3 className="text-sm font-medium">Path of a task</h3>
-        <p className="text-xs text-muted-foreground">
-          Each checkpoint has someone who gets the task there.
-        </p>
+        <p className="text-xs text-muted-foreground">Who does the work at each step.</p>
       </div>
       <ol className="flex flex-col">
         {BUILTIN_STEPS.map((b) => {
@@ -126,7 +124,7 @@ export function CheckpointPath({
                   </span>
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="text-sm font-medium break-words">
-                      <span className="sr-only">Checkpoint {numberOf.get(e.id)}: </span>
+                      <span className="sr-only">Step {numberOf.get(e.id)}: </span>
                       {e.name}
                     </span>
                     {bad ? (
@@ -152,11 +150,11 @@ export function CheckpointPath({
                       variant="ghost"
                       size="sm"
                       className="h-8 gap-1.5 px-2 text-xs font-normal text-muted-foreground max-md:h-11"
-                      aria-label={`Add checkpoint after ${entries[entries.length - 1].name}`}
+                      aria-label={`Add step after ${entries[entries.length - 1].name}`}
                       onClick={() => onAdd(gapAfter)}
                     >
                       <PlusIcon aria-hidden />
-                      Add checkpoint
+                      Add step
                     </Button>
                   </div>
                 )}

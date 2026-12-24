@@ -424,7 +424,7 @@ function LibraryCard({
   );
 }
 
-/** The "Add to a checkpoint" dialog: which worker, then the Steps tab opens with the skill added and unsaved. */
+/** The "Add to a step" dialog: which worker, then the Steps tab opens with the skill added and unsaved. */
 function AddToCheckpointDialog({
   skill,
   steps,
@@ -462,7 +462,7 @@ function AddToCheckpointDialog({
       <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>
-            Add <span className="font-mono">{skill}</span> to a checkpoint
+            Add <span className="font-mono">{skill}</span> to a step
           </DialogTitle>
           <DialogDescription>
             Which worker should use it? The Steps tab opens with it added; nothing is saved until
@@ -505,8 +505,8 @@ function AddToCheckpointDialog({
 
 /**
  * Settings > Agents & skills: the library. Each agent says where it works and which skills it has there; each skill says who
- * uses it and where, or "Not used yet" with "Add to a checkpoint". Shipline's own are read only (duplicate one to make it yours);
- * your own can be created, edited and deleted. A paired phone sees the lists and can add a skill to a checkpoint, nothing else.
+ * uses it and where, or "Not used yet" with "Add to a step". Shipline's own are read only (duplicate one to make it yours);
+ * your own can be created, edited and deleted. A paired phone sees the lists and can add a skill to a step, nothing else.
  * "Used at" comes from the saved settings.
  */
 export function AgentsLibrary({
@@ -718,11 +718,11 @@ export function AgentsLibrary({
                   variant="outline"
                   size="sm"
                   className="max-md:h-11"
-                  aria-label={`Add to a checkpoint: ${s.name}`}
+                  aria-label={`Add to a step: ${s.name}`}
                   onClick={() => host.open({ kind: 'add', skill: s.name })}
                 >
                   <PlusIcon aria-hidden />
-                  Add to a checkpoint
+                  Add to a step
                 </Button>
               )}
               {canWrite && (

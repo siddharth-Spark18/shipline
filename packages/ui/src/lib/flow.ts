@@ -88,10 +88,10 @@ export const MODEL_CHOICES: { value: ModelChoice; label: string }[] = [
   { value: 'chat', label: 'Same as chat' },
 ];
 
-export const NEW_STEP_NAME = 'New checkpoint';
-/** Shown at a custom checkpoint's Instructions field when it has no worker, no skill and no instructions. */
+export const NEW_STEP_NAME = 'New step';
+/** Shown at a custom step's Instructions field when it has no worker, no skill and no instructions. */
 export const NEEDS_ONE =
-  'Give this checkpoint a worker, a skill or instructions. It needs at least one of them.';
+  'Give this step a worker, a skill or instructions. It needs at least one of them.';
 const TEMP_PREFIX = 'tmp-';
 const ID_RE = /^[a-z0-9-]{2,32}$/;
 
@@ -214,15 +214,15 @@ export function validateSteps(steps: StepsModel | null | undefined, rules: strin
   for (const c of custom) {
     const errs: string[] = [];
     const name = (c.name ?? '').trim();
-    if (!name) errs.push('Give the checkpoint a name.');
-    else if (name === NEW_STEP_NAME) errs.push('Name the checkpoint first.');
+    if (!name) errs.push('Give the step a name.');
+    else if (name === NEW_STEP_NAME) errs.push('Name the step first.');
     else if (name.length > 40) errs.push('The name can be 40 characters at most.');
     else {
       const key = norm(name);
-      if (taken.has(key)) errs.push(`"${name}" is already a checkpoint name; pick another name.`);
+      if (taken.has(key)) errs.push(`"${name}" is already a step name; pick another name.`);
       else if (blocked.has(key))
         errs.push(
-          `"${name}" is a heading in the rules that is not a checkpoint's section; pick another name.`,
+          `"${name}" is a heading in the rules that is not a step's section; pick another name.`,
         );
       else taken.set(key, name);
     }
@@ -356,7 +356,7 @@ export function moveInGap(custom: CustomStep[], id: string, to: number): CustomS
   return custom.map((c) => (c.after === step.after ? moved[k++] : c));
 }
 
-// ---------- checkpoints, workers and skills (Settings > Workflow > Steps) ----------
+// ---------- steps, workers and skills (Settings > Workflow > Steps) ----------
 
 /** `chat` in `steps.agents.plan` or `.build`: Claude does the work in the chat. */
 export const CHAT_AGENT = 'chat';
@@ -402,13 +402,13 @@ export function agentName(value: string | null | undefined): string {
 }
 
 /**
- * A place in the path where one worker does one piece of work: its checkpoint, the key of its skills in `steps.skills`, the agent
- * role (null: Claude, or a custom checkpoint's own agent), the model keys it has, and its card title.
+ * A place in the path where one worker does one piece of work: its step, the key of its skills in `steps.skills`, the agent
+ * role (null: Claude, or a custom step's own agent), the model keys it has, and its card title.
  */
 export interface Slot {
   /** The settings key of this worker's skills. */
   key: string;
-  /** The checkpoint of the path it belongs to (`understand`, `plan`, ..., or a custom step's id). */
+  /** The step of the path it belongs to (`understand`, `plan`, ..., or a custom step's id). */
   checkpoint: string;
   checkpointName: string;
   /** What the card is called ("QA", "Interview"). */
@@ -549,14 +549,14 @@ export function setRoleWorker(
   };
 }
 
-/** One checkpoint of the path. */
+/** One step of the path. */
 export interface PathItem {
   id: string;
   name: string;
   custom: boolean;
 }
 
-/** The checkpoints in order: the six built-in ones, with each gap's custom steps after its step. */
+/** The steps in order: the six built-in ones, with each gap's custom steps after its step. */
 export function pathItems(steps: StepsModel | null | undefined): PathItem[] {
   const out: PathItem[] = [];
   for (const b of BUILTIN_STEPS) {
@@ -570,9 +570,9 @@ export function pathItems(steps: StepsModel | null | undefined): PathItem[] {
 
 /** One place an agent or a skill is used, worked out from the saved settings. */
 export interface Use {
-  /** The checkpoint ("Plan", "Release note"). */
+  /** The step ("Plan", "Release note"). */
   checkpoint: string;
-  /** The checkpoint's id in the path (the Steps tab opens on it). */
+  /** The step's id in the path (the Steps tab opens on it). */
   checkpointId: string;
   /** The worker's key (where a skill is added). */
   worker: string;
@@ -584,7 +584,7 @@ export interface Use {
   skills: string[];
 }
 
-/** The checkpoints an agent works at, with the skills it has there. `shipline`: a Shipline agent (by its file name). */
+/** The steps an agent works at, with the skills it has there. `shipline`: a Shipline agent (by its file name). */
 export function agentUses(
   steps: StepsModel | null | undefined,
   agent: string,
@@ -606,7 +606,7 @@ export function agentUses(
   return out;
 }
 
-/** Who uses a skill and where: Claude's interview, an agent, a custom checkpoint's worker. */
+/** Who uses a skill and where: Claude's interview, an agent, a custom step's worker. */
 export function skillUses(steps: StepsModel | null | undefined, name: string): Use[] {
   const out: Use[] = [];
   for (const s of skillSlots(steps)) {
@@ -623,7 +623,7 @@ export function skillUses(steps: StepsModel | null | undefined, name: string): U
   return out;
 }
 
-/** A skill chosen in the library page, waiting for the Steps tab to add it to the draft ("Add to a checkpoint"). */
+/** A skill chosen in the library page, waiting for the Steps tab to add it to the draft ("Add to a step"). */
 let queuedSkill: { worker: string; name: string } | null = null;
 export const queueSkill = (worker: string, name: string) => {
   queuedSkill = { worker, name };

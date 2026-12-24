@@ -15,6 +15,7 @@ import {
   ImageIcon,
   LayoutDashboardIcon,
   LayoutTemplateIcon,
+  ListChecksIcon,
   Maximize2Icon,
   MonitorPlayIcon,
   MoreHorizontalIcon,
@@ -47,6 +48,8 @@ function TabIcon({ item }: { item: PanelItem }) {
       return <BotIcon className={c} aria-hidden />;
     case 'qa':
       return <FlaskConicalIcon className={c} aria-hidden />;
+    case 'cases':
+      return <ListChecksIcon className={c} aria-hidden />;
     case 'background':
       return <TerminalIcon className={c} aria-hidden />;
     case 'image':

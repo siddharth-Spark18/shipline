@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { Overview } from '@/lib/types';
 
 /**
- * The Needs you tab: every waiting chat, also those without a task. Title, project, checkpoint, the reason and Open chat.
+ * The Needs you tab: every waiting chat, also those without a task. Title, project, step, the reason and Open chat.
  * Titles and names are rendered as text.
  */
 export function NeedsYou({

@@ -723,7 +723,7 @@ export function CreateItemDialog({
 
 // ---------- edit ----------
 
-/** Edit one agent or skill of your own. `usedWithSkills`: an agent that has skills at some checkpoint. */
+/** Edit one agent or skill of your own. `usedWithSkills`: an agent that has skills at some step. */
 export function EditItemDialog({
   kind,
   scope,
@@ -919,8 +919,8 @@ function EditForm({
               {dropsRead && (
                 <p role="status" className="flex items-start gap-1.5 text-xs text-enf-warn">
                   <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                  This agent has skills at a checkpoint. Without &quot;Can read files&quot; it
-                  can&apos;t open them, so they are not used. You can still save.
+                  This agent has skills at a step. Without &quot;Can read files&quot; it can&apos;t
+                  open them, so they are not used. You can still save.
                 </p>
               )}
             </>
@@ -990,7 +990,7 @@ function EditForm({
 // ---------- delete ----------
 
 /**
- * Delete one item of your own: opens by asking the server what it would do (nothing moves), says which checkpoints use it and what
+ * Delete one item of your own: opens by asking the server what it would do (nothing moves), says which steps use it and what
  * happens to a link, then moves it to the Trash.
  */
 export function DeleteItemDialog({
@@ -1005,7 +1005,7 @@ export function DeleteItemDialog({
   kind: LibraryKind;
   scope: string;
   name: string;
-  /** A checkpoint names it (when another item has the same name, the clean-up leaves the checkpoints alone). */
+  /** A step names it (when another item has the same name, the clean-up leaves the steps alone). */
   inUse: boolean;
   /** The Steps form has unsaved changes: Delete is off. */
   settingsDirty: boolean;
@@ -1084,21 +1084,19 @@ export function DeleteItemDialog({
             <>
               {used.length > 0 ? (
                 <p>
-                  {kind === 'agent'
-                    ? 'These checkpoints use it: '
-                    : 'These checkpoints have it as a skill: '}
+                  {kind === 'agent' ? 'These steps use it: ' : 'These steps have it as a skill: '}
                   <strong className="font-medium">{used.join(', ')}</strong>.{' '}
                   {kind === 'agent'
-                    ? "They go back to Shipline's agent (a custom checkpoint goes back to Claude), with the model cleared."
+                    ? "They go back to Shipline's agent (a custom step goes back to Claude), with the model cleared."
                     : 'It is taken out of them.'}
                 </p>
               ) : inUse ? (
                 <p>
                   Another {noun(kind)} called <span className="font-mono">{name}</span> stays, so
-                  the checkpoints that use this name are left as they are.
+                  the steps that use this name are left as they are.
                 </p>
               ) : (
-                <p className="text-muted-foreground">No checkpoint uses it.</p>
+                <p className="text-muted-foreground">No step uses it.</p>
               )}
               {p.link && p.itemLink && (
                 <p>
@@ -1127,7 +1125,7 @@ export function DeleteItemDialog({
               {blocked.length > 0 && (
                 <Alert variant="destructive">
                   <AlertTriangleIcon aria-hidden />
-                  <AlertTitle>Give the checkpoint something else first</AlertTitle>
+                  <AlertTitle>Give the step something else first</AlertTitle>
                   <AlertDescription>
                     {blocked.join(', ')} would be left with no worker, skill or instructions.
                   </AlertDescription>
@@ -1150,7 +1148,7 @@ export function DeleteItemDialog({
           {failedAfterTrash && (
             <Alert variant="destructive">
               <AlertTriangleIcon aria-hidden />
-              <AlertTitle>It is in the Trash, but the checkpoints still name it</AlertTitle>
+              <AlertTitle>It is in the Trash, but the steps still name it</AlertTitle>
               <AlertDescription>
                 Still named at: {stillNamed.join(', ')}. Remove it from them in Steps.
               </AlertDescription>

@@ -4,7 +4,8 @@ import { cn } from '@/lib/cn';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
-import { isLocalBrowser } from '@/lib/queries';
+import { Gone } from '@/components/side-panel/tab-strip';
+import { isLocalBrowser, useTasks } from '@/lib/queries';
 import { reviewPanel } from '@/lib/review-panel';
 import type { TaskTestCases, TestCase, TestCaseEvidence, TestCaseStatus } from '@/lib/types';
 
@@ -195,27 +196,78 @@ export function CaseList({
   );
 }
 
+/** The task folder's name: what the QA and Test cases tabs know the task by. */
+export const taskFolder = (dir: string) => dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+
+/** "54 test cases", or "12 of 54 test cases" while QA runs them. */
+export function casesText(t: Exclude<TaskTestCases, { error: string }>): string {
+  const n = t.run?.state === 'running' ? t.run.total : t.cases.length;
+  const words = `${n} test ${n === 1 ? 'case' : 'cases'}`;
+  return t.run?.state === 'running' ? `${t.run.done} of ${words}` : words;
+}
+
+/** Opens QA's live view (Mac app only). */
+function WatchButton({ taskId }: { taskId: string }) {
+  if (!isLocalBrowser()) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="xs"
+      onClick={() => reviewPanel.open({ kind: 'qa', taskId })}
+    >
+      <EyeIcon />
+      Watch
+    </Button>
+  );
+}
+
 /**
- * The task's test cases (QA's `test-cases.json`): the counts as badges, one row per case that opens to its criterion, steps,
- * expected result, reason and the evidence the runner captured (screenshots, command output). Shown once a task has the file.
- * While a run goes it starts with "QA is running: 12 of 54" and, on the Mac app, a Watch button for the live view (`taskId`
- * is the task folder's name).
+ * The Verify step's one line about the test cases: how many there are, how far QA is while it runs them (with Watch), and
+ * after a run how many passed and failed. The cases themselves open from Documents, or from the count here.
  */
-export function TestCasesSection({
-  testCases,
-  taskId,
-}: {
-  testCases: TaskTestCases;
-  taskId?: string;
-}) {
+export function TestCasesLine({ testCases, taskId }: { testCases: TaskTestCases; taskId: string }) {
+  if ('error' in testCases) return null;
+  const { counts, run } = testCases;
+  const running = run?.state === 'running';
+  const { passed, failed } = running && run ? run : counts;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      <Button
+        type="button"
+        variant="link"
+        size="xs"
+        className="h-auto min-h-6 px-0 text-xs tabular-nums max-md:min-h-11"
+        onClick={() => reviewPanel.open({ kind: 'cases', taskId })}
+      >
+        {casesText(testCases)}
+      </Button>
+      {!running && passed > 0 && <span className="text-stage-done">{passed} passed</span>}
+      {failed > 0 && <span className="text-destructive">{failed} failed</span>}
+      {running && <WatchButton taskId={taskId} />}
+    </div>
+  );
+}
+
+/**
+ * The Test cases tab (QA's `test-cases.json`): the counts, QA's own note (folded), and one row per case that opens to its
+ * criterion, steps, expected result, reason and the evidence the runner captured (screenshots, command output).
+ */
+export function TestCasesView({ taskId, onClose }: { taskId: string; onClose?: () => void }) {
+  const tasks = useTasks();
+  const testCases = tasks.data?.tasks.find((t) => taskFolder(t.dir) === taskId)?.testCases;
+  if (!testCases) {
+    return tasks.data ? (
+      <Gone onClose={onClose} />
+    ) : (
+      <p className="p-3 text-sm text-muted-foreground">Loading...</p>
+    );
+  }
   if ('error' in testCases) {
     return (
-      <section aria-label="Test cases" className="flex flex-col gap-1 border-t pt-2 text-xs">
-        <h5 className="text-sm font-semibold">Test cases</h5>
-        <p className="text-muted-foreground [overflow-wrap:anywhere]">
-          test-cases.json couldn&apos;t be read: {testCases.error}
-        </p>
-      </section>
+      <p className="p-3 text-sm [overflow-wrap:anywhere] text-muted-foreground">
+        test-cases.json couldn&apos;t be read: {testCases.error}
+      </p>
     );
   }
   const { counts, rounds, cases, run } = testCases;
@@ -223,27 +275,9 @@ export function TestCasesSection({
   // The case QA is on counts as not run; it has its own badge.
   const notRun = Math.max(0, counts.notRun - cases.filter((c) => c.status === 'running').length);
   return (
-    <section aria-label="Test cases" className="flex flex-col gap-2 border-t pt-2 text-xs">
-      {run && running && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <p className="min-w-0 flex-1 text-sm font-medium">
-            QA is running: {run.done} of {run.total}
-          </p>
-          {taskId && isLocalBrowser() && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => reviewPanel.open({ kind: 'qa', taskId })}
-            >
-              <EyeIcon />
-              Watch
-            </Button>
-          )}
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <h5 className="mr-1 text-sm font-semibold">Test cases</h5>
+    <section aria-label="Test cases" className="flex min-h-0 flex-1 flex-col text-xs">
+      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">
+        <h3 className="mr-1 text-sm font-semibold tabular-nums">{casesText(testCases)}</h3>
         <Badge variant="outline" className="text-stage-done">
           {counts.passed} passed
         </Badge>
@@ -258,9 +292,23 @@ export function TestCasesSection({
             round {rounds}
           </Badge>
         )}
+        {running && (
+          <span className="ml-auto">
+            <WatchButton taskId={taskId} />
+          </span>
+        )}
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        {testCases.note && (
+          <details>
+            <summary className="min-h-6 w-fit cursor-pointer text-muted-foreground hover:text-foreground">
+              QA&apos;s notes
+            </summary>
+            <p className="mt-1 [overflow-wrap:anywhere] text-muted-foreground">{testCases.note}</p>
+          </details>
+        )}
+        <CaseList cases={cases} />
       </div>
-      {testCases.note && <p className="text-muted-foreground">{testCases.note}</p>}
-      <CaseList cases={cases} />
     </section>
   );
 }

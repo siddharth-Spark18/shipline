@@ -54,16 +54,16 @@ function workerLabel(steps: StepsModel, slot: Slot) {
     : `${who} (${slot.title}) at ${slot.checkpointName}`;
 }
 
-/** "Code review at Verify": the checkpoint's piece of work (for "Also make it the worker for ..."). */
+/** "Code review at Verify": the step's piece of work (for "Also make it the worker for ..."). */
 const placeLabel = (slot: Slot) =>
   slot.title === slot.checkpointName
     ? slot.checkpointName
     : `${slot.title} at ${slot.checkpointName}`;
 
 /**
- * The Steps tab (4C): the path of checkpoints on the left, each with who does it, and the chosen checkpoint on the right: its
+ * The Steps tab (4C): the path of steps on the left, each with who does it, and the chosen step on the right: its
  * workers, their skills and models, optional reviews and helpers. Everything edits the page's draft (config.yml `steps:` and
- * rules.md); the page's Save bar writes. The chosen checkpoint is in the address (`stepId`), except an unsaved one.
+ * rules.md); the page's Save bar writes. The chosen step is in the address (`stepId`), except an unsaved one.
  */
 export function StepsEditor({
   model,
@@ -75,7 +75,7 @@ export function StepsEditor({
 }: {
   model: ConfigModel | null;
   rules: string;
-  /** The checkpoint the address names, or null (the path, which is the first screen on a phone). */
+  /** The step the address names, or null (the path, which is the first screen on a phone). */
   stepId: string | null;
   onSelectStep: (id: string | null) => void;
   onModelChange: (model: ConfigModel) => void;
@@ -100,12 +100,12 @@ export function StepsEditor({
       tempName.current = temp.name;
       return;
     }
-    // The new checkpoint was saved (it has its own id now: stay on it) or discarded.
+    // The new step was saved (it has its own id now: stay on it) or discarded.
     setTempSel(null);
     const saved = list.find((c) => c.name === tempName.current);
     if (saved) onSelectStep(saved.id);
   });
-  // The button just pressed is gone (the path and a checkpoint are two screens on a phone; a deleted checkpoint): focus goes to
+  // The button just pressed is gone (the path and a step are two screens on a phone; a deleted step): focus goes to
   // the same place on the screen that took over.
   const focusOn = (selector: string) =>
     requestAnimationFrame(() => {
@@ -136,7 +136,7 @@ export function StepsEditor({
     items.findIndex((i) => i.id === selectedId),
   );
   const selected = items[selectedIndex];
-  // On a phone the path is one screen and a checkpoint opens as a second.
+  // On a phone the path is one screen and a step opens as a second.
   const showDetail = tempKnown || stepId !== null;
 
   const select = (id: string) => {
@@ -201,7 +201,7 @@ export function StepsEditor({
   const slots = allSlots(steps);
   const slotOfKey = (key: string) => slots.find((s) => s.key === key);
 
-  /** Who does a slot now: sets the role's agent (or the custom checkpoint's), putting the model back to the default. */
+  /** Who does a slot now: sets the role's agent (or the custom step's), putting the model back to the default. */
   const applyWorker = (slot: Slot, value: string | null) => {
     if (slot.role) edit((s) => setRoleWorker(s, slot.role as string, value));
     else patchCustom(slot.key, { agent: value, model: null });
@@ -244,13 +244,13 @@ export function StepsEditor({
   return (
     <div ref={root} className="flex flex-col gap-3">
       <p className={cn('text-meta', showDetail && 'max-md:hidden')}>
-        The checkpoints a new task goes through, and who gets it to each one. Understand, Plan,
-        Build, Verify and Commit &amp; PR always run, in this order; add your own checkpoints in the
-        gaps. Tasks already started keep the flow they began with.
+        The steps a new task goes through, and who does each one. Understand, Plan, Build, Verify
+        and Commit &amp; PR always run, in this order; add your own steps in the gaps. Tasks already
+        started keep the flow they began with.
       </p>
       {hasFlowErrors(errors) && (
         <p role="alert" className="text-sm text-destructive">
-          Fix the checkpoints marked below before saving.
+          Fix the steps marked below before saving.
         </p>
       )}
       <div className="@container">

@@ -8,6 +8,7 @@ import {
   FileTextIcon,
   FolderTreeIcon,
   LayoutTemplateIcon,
+  ListChecksIcon,
   MonitorPlayIcon,
   SquareIcon,
   TerminalIcon,
@@ -27,6 +28,8 @@ export interface OverviewDoc {
   name: string;
   /** The path the document opens by. */
   path: string;
+  /** What the row opens when it isn't the document itself (the test cases have their own view). */
+  item?: PanelItem;
   /** The step chip (Understand, Plan, Verify), or null. */
   chip: string | null;
   /** Where it lives in the repo (the plan and wireframes), or null. */
@@ -365,8 +368,13 @@ export function OverviewList({
         <Section title="Documents" count={docs.length}>
           {() =>
             docs.map((d) => {
-              const item: PanelItem = { kind: 'doc', path: d.path, name: d.name };
-              const Icon = d.name.endsWith('.html') ? LayoutTemplateIcon : FileTextIcon;
+              const item: PanelItem = d.item ?? { kind: 'doc', path: d.path, name: d.name };
+              const Icon =
+                d.item?.kind === 'cases'
+                  ? ListChecksIcon
+                  : d.name.endsWith('.html')
+                    ? LayoutTemplateIcon
+                    : FileTextIcon;
               const body = (
                 <span className="flex min-w-0 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">

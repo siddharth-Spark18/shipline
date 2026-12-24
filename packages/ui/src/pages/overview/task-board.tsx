@@ -12,7 +12,7 @@ type Waiting = Overview['needsYou'][number];
 const BUILTIN_IDS: readonly string[] = BUILTIN_STEPS.map((s) => s.id);
 
 /**
- * The checkpoint column a task sits in, and the custom step it is at when that is not a built-in one. A task sits in the
+ * The step column a task sits in, and the custom step it is at when that is not a built-in one. A task sits in the
  * column of its current step (else its first pending one, else its last); a custom step sits in the column of the built-in
  * step before it. A task without steps (from Shipline 2.x) sits in Understand.
  */
@@ -107,9 +107,9 @@ function TaskCard({
 }
 
 /**
- * The Board tab: one column per built-in checkpoint (all six, in order), the unfinished tasks in the column of their step,
+ * The Board tab: one column per built-in step (all six, in order), the unfinished tasks in the column of their step,
  * waiting ones first. Below the width for six columns it scrolls sideways inside itself; on a phone it is a list grouped by
- * checkpoint, empty groups left out. Clicking a card opens its waiting chat, else its latest chat, else New chat.
+ * step, empty groups left out. Clicking a card opens its waiting chat, else its latest chat, else New chat.
  */
 export function TaskBoard({
   tasks,
@@ -129,7 +129,7 @@ export function TaskBoard({
   return (
     <div
       role="group"
-      aria-label="Tasks by checkpoint"
+      aria-label="Tasks by step"
       // Without a card there is nothing to focus inside, so the keyboard scrolls the columns from here.
       tabIndex={tasks.length === 0 ? 0 : undefined}
       className="flex flex-col gap-4 outline-none focus-visible:ring-2 focus-visible:ring-ring md:flex-row md:overflow-x-auto md:pb-2"

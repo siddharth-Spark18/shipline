@@ -1508,18 +1508,14 @@ function scenarios(ctx) {
     },
     states: [
       {
-        name: 'task panel: a worker with four skills, the list open',
-        async run(page, s) {
-          await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByRole('button', { name: /4 skills$/ }).first().click();
-          await page.getByText('api-conventions').first().waitFor();
-        },
-      },
-      {
-        name: 'task panel: compact card (the Overview with the task block), a custom step with its agent and skills, Claude working',
+        name: 'task panel: compact card (the Overview with the task block), a custom step, Claude working',
         async run(page, s) {
           await go(page, s, `#/chat/${s.chatId}`);
           await page.waitForSelector('[aria-current="step"]');
+          // Who works now is beside the current step; the steps don't list their agents and skills.
+          await page.locator('[aria-current="step"]').getByText('Claude is working').waitFor();
+          const task = page.getByRole('region', { name: 'Task', exact: true });
+          if (await task.getByText(/api-conventions|\d skills|^Agent:/).count()) throw new Error('a step lists its agents or skills');
           await settle(page, 200);
         },
       },
@@ -1615,12 +1611,12 @@ function scenarios(ctx) {
     },
     states: [
       {
-        name: 'watching QA: the progress line, Watch and the Running badge in the task panel',
+        name: 'watching QA: the progress line and Watch at the Verify step in the task panel',
         async run(page, s) {
           await writeQa(page, s, QA_GOING, ['passed', 'running', 'not-run'], QA_PAGE);
           await go(page, s, `#/chat/${s.chatId}`);
-          await page.getByText('QA is running: 1 of 3').first().waitFor({ timeout: 15_000 });
-          await page.getByText('Running', { exact: true }).first().waitFor();
+          await page.getByRole('button', { name: '1 of 3 test cases' }).first().waitFor({ timeout: 15_000 });
+          await page.getByRole('button', { name: 'Watch', exact: true }).first().waitFor();
         },
       },
       {
@@ -1888,11 +1884,11 @@ function scenarios(ctx) {
         },
       },
       {
-        name: "panel: the Overview's Test cases section (passed, failed with a screenshot, not run), one case expanded",
+        name: 'panel: the Test cases tab (passed, failed with a screenshot, not run), one case expanded',
         phone: true,
         async run(page, s) {
           await planChat(page, s);
-          await showOverview(page);
+          await openRow(page, /^test-cases\.md/);
           const section = page.getByRole('region', { name: 'Test cases' });
           await section.waitFor();
           await section.getByRole('button', { name: /TC-2/ }).click();
@@ -2655,7 +2651,7 @@ function scenarios(ctx) {
     ],
   });
 
-  // The checkpoints of a task (Settings > Workflow > Steps) and the library (Settings > Agents & skills), 4.2.0 plan 5. Last, because it
+  // The steps of a task (Settings > Workflow > Steps) and the library (Settings > Agents & skills), 4.2.0 plan 5. Last, because it
   // adds agents and skills to the scratch CLAUDE_CONFIG_DIR and steps to the scratch settings. The server is the desktop app's, so
   // Delete is offered (its Trash is a scratch folder). FAKE_CLAUDE_FETCH_RESULT is what the draft run answers.
   const libraryFolder = path.join(path.dirname(fixture), 'claude-config');
@@ -2729,7 +2725,7 @@ function scenarios(ctx) {
   };
   const noWriteActions = async (page) => {
     const n = await page
-      .getByRole('button', { name: /^(New (skill|agent)|Create new|Edit |Delete (?!checkpoint)|Duplicate )/ })
+      .getByRole('button', { name: /^(New (skill|agent)|Create new|Edit |Delete (?!step)|Duplicate )/ })
       .count();
     if (n) throw new Error(`${n} write actions are shown on a phone`);
   };
@@ -2840,15 +2836,15 @@ function scenarios(ctx) {
           },
         },
         {
-          name: 'Steps, a new checkpoint, unnamed, that needs a fix (1440px)',
+          name: 'Steps, a new step, unnamed, that needs a fix (1440px)',
           async run(page, s) {
             await openSteps(page, s, 'build');
-            await page.getByRole('button', { name: /^Add checkpoint after/ }).first().click();
-            await page.getByText('Name the checkpoint first.').waitFor();
+            await page.getByRole('button', { name: /^Add step after/ }).first().click();
+            await page.getByText('Name the step first.').waitFor();
           },
         },
         {
-          name: 'Steps, a named checkpoint with nothing set (1440px)',
+          name: 'Steps, a named step with nothing set (1440px)',
           async run(page, s) {
             await openSteps(page, s, 'release-note');
             await page.getByRole('button', { name: /^Remove skill release-notes/ }).click();
@@ -2935,9 +2931,9 @@ function scenarios(ctx) {
           },
         },
         ...[
-          ['Agents', 'api-critic', 'an agent in use', 'These checkpoints use it'],
-          ['Skills', 'release-notes', 'a skill in two places', /checkpoints that use this name are left as they are/],
-          ['Skills', 'api-conventions', 'a skill in use', 'These checkpoints have it'],
+          ['Agents', 'api-critic', 'an agent in use', 'These steps use it'],
+          ['Skills', 'release-notes', 'a skill in two places', /steps that use this name are left as they are/],
+          ['Skills', 'api-conventions', 'a skill in use', 'These steps have it'],
         ].map(([tab, item, what, text]) => ({
           name: `delete ${what}, what it would do (1440px)`,
           async run(page, s) {
@@ -2956,10 +2952,10 @@ function scenarios(ctx) {
           })),
         ),
         {
-          name: 'library, Add to a checkpoint (1440px)',
+          name: 'library, Add to a step (1440px)',
           async run(page, s) {
             await openLibrary(page, s, 'Skills');
-            await page.getByRole('button', { name: 'Add to a checkpoint: csv-format' }).click();
+            await page.getByRole('button', { name: 'Add to a step: csv-format' }).click();
             await page.getByLabel('Worker').waitFor();
           },
         },
@@ -3038,7 +3034,7 @@ function scenarios(ctx) {
   );
 
   // The layout round (4.2.0 plan 6): All projects with its tabs, the Live review details of a task, the settings pages. The desktop
-  // app's server with its own projects next to the fixture: acme-shop (tasks at every checkpoint, chats that wait), docs-site (a
+  // app's server with its own projects next to the fixture: acme-shop (tasks at every step, chats that wait), docs-site (a
   // task and a waiting chat without one), old-tools (Shipline 4.0 committed) and lost-site (its folder is gone).
   const layoutDir = path.join(path.dirname(fixture), 'layout');
   const scriptFile = path.join(path.dirname(fixture), 'fake-claude-script');
@@ -3073,7 +3069,7 @@ function scenarios(ctx) {
     if (!found) throw new Error(`no store folder for ${name}`);
     return path.join(base, found);
   };
-  /** An unfinished task at checkpoint `at` (custom checkpoints only when `custom`). Returns its folder. */
+  /** An unfinished task at step `at` (custom steps only when `custom`). Returns its folder. */
   const writeTask = (store, slug, { title, at, type = 'feat', key = null, custom = false, sessions = [], log = [] }) => {
     const dir = path.join(store, 'tasks', slug);
     mkdirSync(dir, { recursive: true });

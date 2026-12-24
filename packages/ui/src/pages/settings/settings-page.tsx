@@ -361,9 +361,9 @@ function RulesAndConfig({
 }: {
   /** The tab the address names (`#/settings/workflow/guardrails`, `#/settings/workflow/steps/<id>`). */
   initialTab?: 'guardrails' | 'steps';
-  /** The checkpoint of the Steps tab the address names. */
+  /** The step of the Steps tab the address names. */
   initialStep?: string;
-  /** Moves the address (the chosen checkpoint is in it, so Back works). */
+  /** Moves the address (the chosen step is in it, so Back works). */
   onNavigate: (hash: string) => void;
   /** Tells the page which tab is open (Steps is drawn full width). */
   onDirtyChange: (dirty: boolean) => void;
@@ -393,7 +393,7 @@ function RulesAndConfig({
     const d = settings.data;
     if (!d) return;
     const fresh = d.config.model ? structuredClone(d.config.model) : null;
-    // A skill chosen in Agents & skills ("Add to a checkpoint") is added to the draft, unsaved.
+    // A skill chosen in Agents & skills ("Add to a step") is added to the draft, unsaved.
     const queued = fresh ? takeQueuedSkill() : null;
     setConfig(
       fresh && queued
@@ -586,7 +586,7 @@ function RulesAndConfig({
             onSave={() => {
               if (stepsBlocked) {
                 setFile('steps');
-                toast.error('Fix the checkpoints marked on the Steps tab first.');
+                toast.error('Fix the steps marked on the Steps tab first.');
                 return;
               }
               ask.mutate();
@@ -787,7 +787,7 @@ export default function SettingsPage({
   project?: { repoId: string | null; sub: ProjectSub };
   /** The Workflow tab the address names. */
   tab?: 'guardrails' | 'steps';
-  /** The checkpoint of the Steps tab the address names. */
+  /** The step of the Steps tab the address names. */
   step?: string;
   projects: Project[];
   /** The project the Project group and the project calls use: the address's, the last used, or the first (null: none). */
@@ -835,7 +835,7 @@ export default function SettingsPage({
     else navigate(hash);
   };
   // The same question when Settings is left another way (the app's sidebar, the search, a shortcut, Back). Another address of
-  // the same view (a Workflow tab, a checkpoint) keeps the edits, so it needs no question.
+  // the same view (a Workflow tab, a step) keeps the edits, so it needs no question.
   const discarding = useRef(false);
   useEffect(() => {
     if (!dirty) return;

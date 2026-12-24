@@ -44,7 +44,7 @@ function useCapDraft(settings: LiveReviewSettings) {
 
 /**
  * The mode switch of the CLI's browser UI (the Live review list): On demand (the default) or Auto, which reviews each task by
- * itself at a few checkpoints. With Auto on it shows the daily cap (saved on blur or Enter), today's spend and, at the cap, that
+ * itself at a few moments. With Auto on it shows the daily cap (saved on blur or Enter), today's spend and, at the cap, that
  * Auto is paused. The desktop app has the same controls in Settings > Live review (`LiveReviewSettingsSection`).
  */
 export function AutoControls({ settings }: { settings: LiveReviewSettings }) {

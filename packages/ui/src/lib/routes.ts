@@ -10,8 +10,8 @@
  *   #/settings          the desktop app's Settings, at the section last used (General the first time)
  *   #/settings/general | /accounts | /workflow | /review | /agents | /phone | /about   one section of Settings (an unknown section
  *                       opens General; the old /shipline opens Workflow and the old /maintenance opens About; /workflow/guardrails
- *                       opens Workflow on its Guardrails tab; /workflow/steps and /workflow/steps/<checkpoint id> open its Steps tab, on
- *                       that checkpoint (an unknown id opens Build; on a phone a bare /steps is the path))
+ *                       opens Workflow on its Guardrails tab; /workflow/steps and /workflow/steps/<step id> open its Steps tab, on
+ *                       that step (an unknown id opens Build; on a phone a bare /steps is the path))
  *   #/settings/project/<repoId>/commands | /allowed | /terminal   the settings of one project (a bare `#/settings/project/<repoId>`
  *                       opens Commands; an unknown project opens the last-used one, see app.tsx)
  *   #/setup/<repoId>    Setup of one project (the CLI's browser UI; the desktop app redirects every Setup address to Settings)
@@ -71,7 +71,7 @@ export type Route =
       section: SettingsSection | null;
       project?: { repoId: string | null; sub: ProjectSub };
       tab?: 'guardrails' | 'steps';
-      /** The checkpoint of the Steps tab the address names (`#/settings/workflow/steps/<id>`). */
+      /** The step of the Steps tab the address names (`#/settings/workflow/steps/<id>`). */
       step?: string;
     }
   | { kind: 'setup'; repoId: string; sub: SetupSub }
@@ -109,7 +109,7 @@ export const CHATS_HASH = '#/chats';
 export const ONBOARDING_HASH = '#/onboarding';
 export const SETTINGS_HASH = '#/settings';
 export const settingsSectionHash = (section: SettingsSection) => `${SETTINGS_HASH}/${section}`;
-/** The Steps tab of Workflow, on one checkpoint (none: the path, which is the first screen on a phone). */
+/** The Steps tab of Workflow, on one step (none: the path, which is the first screen on a phone). */
 export const settingsStepsHash = (stepId?: string) =>
   `${settingsSectionHash('workflow')}/steps${stepId ? `/${encodeURIComponent(stepId)}` : ''}`;
 export const settingsProjectHash = (repoId: string, sub: ProjectSub = 'commands') =>

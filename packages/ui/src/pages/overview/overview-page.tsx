@@ -217,7 +217,7 @@ function ProjectCard({
 }
 
 /**
- * `#/all`: three tabs (Board, Projects, Needs you), each with a count. The Board has a column per checkpoint with the unfinished
+ * `#/all`: three tabs (Board, Projects, Needs you), each with a count. The Board has a column per step with the unfinished
  * tasks of every project; Projects is one card per project (worktrees grouped under their repo, a problem written on its
  * card); Needs you lists every waiting chat. The tab and the Board's project filter are in the address. It reads
  * GET /api/overview, which never opens a repo.

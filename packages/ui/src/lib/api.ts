@@ -372,7 +372,7 @@ export const api = {
       hash,
       dryRun: true,
     }),
-  /** Moves the item to the Trash and cleans up the checkpoints that name it. */
+  /** Moves the item to the Trash and cleans up the steps that name it. */
   libraryDelete: (kind: LibraryKind, scope: string, name: string, hash: string) =>
     request<{ removedFrom: string[] }>('DELETE', '/api/machine/library/item', {
       kind,

@@ -26,7 +26,9 @@ export type PanelItem =
   /** A background command's output, watch only. */
   | { kind: 'background'; taskId: string }
   /** A QA run's live view, watch only (Mac app). `taskId` is the task folder's name. */
-  | { kind: 'qa'; taskId: string };
+  | { kind: 'qa'; taskId: string }
+  /** A task's test cases with their results. `taskId` is the task folder's name. */
+  | { kind: 'cases'; taskId: string };
 
 /** The panel's tabs are its items. */
 export type PanelTab = PanelItem;
@@ -82,6 +84,8 @@ export function itemKey(item: PanelItem): string {
       return `background:${item.taskId}`;
     case 'qa':
       return `qa:${item.taskId}`;
+    case 'cases':
+      return `cases:${item.taskId}`;
   }
 }
 
@@ -150,6 +154,7 @@ const isItem = (v: unknown): v is PanelItem => {
       return str('agentId');
     case 'background':
     case 'qa':
+    case 'cases':
       return str('taskId');
     default:
       // Images (a data: URL can be huge) are not remembered. A saved `task` tab (4.0) is dropped too: the task block is at the

@@ -126,7 +126,7 @@ function ModelSelect({
   );
 }
 
-/** One worker at one checkpoint: who it is, its skills as chips, and its model. */
+/** One worker at one step: who it is, its skills as chips, and its model. */
 function WorkerCard({
   slot,
   ctx,
@@ -222,7 +222,7 @@ function WorkerCard({
       {!slot.noSkills && (
         <div className="flex flex-col gap-2">
           <span id={`${base}-skills`} className="text-xs text-muted-foreground">
-            Skills at this checkpoint
+            Skills at this step
           </span>
           <ul aria-labelledby={`${base}-skills`} className="flex flex-wrap items-center gap-2">
             {skills.map((n, i) => {
@@ -278,8 +278,8 @@ function WorkerCard({
           {canRead && (
             <p className="text-xs text-muted-foreground">
               {claude
-                ? (claudeNote ?? 'Claude is told to use these at this checkpoint.')
-                : `${worker} uses these here and nowhere else. At other checkpoints it uses its own.`}
+                ? (claudeNote ?? 'Claude is told to use these at this step.')
+                : `${worker} uses these here and nowhere else. At other steps it uses its own.`}
             </p>
           )}
         </div>
@@ -383,7 +383,7 @@ const passBadge = (mode: StepMode) => (
 
 // ---------- the detail ----------
 
-/** The chosen checkpoint: who does it, their skills and model, then optional reviews and helpers. */
+/** The chosen step: who does it, their skills and model, then optional reviews and helpers. */
 export function CheckpointDetail({
   steps,
   rules,
@@ -404,7 +404,7 @@ export function CheckpointDetail({
   total: number;
   data: MachineAgents | undefined;
   actions: DetailActions;
-  /** The messages of a custom checkpoint that needs a fix. */
+  /** The messages of a custom step that needs a fix. */
   errors?: string[];
   customIndex: number;
   customCount: number;
@@ -634,7 +634,7 @@ export function CheckpointDetail({
             </>
           )}
           <span>
-            Checkpoint {number} of {total}
+            Step {number} of {total}
           </span>
         </span>
       </div>
@@ -659,7 +659,7 @@ function Group({ title, help, children }: { title: string; help?: string; childr
   );
 }
 
-// ---------- a custom checkpoint ----------
+// ---------- a custom step ----------
 
 function CustomBody({
   step,
@@ -700,7 +700,7 @@ function CustomBody({
             id={`${base}-name`}
             value={name}
             maxLength={40}
-            // A checkpoint that was just added starts here, its placeholder name ready to type over.
+            // A step that was just added starts here, its placeholder name ready to type over.
             autoFocus={step.name === NEW_STEP_NAME}
             onFocus={(e) => e.target.value === NEW_STEP_NAME && e.target.select()}
             aria-invalid={nameErrors.length ? true : undefined}
@@ -724,7 +724,7 @@ function CustomBody({
             id={`${base}-guidance`}
             className="min-h-24 bg-background text-sm"
             value={guidance}
-            placeholder="What Claude should do at this checkpoint. It is saved as this checkpoint's section of the rules."
+            placeholder="What Claude should do at this step. It is saved as this step's section of the rules."
             aria-invalid={needsOne ? true : undefined}
             aria-describedby={needsOne ? `${base}-needs` : undefined}
             onChange={(e) => actions.custom.guidance(step.name, e.target.value)}
@@ -760,7 +760,7 @@ function CustomBody({
           onClick={() => actions.custom.remove(step.id)}
         >
           <Trash2Icon aria-hidden />
-          Delete checkpoint
+          Delete step
         </Button>
       </div>
     </>

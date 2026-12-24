@@ -1436,6 +1436,26 @@ function scenarios(ctx) {
       },
     ),
   );
+  // The same card when a Shipline guardrail asked: it names the guardrail (read from the guard hook's record of that call).
+  const guardrailAsk = promptScenario(
+    '../../../../../scripts/a11y-fixture/streams/guardrail-ask',
+    'permission prompt from a guardrail',
+    'text=Asked by the Shipline guardrail',
+  );
+  S.push({
+    ...guardrailAsk,
+    async prepare(s, api) {
+      await guardrailAsk.prepare(s, api);
+      const projects = path.join(s.home, 'projects');
+      for (const d of readdirSync(projects)) {
+        mkdirSync(path.join(projects, d, 'state'), { recursive: true });
+        writeFileSync(
+          path.join(projects, d, 'state', `${s.chatId}.decision.json`),
+          JSON.stringify({ toolUseId: 'toolu_gr1', decision: 'ask', kind: 'rail', id: 'agent_config' }),
+        );
+      }
+    },
+  });
   // Several questions: answering the first (a row) goes on to the second, which has Previous; the last tab lists the answers.
   const secondQuestion = async (page, s) => {
     await go(page, s, `#/chat/${s.chatId}`);

@@ -53,7 +53,7 @@ function quit() {
 }
 
 // Where decisions are recorded, and what the call was about (set once the input is read).
-const rec = { root: null, sessionId: null, tool: '', target: '' };
+const rec = { root: null, sessionId: null, tool: '', target: '', toolUseId: null };
 const NON_INTERACTIVE = () => process.env.SHIPLINE_NONINTERACTIVE === '1';
 
 // meta: { kind: 'rail' | 'protected' | 'store', id }. Never throws.
@@ -61,7 +61,7 @@ function recordDecision(decision, reason, meta) {
   try {
     if (!rec.root || !rec.sessionId || !meta) return;
     writeJson(decisionPath(rec.root, rec.sessionId), {
-      at: new Date().toISOString(), tool: rec.tool, target: rec.target, kind: meta.kind, id: meta.id, decision, reason,
+      at: new Date().toISOString(), tool: rec.tool, target: rec.target, toolUseId: rec.toolUseId, kind: meta.kind, id: meta.id, decision, reason,
     });
   } catch {
     // Recording never blocks a call.
@@ -149,6 +149,7 @@ try {
   rec.root = root;
   rec.sessionId = input.session_id || null;
   rec.tool = String(input.tool_name || '');
+  rec.toolUseId = typeof input.tool_use_id === 'string' ? input.tool_use_id : null; // the app's card finds its reason by it
   {
     const ti = input.tool_input || {};
     rec.target = String(ti.file_path || ti.notebook_path || ti.path || ti.command || ti.pattern || '').slice(0, 200);

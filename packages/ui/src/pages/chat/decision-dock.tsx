@@ -20,6 +20,7 @@ import { CommandsCard } from '@/pages/chat/commands-card';
 import { DevCommandCard } from '@/pages/chat/dev-command-card';
 import { FreshChatCard } from '@/pages/chat/fresh-chat';
 import {
+  AskedBy,
   Countdown,
   InputPreview,
   PermissionActions,
@@ -143,6 +144,7 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
           <InputPreview tool={prompt.tool} input={prompt.input} tall />
         </div>
       )}
+      <AskedBy prompt={prompt} />
       <PermissionActions prompt={prompt} pending={pending} answer={answer} />
       <Sheet open={mobile && open} onOpenChange={setOpen}>
         <SheetContent
@@ -160,6 +162,7 @@ function ApprovalDock({ prompt, counter }: { prompt: PromptEvent; counter: strin
           <div className="mb-4 min-w-0">
             <InputPreview tool={prompt.tool} input={prompt.input} tall />
           </div>
+          <AskedBy prompt={prompt} />
           <PermissionActions prompt={prompt} pending={pending} answer={answer} />
         </SheetContent>
       </Sheet>

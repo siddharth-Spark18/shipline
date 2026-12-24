@@ -1,6 +1,6 @@
 // Shared helpers for the Shipline hook and stage scripts. Node 18+, no dependencies.
 // Vendored into .shipline/bin/ by `shipline init`; teams may edit it.
-import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -3469,6 +3469,31 @@ export function bashReachesProgress(command, store) {
 
 // Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).
 // Claude Code's own worktrees (.claude/worktrees/**) hold ordinary repo files, not configuration.
+// Notes agents write under .claude/ (a research note, a plan, a report) steer nothing, so the rail leaves them alone. Only a Markdown
+// file in one of these folders counts, never a name Claude Code or an agent loads as instructions, and never one that a symlink
+// takes elsewhere.
+const NOTE_FOLDERS = ['research', 'research-reports', 'plans', 'reviews', 'design-reviews', 'audits', 'wireframes', 'reports', 'test-reports', 'qa-reports', 'qa-cases', 'notes'];
+const NOTE_PATH = new RegExp(`^\\.claude/(${NOTE_FOLDERS.join('|')})/([\\w .-]+/)*[\\w .-]+\\.md$`, 'i');
+const INSTRUCTION_NAME = /(^|\/)(claude|claude\.local|agents|skill|gemini)\.md$/i;
+const isNote = (rel) => NOTE_PATH.test(rel) && !INSTRUCTION_NAME.test(rel);
+function isAgentNote(root, rel) {
+  if (!isNote(rel)) return false;
+  try {
+    const base = realpathSync(root);
+    let head = path.join(root, rel);
+    const tail = [];
+    while (!existsSync(head)) {
+      if (lstatSync(head, { throwIfNoEntry: false })) return false; // a link to nothing: a write would create its target
+      tail.unshift(path.basename(head));
+      head = path.dirname(head);
+    }
+    const real = repoRelative(base, path.join(realpathSync(head), ...tail));
+    return real !== null && isNote(real);
+  } catch {
+    return false;
+  }
+}
+
 const isAgentConfigPath = (rel) =>
   (/^(\.claude|\.shipline)(\/|$)/i.test(rel) && !/^\.claude\/worktrees(\/|$)/i.test(rel)) || /^(CLAUDE\.md|\.mcp\.json)$/i.test(rel);
 
@@ -3486,7 +3511,7 @@ export function railDecisions(input, root, cfg) {
   const on = (id) => cfg.rails[id] !== 'off';
   const protectedPath = (rel) => {
     if (isAgentConfigPath(rel)) {
-      if (on('agent_config')) raise('agent_config', `${rel} is Claude Code or Shipline configuration`);
+      if (on('agent_config') && !isAgentNote(root, rel)) raise('agent_config', `${rel} is Claude Code or Shipline configuration`);
     } else if (cfg.protected_paths.some((g) => globMatches(g, rel) || globMatches(g, `${rel}/`))) {
       const g = cfg.protected_paths.find((x) => globMatches(x, rel) || globMatches(x, `${rel}/`));
       asks.push({ text: `Shipline: ${rel} is protected in this repo (protected_paths in .shipline/config.yml)`, kind: 'protected', id: g });

@@ -80,7 +80,7 @@ rails:
   # npm/pnpm/yarn/bun add, pip install <pkg>, uv add, cargo add, go get, npx of a package that isn't a dependency,
   # global installs (npm i -g, pipx, brew, apt) and the like. Bare lockfile installs (npm install) never prompt.
   install_packages: ask
-  # Edits to .claude/**, .shipline/**, CLAUDE.md and .mcp.json.
+  # Edits to .claude/** (not notes such as .claude/research/*.md), .shipline/**, CLAUDE.md and .mcp.json.
   agent_config: ask
 
 # Extra commands that count as a deploy, a migration or a package install (plain prefixes, for example "make ship").

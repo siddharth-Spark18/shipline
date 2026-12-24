@@ -138,6 +138,7 @@ export function createPrompts(app) {
               expiresAt: p.expiresAt,
               allowForChat: ALLOW_FOR_CHAT_SUPPORTED,
               rule: ruleFor(p.tool, p.input),
+              askedBy: p.askedBy || null,
             };
 
   // What a prompt's waiting caller gets when nobody answers it: a permission denial, `declined` for a project, commands or test
@@ -215,6 +216,7 @@ export function createPrompts(app) {
         tool: body.tool_name,
         input: body.input || {},
         toolUseId: body.tool_use_id || null,
+        askedBy: guardAsk(chatId, body.tool_use_id),
         expiresAt: Date.now() + timeoutMs,
         byUser: false,
         resolve,
@@ -569,6 +571,22 @@ export function createPrompts(app) {
     }
     const entry = getChat(root, chatId);
     return entry && typeof entry.task_dir === 'string' ? entry.task_dir : null;
+  }
+
+  // Why a permission card is there, when a Shipline guardrail asked for it: { kind: 'rail' | 'protected', id }, else null. The guard
+  // hook records its last decision per session; only the record of this very call counts.
+  function guardAsk(chatId, toolUseId) {
+    if (!toolUseId) return null;
+    try {
+      const d = JSON.parse(
+        readFileSync(path.join(stateDir(root), `${chatId}.decision.json`), 'utf8'),
+      );
+      if (d.toolUseId !== toolUseId || d.decision !== 'ask' || typeof d.id !== 'string')
+        return null;
+      return d.kind === 'rail' || d.kind === 'protected' ? { kind: d.kind, id: d.id } : null;
+    } catch {
+      return null; // no record: Claude Code itself asked
+    }
   }
 
   const cardOf = (kind, chatId) =>

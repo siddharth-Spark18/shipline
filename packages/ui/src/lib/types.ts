@@ -1304,6 +1304,8 @@ export interface PromptEvent extends Partial<RepoTagged> {
   allowForChat?: boolean;
   /** What options 2 and 3 would remember (`Bash(git status:*)`, `Edit`); null when there is nothing to remember. */
   rule?: string | null;
+  /** The Shipline guardrail (or protected path) that made this call ask; null when Claude Code itself asked. */
+  askedBy?: { kind: 'rail' | 'protected'; id: string } | null;
   /** 'plan' or 'commit' when this is one of Shipline's two fixed questions (the server compares the text). */
   fixed?: 'plan' | 'commit' | null;
   /**

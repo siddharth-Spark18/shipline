@@ -1,0 +1,7 @@
+# Claude edits an agent file and a Shipline guardrail asks (the scenario writes the guard hook's record during the pause).
+@wait-user
+{"type":"system","subtype":"init","session_id":"{{SESSION_ID}}","cwd":"{{CWD}}","model":"fake-model","tools":["Write"],"mcp_servers":[{"name":"shipline_ui","status":"connected"}],"permissionMode":"auto"}
+{"type":"assistant","uuid":"{{UUID}}","session_id":"{{SESSION_ID}}","message":{"id":"msg_gr1","role":"assistant","content":[{"type":"tool_use","id":"toolu_gr1","name":"Write","input":{"file_path":"{{CWD}}/.claude/agents/reviewer.md","content":"# Reviewer"}}]}}
+@sleep 2000
+@approve {"tool_name":"Write","input":{"file_path":".claude/agents/reviewer.md","content":"# Reviewer"},"tool_use_id":"toolu_gr1"}
+@hang

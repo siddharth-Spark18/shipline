@@ -3,7 +3,7 @@
 // then defaultBranches(root) (origin/HEAD, the main/master fallback, and the per-repo cache). Node 18+ (test:hooks).
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { git, hook, homeFor, makeRepo, removeDir, run, storeOf, tmpDir } from './helpers.mjs';
@@ -628,6 +628,35 @@ describe('the guard: decisions and config', () => {
     assert.equal(decision(bash('echo "{}" > .claude/settings.json')), 'ask');
     assert.equal(fileTool('Edit', 'src/a.js').stdout, '', 'an ordinary file says nothing');
     assert.equal(fileTool('Edit', 'docs/CLAUDE.md').stdout, '', 'only the root CLAUDE.md');
+  });
+
+  test('agent_config leaves Markdown notes in .claude/ note folders alone; anything Claude Code loads, and a symlink away, still asks', () => {
+    setRails({});
+    for (const f of ['.claude/research/standup-view-2026-12-24.md', '.claude/plans/a/b c.md', '.claude/reviews/x.md'])
+      assert.equal(fileTool('Write', f).stdout, '', f);
+    assert.equal(bash('echo hi > .claude/research/x.md').stdout, '', 'a Bash write too');
+    for (const f of [
+      '.claude/research/run.sh', '.claude/research/x.json', '.claude/research.md', '.claude/other/x.md', '.claude/research',
+      '.claude/agents/x.md', '.claude/skills/plans/x.md', '.claude/commands/x.md', '.claude/rules/x.md',
+      '.claude/research/CLAUDE.md', '.claude/research/a/skill.md', '.claude/plans/AGENTS.md', '.claude/research/../agents/x.md', '.shipline/research/x.md',
+    ]) {
+      const r = fileTool('Write', f);
+      assert.equal(decision(r), 'ask', f);
+      assert.match(reason(r), /^Shipline rail agent_config: /, f);
+    }
+    if (process.platform !== 'win32') {
+      mkdirSync(path.join(dir, '.claude', 'agents'), { recursive: true });
+      mkdirSync(path.join(dir, '.claude', 'plans'), { recursive: true });
+      symlinkSync('agents', path.join(dir, '.claude', 'research'));
+      symlinkSync('../agents/gone.md', path.join(dir, '.claude', 'plans', 'link.md'));
+      try {
+        assert.equal(decision(fileTool('Write', '.claude/research/x.md')), 'ask', 'the folder is a link to agents/');
+        assert.equal(decision(fileTool('Write', '.claude/plans/link.md')), 'ask', 'a link to a file that is not there yet');
+      } finally {
+        unlinkSync(path.join(dir, '.claude', 'research'));
+        unlinkSync(path.join(dir, '.claude', 'plans', 'link.md'));
+      }
+    }
   });
 
   test('the task store stays denied as before (store protection runs before the rails)', () => {

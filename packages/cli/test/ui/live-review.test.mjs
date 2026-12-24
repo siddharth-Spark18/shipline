@@ -413,6 +413,7 @@ describe('the readable transcript', () => {
       result('10:00:06', 'tu1', 'fine'),
       asst('10:00:10', 'r2', [{ type: 'tool_use', id: 'tu2', name: 'Agent', input: { description: 'Look around' } }], usageOf(7, 5, 6, 0)),
       result('10:02:00', 'tu2', 'X'.repeat(700), true),
+      result('10:02:01', 'tu2b', 'PreToolUse:Bash hook error: Shipline: not on main', true),
       asst('10:03:00', 'r3', [{ type: 'text', text: 'Z'.repeat(2500) }], usageOf(1, 1, 1, 1)),
       { type: 'user', timestamp: at('10:04:00'), isCompactSummary: true, message: { role: 'user', content: 'Summary of the work.' } },
       userText('10:04:30', '<task-notification><summary>Background job done</summary></task-notification>'),
@@ -421,7 +422,7 @@ describe('the readable transcript', () => {
       { ...userText('10:00:20', 'Look around please'), isSidechain: true },
       { ...asst('10:00:30', 's1r1', [{ type: 'tool_use', id: 'su1', name: 'Grep', input: { pattern: 'foo' } }], usageOf(1, 1, 1, 1)), isSidechain: true },
     ]);
-    writeFileSync(path.join(projectDirOf(env.root), SID, 'subagents', 'agent-s1.meta.json'), JSON.stringify({ agentType: 'explorer', description: 'Look around' }));
+    writeFileSync(path.join(projectDirOf(env.root), SID, 'subagents', 'agent-s1.meta.json'), JSON.stringify({ agentType: 'shipline:qa-bug-hunter', description: 'Look around' }));
     env.task('readable', { title: 'Readable one', sessions: [SID], step_log: [entry('plan', at('10:00:15'), 'start', SID)] });
     env.task('bigtask', { title: 'Big one', sessions: [BIG] });
     jsonl(path.join(projectDirOf(env.root), `${BIG}.jsonl`), Array.from({ length: 300 }, (_, i) => userText(`11:${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`, `Q${String(i).padStart(4, '0')} ${'w'.repeat(2000)}`)));
@@ -443,11 +444,12 @@ describe('the readable transcript', () => {
       '(tokens: in 1, out 2, cache read 3, cache write 4)',
       `[${SID}.jsonl:3] ← ok fine`,
       '## 2026-12-03T10:00:15Z step plan start',
-      '### Subagent explorer (s1): Look around',
+      '### Subagent QA tester (s1): Look around',
       '[subagents/agent-s1.jsonl:1] USER: Look around please',
       '[subagents/agent-s1.jsonl:2] → Grep: foo {"pattern":"foo"}',
-      '### End of subagent explorer',
+      '### End of subagent QA tester',
       `[${SID}.jsonl:5] ← ERROR ${'X'.repeat(600)} (700 chars)`,
+      `[${SID}.jsonl:6] ← STOPPED (guardrail) PreToolUse:Bash hook error: Shipline: not on main`,
     ];
     let from = 0;
     for (const part of order) {

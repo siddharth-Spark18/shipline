@@ -1,5 +1,7 @@
 import { isDesktop } from '@/lib/desktop';
 import type {
+  FreshChatView,
+  QaCommandsAnswerResult,
   AccessIssue,
   AgentSteps,
   AgentsChange,
@@ -701,6 +703,24 @@ export const api = {
     promptId: string,
     body: { action: 'save'; commands: Partial<MachineCommands> } | { action: 'decline' },
   ) => repoRequest<{ ok: true }>('POST', '/api/commands/answer', { promptId, ...body }),
+  /** The test-commands card: Run them (`approve`) or Not yet. `changed`: the commands changed while the card was open. */
+  answerQaCommands: (promptId: string, action: 'approve' | 'decline') =>
+    repoRequest<QaCommandsAnswerResult>('POST', '/api/qa-commands/answer', { promptId, action }),
+  /** The fresh-chat card at Verify: Continue in a fresh chat (`accept`: Claude writes the handover note first) or Not now. */
+  answerFreshChat: (promptId: string, action: 'accept' | 'decline') =>
+    repoRequest<{ ok: true }>('POST', '/api/fresh-chat/answer', { promptId, action }),
+  /** Is the fresh-chat line due for this chat? */
+  freshChat: (id: string) =>
+    repoRequest<FreshChatView>('GET', `/api/chats/${encodeURIComponent(id)}/fresh`),
+  /** Continue in a fresh chat (the line after a break): the new chat's id. */
+  continueFresh: (id: string) =>
+    repoRequest<{ id: string; repoId: string }>(
+      'POST',
+      `/api/chats/${encodeURIComponent(id)}/fresh`,
+    ),
+  /** "Not now" on the fresh-chat line. */
+  dismissFresh: (id: string) =>
+    repoRequest<{ ok: true }>('POST', `/api/chats/${encodeURIComponent(id)}/fresh/dismiss`),
   answerPrompt: (id: string, answer: PromptAnswer) =>
     repoRequest<{ ok: true }>('POST', `/api/prompts/${encodeURIComponent(id)}`, answer),
   /** The header's "Make this a project": opens the "Create a project" card of the folderless chat on screen. */

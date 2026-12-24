@@ -837,10 +837,25 @@ describe('agents and models', () => {
     assert.match(lineOf(build, 'Build'), /the agent `builder`, with `model: "sonnet"`\./);
     assert.match(lineOf(build, 'Docs'), /the agent `docs-writer`, with `model: "sonnet"`\. Give the agent `\.claude\/skills\/shipline-workflow\/contracts\/docs\.md`/);
     const verify = outAt('verify');
-    assert.match(lineOf(verify, 'QA, first reconciling'), /the agent `qa-bug-hunter`, with `model: "opus"`\./);
+    assert.match(lineOf(verify, 'QA, first matching'), /the agent `qa-bug-hunter`, with `model: "sonnet"`\./);
     assert.match(lineOf(verify, 'QA, then running'), /the agent `qa-bug-hunter`, with `model: "haiku"`\./);
     assert.match(lineOf(verify, 'Code review'), /the agent `reviewer`, with `model: "opus"`\./);
     assert.equal(lineOf(verify, 'Security review'), null, 'off by default');
+  });
+
+  test('matching the cases has a model of its own: your choice, your own agent, and a task made before the key existed', () => {
+    const matching = (s) => {
+      for (const x of ['plan', 'build']) at(s, x);
+      return lineOf(at(s, 'verify'), 'QA, first matching');
+    };
+    withSteps('steps:\n  models:\n    qa_match: opus\n', () => assert.match(matching(task().s), /the agent `qa-bug-hunter`, with `model: "opus"`/));
+    withSteps('steps:\n  agents:\n    qa: my-qa\n', () => assert.match(matching(task().s), /the agent `my-qa` \(your own agent; don't pass a `model`;/));
+    // An older open task: other choices saved, no qa_match.
+    withSteps('steps:\n  models:\n    qa_write: haiku\n', () => {
+      const t = task();
+      assert.deepEqual(manifestOf(t.slug).models, { qa_write: 'haiku' });
+      assert.match(matching(t.s), /with `model: "sonnet"`/);
+    });
   });
 
   test('the plan, build and verify lines say when each new agent runs', () => {
@@ -1103,7 +1118,7 @@ describe('skills per worker', () => {
     ]);
     assert.match(lineOf(out.build, 'Build'), /the agent `builder`, with `model: "sonnet"`\.$/);
     assert.ok(lineOf(out.build, 'Docs').endsWith(`the agent \`docs-writer\`, with \`model: "sonnet"\`.${gets('docs')}`));
-    assert.ok(lineOf(out.verify, 'QA, first').endsWith(`the agent \`qa-bug-hunter\`, with \`model: "opus"\`.${gets('qa')}`));
+    assert.ok(lineOf(out.verify, 'QA, first').endsWith(`the agent \`qa-bug-hunter\`, with \`model: "sonnet"\`.${gets('qa')}`));
     assert.ok(lineOf(out.verify, 'QA, then').endsWith(`the agent \`qa-bug-hunter\`, with \`model: "haiku"\`.${gets('qa')}`));
     assert.ok(lineOf(out.verify, 'Code review').endsWith(`the agent \`reviewer\`, with \`model: "opus"\`.${gets('review')}`));
     for (const [id, text] of Object.entries(out)) assert.ok(!text.includes('ead these skill files and follow them: `'), id);

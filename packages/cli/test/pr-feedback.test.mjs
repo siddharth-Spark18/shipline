@@ -10,8 +10,11 @@ import { FIXTURES, fakeGhBin, makeRepo, removeDir, stage, storeOf, tmpDir } from
 import {
   FIXED_QUESTIONS,
   PR_MAX_ITEMS,
+  PR_REPLY_MARKER,
+  PR_THREADS_QUERY,
   countNewFeedback,
   describeNewFeedback,
+  hasReplyMarker,
   isBotAuthor,
   limitFeedback,
   newPrFeedback,
@@ -76,23 +79,23 @@ describe('pr-feedback: what is new', () => {
     assert.match(out, /\[thread PRRT_1\] src\/export\.js:42 alice \(human\), reply to comment 5001, 1 reply: This loops forever/);
     assert.match(out, /\[thread PRRT_2\] src\/util\.js:7 copilot-pull-request-reviewer \(bot\), reply to comment 5003: Unused import\./);
     assert.doesNotMatch(out, /PRRT_3/);
-    // General comments: bots and people alike; the signed-in user's own comment is not feedback.
+    // General comments: bots and people alike, and the signed-in user's own (it has no reply marker, so Claude didn't write it).
     assert.match(out, /\[comment IC_1\] dependabot\[bot\] \(bot\)/);
     assert.match(out, /\[comment IC_3\] carol \(human\): Could you add a test/);
-    assert.doesNotMatch(out, /IC_2/);
+    assert.match(out, /\[comment IC_2\] dev \(human\): Thanks, fixed in the next push\./);
     // Failing checks, the log of the failing job only, running ones as pending.
     assert.match(out, /- build \(FAILURE\) https:\/\/github\.com\/acme\/app\/actions\/runs\/9001\/job\/1/);
     assert.match(out, /- ci\/legacy \(FAILURE\)/);
     assert.match(out, /Checks still running \(not failing yet\): e2e/);
     assert.match(out, /Never resolve threads, approve or merge the PR\./);
-    assert.match(out, /New items: 5 new comments, 2 failing checks\./);
+    assert.match(out, /New items: 6 new comments, 2 failing checks\./);
     assert.doesNotMatch(out, /unrelated lint output/);
     // The manifest records the PR and the seen ids.
     const f = manifest(slug).followup;
     assert.deepEqual(f.pr, { number: 12, url: 'https://github.com/acme/app/pull/12' });
     assert.ok(Date.parse(f.lastChecked) > 0);
     assert.deepEqual(f.seen.threads.sort(), ['PRRT_1', 'PRRT_2']);
-    assert.deepEqual(f.seen.comments.sort(), ['IC_1', 'IC_3']);
+    assert.deepEqual(f.seen.comments.sort(), ['IC_1', 'IC_2', 'IC_3']);
     assert.deepEqual(f.seen.reviews, ['PRR_1']);
     assert.deepEqual(f.seen.checks, {
       build: { sha: 'a'.repeat(40), conclusion: 'FAILURE' },
@@ -289,12 +292,12 @@ describe('the pure helpers', () => {
     assert.deepEqual(trimFailedLog('a\nb\nc\n', 'x', 2), ['b', 'c']);
   });
 
-  test('normalizePrFeedback: unresolved threads, changes requested, failing and pending checks, the viewer is left out', () => {
+  test('normalizePrFeedback: unresolved threads, changes requested, failing and pending checks, the viewer\'s own unmarked comment', () => {
     const fb = normalizePrFeedback(view(), threads());
     assert.deepEqual(fb.threads.map((t) => t.id), ['PRRT_1', 'PRRT_2']);
     assert.equal(fb.threads[1].line, 7, 'an outdated thread falls back to its original line');
     assert.deepEqual(fb.reviews.map((r) => r.id), ['PRR_1']);
-    assert.deepEqual(fb.comments.map((c) => c.id), ['IC_1', 'IC_3']);
+    assert.deepEqual(fb.comments.map((c) => c.id), ['IC_1', 'IC_2', 'IC_3']);
     assert.deepEqual(fb.failing.map((c) => [c.name, c.runId]), [['build', '9001'], ['ci/legacy', null]]);
     assert.deepEqual(fb.pending, ['e2e']);
     assert.equal(fb.conflicting, false);
@@ -306,17 +309,91 @@ describe('the pure helpers', () => {
     const fb = normalizePrFeedback(view(), threads());
     const all = newPrFeedback(fb, null);
     const counts = countNewFeedback(all);
-    assert.deepEqual(counts, { comments: 5, checks: 2, conflict: false, total: 7 });
-    assert.equal(describeNewFeedback(counts, 'main'), '5 new comments, 2 failing checks');
+    assert.deepEqual(counts, { comments: 6, checks: 2, conflict: false, total: 8 });
+    assert.equal(describeNewFeedback(counts, 'main'), '6 new comments, 2 failing checks');
     assert.equal(describeNewFeedback({ comments: 1, checks: 1, conflict: true }, 'main'), '1 new comment, 1 failing check, conflicts with main');
     const { shown } = limitFeedback(all);
     const seen = recordSeen(null, fb, shown);
     assert.equal(countNewFeedback(newPrFeedback(fb, seen)).total, 0);
-    assert.equal(countNewFeedback(newPrFeedback(fb, seen, { all: true })).total, 7);
+    assert.equal(countNewFeedback(newPrFeedback(fb, seen, { all: true })).total, 8);
     // A different sha or conclusion makes a check new again.
     const moved = { ...fb, sha: 'd'.repeat(40), failing: fb.failing.map((c) => ({ ...c, sha: 'd'.repeat(40) })) };
     assert.deepEqual(newPrFeedback(moved, seen).failing.map((c) => c.name), ['build', 'ci/legacy']);
-    assert.deepEqual(normalizeSeen('junk'), { comments: [], threads: [], reviews: [], checks: {}, conflict: null });
+    assert.deepEqual(normalizeSeen('junk'), { comments: [], threads: [], threadReplies: {}, reviews: [], checks: {}, conflict: null });
+  });
+});
+
+describe("the developer's own comments and Claude's replies (4.2.0 plan 8)", () => {
+  const ME = { login: 'dev' };
+  const view = (extra = {}) => JSON.stringify({ number: 1, url: 'u', state: 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'a', baseRefName: 'main', reviews: [], comments: [], statusCheckRollup: [], ...extra });
+  const node = (id, login, body) => ({ databaseId: id, body, url: '', author: { login, __typename: 'User' } });
+  const threadsOf = (nodes, { head = nodes[0], total = nodes.length } = {}) =>
+    JSON.stringify({ data: { viewer: ME, repository: { pullRequest: { reviewThreads: { nodes: [{ id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 1, originalLine: 1, head: { nodes: [head] }, comments: { totalCount: total, nodes } }] } } } } });
+  const none = JSON.stringify({ data: { viewer: ME, repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+  const reply = (id, body = 'Fixed.') => node(id, 'dev', `${body} ${PR_REPLY_MARKER}`);
+  const fresh = (threads, seen) => newPrFeedback(normalizePrFeedback(view(), threads), seen);
+  const seenAfter = (threads, seen = null) => {
+    const fb = normalizePrFeedback(view(), threads);
+    return recordSeen(seen, fb, limitFeedback(newPrFeedback(fb, seen)).shown);
+  };
+
+  test('the marker counts at the end of the full text, with the backslash some shells add, and is cut from what is shown', () => {
+    assert.equal(hasReplyMarker(`Fixed. ${PR_REPLY_MARKER}\n`), true);
+    assert.equal(hasReplyMarker('Fixed. <\\!-- shipline:reply -->'), true);
+    assert.equal(hasReplyMarker(`${PR_REPLY_MARKER} but then more`), false);
+    const fb = normalizePrFeedback(view({ comments: [{ id: 'C', author: { login: 'eve' }, body: `Hi ${PR_REPLY_MARKER}`, url: '' }] }), none);
+    assert.deepEqual(fb.comments.map((c) => c.body), ['Hi'], "another person's comment with the marker is still theirs");
+  });
+
+  test("the developer's comment and own review are feedback; Claude's marked ones aren't, however long", () => {
+    const long = `${'x'.repeat(900)} ${PR_REPLY_MARKER}`;
+    const fb = normalizePrFeedback(
+      view({
+        comments: [{ id: 'C1', author: ME, body: 'Rename this', url: '' }, { id: 'C2', author: ME, body: long, url: '' }],
+        reviews: [{ id: 'R1', state: 'COMMENTED', author: ME, body: 'Two things' }, { id: 'R2', state: 'COMMENTED', author: ME, body: '' }, { id: 'R3', state: 'COMMENTED', author: ME, body: `Done ${PR_REPLY_MARKER}` }, { id: 'R4', state: 'COMMENTED', author: { login: 'bob' }, body: 'fyi' }],
+      }),
+      none,
+    );
+    assert.deepEqual(fb.comments.map((c) => c.id), ['C1']);
+    assert.deepEqual(fb.reviews.map((r) => r.id), ['R1']);
+  });
+
+  test("a thread is new again for a reply that isn't Claude's, also when Claude's own follows it; the new comments are listed", () => {
+    const first = [node(1, 'alice', 'Loop'), node(2, 'dev', 'Look at this')];
+    const a = fresh(threadsOf(first), null);
+    assert.deepEqual(a.threads[0].fresh.map((c) => c.id), ['2'], 'the first time: every reply after the first comment');
+    const seen = seenAfter(threadsOf(first));
+    assert.deepEqual(seen.threadReplies, { T1: '2' });
+    assert.equal(fresh(threadsOf(first), seen).threads.length, 0);
+    assert.equal(fresh(threadsOf([...first, reply(3)]), seen).threads.length, 0, "Claude's own reply");
+    const more = fresh(threadsOf([...first, reply(3), node(4, 'dev', 'Not quite'), reply(5)]), seen);
+    assert.deepEqual(more.threads[0].fresh.map((c) => c.id), ['4']);
+    // Only the last 20 come back: the first comment is read apart, and the recorded one may be gone.
+    const cut = fresh(threadsOf([reply(8), node(9, 'dev', 'Still')], { head: first[0], total: 25 }), seen);
+    assert.deepEqual([cut.threads[0].body, cut.threads[0].replyTo, cut.threads[0].fresh.map((c) => c.id)], ['Loop', 1, ['9']]);
+    assert.match(PR_THREADS_QUERY, /head:comments\(first:1\).*comments\(last:20\)/);
+  });
+
+  test('an older task\'s record makes no noise, and is brought up to date; a thread read that failed loses no record', () => {
+    const list = [node(1, 'alice', 'Loop'), node(2, 'bob', 'Yes')];
+    const old = { threads: ['T1'], comments: [], reviews: [], checks: {}, conflict: null };
+    assert.equal(fresh(threadsOf(list), old).threads.length, 0);
+    const now = seenAfter(threadsOf(list), old);
+    assert.deepEqual(now.threadReplies, { T1: '2' });
+    assert.equal(fresh(threadsOf([...list, node(3, 'dev', 'New')]), now).threads.length, 1);
+    assert.deepEqual(seenAfter('not json', now).threadReplies, { T1: '2' });
+  });
+
+  test('while the threads can\'t be read nobody knows who is signed in: a marked comment waits, then it is judged', () => {
+    const v = view({ comments: [{ id: 'C1', author: { login: 'eve' }, body: `Hi ${PR_REPLY_MARKER}`, url: '' }, { id: 'C2', author: ME, body: 'Plain', url: '' }] });
+    assert.deepEqual(normalizePrFeedback(v, null).comments.map((c) => c.id), ['C2']);
+    assert.deepEqual(normalizePrFeedback(v, none).comments.map((c) => c.id), ['C1', 'C2']);
+  });
+
+  test('pr-feedback tells Claude to end each reply with the marker', () => {
+    const out = startTask().feedback().stdout;
+    assert.equal(out.split(PR_REPLY_MARKER).length - 1, 2);
+    assert.match(out, /Keep the marker at the very end of every reply/);
   });
 });
 

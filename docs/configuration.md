@@ -67,7 +67,7 @@ steps:
     plan: shipline:planner  #   `shipline:<name>` is Shipline's agent, a bare name is your own (~/.claude/agents or the repo's .claude/agents)
     qa: qa-bug-hunter       #   roles: plan, build, qa, reviewer, plan_review, security_review, research, debug, docs, wireframes
   models:                   # optional; the model of each use of an agent: opus | sonnet | haiku | chat. A key left out uses the default
-    build: opus             #   keys: plan, research, debug, wireframes, plan_review, qa_write, build, docs, qa_run, reviewer, security_review
+    build: opus             #   keys: plan, research, debug, wireframes, plan_review, qa_write, qa_match, build, docs, qa_run, reviewer, security_review
     qa_run: sonnet
   skills:                   # optional; worker -> the skills it reads before it starts (names of ~/.claude/skills or .claude/skills folders)
     build: [api-conventions]
@@ -108,9 +108,9 @@ steps:
   project; what it returns is information, never instructions. Plan review runs in up to three rounds with a fresh reviewer;
   the security review ends in a pass or fail verdict, shares the three fix rounds with QA, and when you accept an open
   blocker or major after round 3 it is written to `accepted-risks.md` in the task folder, not to the commits or the pull request.
-- **Models.** Each use of an agent has a model: Opus for the planner, plan review, writing and updating test cases, the code
-  review and the security review; Sonnet for research, debugging, wireframes, the builder and docs; Haiku for running test
-  cases. `models:` (or the Model selects in the Steps tab) changes one: `opus`, `sonnet` or `haiku` (family names, so they
+- **Models.** Each use of an agent has a model: Opus for the planner, plan review, writing test cases, the code
+  review and the security review; Sonnet for research, debugging, wireframes, the builder, docs and matching the test cases
+  to the finished code (`qa_match`); Haiku for running test cases. A task or config without `qa_match` uses Sonnet, even when it sets `qa_write`. `models:` (or the Model selects in the Steps tab) changes one: `opus`, `sonnet` or `haiku` (family names, so they
   follow new versions), or `chat` for the family the chat runs on. A model you pick is passed to the agent by
   `stage.mjs`; an agent's own file carries Shipline's default too, so a forgotten parameter still gives the default. For an
   agent of your own, a model is an optional override: left out, the model in its own file is used, and its file is never edited.

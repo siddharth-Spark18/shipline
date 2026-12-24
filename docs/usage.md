@@ -15,7 +15,7 @@ add its own and turn some off, see [Your own flow](#your-own-flow)):
 | **Understand** | Reads the request. If it names a ticket (a key or a URL) it fetches it with whatever is connected (Atlassian or Linear MCP, `gh`); if nothing can, it asks you to paste it. Checks the acceptance criteria and asks open questions in chat. For a bug, reproduces it. | `brief.md` |
 | **Plan** | Reads the relevant code, asks you about every open design choice, then writes the plan: stakes, scope, files to touch, edge cases, alternatives, assumptions, and a Security section for a sensitive task. For a bug that isn't a small change, a debugger writes `diagnosis.md` first and the plan names the root cause; when the plan needs an outside fact, a researcher looks it up on the web (`research.md`); for UI work it adds wireframes. With Plan review on, a fresh reviewer checks the plan in up to three rounds. Asks you to approve it, except for a small change. After you approve, QA starts writing the test cases. | `docs/plans/<task>.md` (and `<task>.wireframes.html`) in the repo |
 | **Build** | Implements, with the builder agent (or the agent you picked for it). For a bug in a repo with tests it writes a failing test first. Adds or updates tests, and, when the change affects documented behaviour, a docs agent updates the docs; it ends with `stage.mjs check` (your configured test, lint and build commands), fixing failures. | results kept with the task |
-| **Verify** | QA reconciles the test cases with the finished code (Opus), then runs them (Haiku), while a reviewer reads the diff, and a security reviewer when it is on, at the same time. A failed case or a review finding goes back to Build and the affected cases rerun (three rounds at most, then it asks you). | `verification.md`, `manual-test-plan.md`, `test-cases.md`; `accepted-risks.md` only if you accept an open security finding |
+| **Verify** | QA matches the test cases to the finished code (Sonnet), then runs them (Haiku), while a reviewer reads the diff, and a security reviewer when it is on, at the same time. A failed case or a review finding goes back to Build and the affected cases rerun (three rounds at most, then it asks you). | `verification.md`, `manual-test-plan.md`, `test-cases.md`; `accepted-risks.md` only if you accept an open security finding |
 | **Commit & PR** | Always asks "Ready to commit and raise the PR?", then commits with a clear message and opens the PR. | none |
 | **PR follow-up** | On request: `stage.mjs pr-feedback` shows what is new on the PR (review comments, failing checks, merge conflicts); Claude fixes it, asks before pushing as you chose, and replies on the threads. A merged PR finishes the task. | none |
 
@@ -53,8 +53,7 @@ steps from a closed set (go to a page, click, fill, expect text, take a screensh
 Verify the runner (`qa-run.mjs`) runs every case and records the status and the evidence itself: a screenshot for each UI
 case, the output and exit code of each command, the steps with a check or a cross. UI cases run in a hidden window of the
 app's own browser against the dev app the Preview started, or against a separate copy of the app that `commands.qa` starts (they
-are "not run" in a terminal without the app, or with no dev app). Before the first run Claude shows the list of commands the cases run and asks "Run the test commands listed above?";
-each command still goes through the guardrails. In the task panel the Verify step shows how many cases there are, and
+are "not run" in a terminal without the app, or with no dev app). After QA has matched the cases to the finished code (with Sonnet by default; Settings > Workflow > Steps has a model for writing the cases, one for matching them and one for running them) and before the run, the whole list of commands the cases run is approved on one card in the app: **Run these test commands?**, with the count, every command in a scroll area (one row each, wrapped, with hidden and direction-changing characters shown as codes such as `\u202e`) and the buttons **Run them** and **Not yet**. On a repeat approval the commands that are new since your last approval come first, marked **New**. The card works on your Mac and on a paired phone. In **Auto** mode there is no card: the chat is already allowed to run commands, so the approval is recorded for you; it holds only for that chat while it runs in Auto, and any other mode, another chat or a terminal needs its own approval. **Not yet** (or no answer) leaves the command cases "not run" and still runs the UI cases. In a terminal Claude asks the question "Run the test commands listed above?" instead; a long list is written to `qa-commands.txt` in the task folder and the question names that file. Each command still goes through the guardrails. In the task panel the Verify step shows how many cases there are, and
 **test-cases.md** under Documents opens them in their own tab: the counts and each case with its evidence, on a laptop and a
 phone. While a run goes the step says "12 of 54 test cases" and has, in the app on your Mac, a **Watch** button: it opens a live view in the side panel (nothing opens by itself, and nothing is captured
 while it is closed). The view shows the page as QA uses it, with the steps ticking off, or, for a command case, the command and
@@ -90,8 +89,11 @@ failing CI checks and merge conflicts.
   `gh` and prints only what is new since its last run: unresolved review threads and comments (id, file and line,
   author, a human or bot marker, text), reviews that request changes, each failing check with the last 60 lines of its
   log, and the merge state. What it printed counts as seen. `--all` prints everything still open. At most 30 items per
-  run, then "+N more (run with --all)". Checks that are still running are "pending", not failing. Your own comments and
-  replies are not new feedback. With `gh` missing or signed out it says so and suggests `gh auth login`.
+  run, then "+N more (run with --all)". Checks that are still running are "pending", not failing. Comments you write
+  yourself on your own PR count as feedback; Claude's replies don't: it ends each reply with a hidden marker
+  (`<!-- shipline:reply -->`, which GitHub doesn't show) and a comment counts as Claude's only when it is by the signed-in
+  user and ends with the marker. A new reply in a thread that was already shown is new too, unless it is Claude's. Replies
+  Claude posted before 4.2.0 have no marker, so on an open follow-up they show as new once. With `gh` missing or signed out it says so and suggests `gh auth login`.
 - **The UI watches** every 2 minutes while it runs, for each open task at the follow-up step whose branch has a PR. New
   feedback shows as a notice in the task's chat ("PR #12: 3 new comments, 1 failing check, conflicts with main") with
   **Address them**, the chat's waiting dot in the sidebar, a desktop notification (a toggle, "PR feedback", in the
@@ -212,7 +214,10 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
   - **Daily trend:** one bar per day (cost, with the day's tokens in its tooltip). It is drawn as SVG; screen readers get
     the same numbers as a table. All time starts at the first day with usage.
   - **The table** has input, output, cache read, cache write, cost, tool calls and requests per row; agents add their
-    runs, tools and targets add errors and the estimated size of their results (characters divided by 4). A tool's
+    runs, tools and targets add errors and the estimated size of their results (characters divided by 4). A tool call that was
+    stopped on purpose is not an error: guardrail stops, cards nobody answered, your declines and calls cut off by a shutdown
+    are counted apart ("3 guardrail stops · 1 unanswered") in muted text after the errors. Agents are shown by their
+    Shipline names ("QA tester"), your own agents by theirs. A tool's
     tokens and cost are the share of the requests that made its calls (a request with 3 calls gives each a third). On a
     phone each row is a card; tap it for the rest. **Export CSV** downloads exactly the rows and columns on screen.
   - **Task page** (`#/usage/task/<project>/<task>`, **Open** on a task row, or **Open usage** in the task panel): the
@@ -279,7 +284,7 @@ app (Cmd+Q, which asks first when chats are running) stops every chat it runs.
 
 To update a committed workflow, use **Update workflow...** on All projects (see [Update a committed workflow](install.md#update-a-committed-workflow)).
 
-- **Chat:** talk to Claude in the repo. The chat reads like a document: Claude's text flows in a centered column, your
+- **Chat:** talk to Claude in the repo. A large chat costs more with every message, so when a chat is over 100k tokens Shipline offers to continue in a fresh chat, never by itself: after a break of more than an hour a line above the message box says "This chat is large (352k tokens)" with **Continue in a fresh chat** and **Not now** (shown only when the task is unfinished and nothing is running, queued or waiting for you; after Not now it returns only after a later turn and another long break), and at the start of Verify a card asks the same. Accepting at Verify has Claude write a short handover note (`handover.md` in the task folder, never committed) first. The new chat starts in the same folder with the same model, effort and mode, is titled "<old title> (continued)", picks the task up at the right step and can still read the old chat's attachments; the old chat ends and stays in the sidebar. "Allow for this chat" answers don't carry over. The chat reads like a document: Claude's text flows in a centered column, your
   messages are right-aligned bubbles, and tool activity collapses into quiet lines. Consecutive tool calls with no text
   between them are one **activity line** ("Ran 3 commands, edited 2 files"); click it to see each call. A group with a
   blocked or denied call shows that badge and starts open. A finished turn that ran tools ends with **Worked for 32s**;

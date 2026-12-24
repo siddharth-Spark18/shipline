@@ -35,6 +35,8 @@ import {
   summarize,
   transcriptSignature,
 } from './transcript.mjs';
+import { agentName } from './agent-names.mjs';
+import { stopKindOf, stopWord } from './tool-stops.mjs';
 import { knownProjects, listRepos, loadAll, usageRow } from './usage/index.mjs';
 import { costOf } from './usage/prices.mjs';
 import { prepare, sessionSummary, taskSummary } from './usage/report.mjs';
@@ -277,7 +279,7 @@ function transcriptItems(file, name) {
           const text = toolResultText(b);
           const trimmed = text.length > RESULT_CAP;
           add(
-            `← ${b.is_error === true ? 'ERROR' : 'ok'} ${text.slice(0, RESULT_CAP)}${trimmed ? ` (${text.length} chars)` : ''}`,
+            `← ${b.is_error === true ? stopWord(stopKindOf(text)) : 'ok'} ${text.slice(0, RESULT_CAP)}${trimmed ? ` (${text.length} chars)` : ''}`,
           );
         } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
           const note = taskNotificationText(b.text.trim());
@@ -358,9 +360,9 @@ function buildTranscript({ repo, sessions, stepLog }) {
       const sub = transcriptItems(path.join(subDir, f), `subagents/${f}`);
       if (!sub.items.length) continue;
       push(sub.first ?? sub.items[0].t, [
-        `### Subagent ${type} (${agentId}): ${description}`,
+        `### Subagent ${agentName(type)} (${agentId}): ${description}`,
         ...sub.items.map((i) => i.text),
-        `### End of subagent ${type}`,
+        `### End of subagent ${agentName(type)}`,
       ]);
     }
   }
@@ -442,7 +444,7 @@ export function buildSystemPrompt({ kind, title, readable }) {
     '',
     ...(readable.some((r) => r.label === READABLE_LABEL)
       ? [
-          `Read the Readable transcript first: it is the whole story in time order, with the step markers and the subagent runs inline. Each entry starts with its time and [file:line], the raw line it came from. Open the raw session files only for detail the transcript lacks (long texts and tool results are shortened in it).`,
+          `Read the Readable transcript first: it is the whole story in time order, with the step markers and the subagent runs inline. Each entry starts with its time and [file:line], the raw line it came from. A failed tool call reads ERROR, or STOPPED (guardrail | unanswered | declined | interrupted) when it was stopped on purpose (a guardrail or hook, a card nobody answered, the user's decline, a shutdown): a stop is not a failure of the work, so say "stopped" for those and "error" only for ERROR. Subagents are named as the app names them (for example "QA tester"), not by their raw type. Open the raw session files only for detail the transcript lacks (long texts and tool results are shortened in it).`,
           '',
         ]
       : []),

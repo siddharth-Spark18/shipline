@@ -18,6 +18,7 @@ import { isDesktop } from '@/lib/desktop';
 import type { DevCommandNeeded, PromptEvent } from '@/lib/types';
 import { CommandsCard } from '@/pages/chat/commands-card';
 import { DevCommandCard } from '@/pages/chat/dev-command-card';
+import { FreshChatCard } from '@/pages/chat/fresh-chat';
 import {
   Countdown,
   InputPreview,
@@ -26,6 +27,7 @@ import {
   useAnswerPrompt,
 } from '@/pages/chat/permission-card';
 import { ProjectCard } from '@/pages/chat/project-card';
+import { QaCommandsCard } from '@/pages/chat/qa-commands-card';
 import { QuestionCard, parseQuestions, type QuestionItem } from '@/pages/chat/question-card';
 import { inputSummary } from '@/pages/chat/timeline';
 
@@ -201,7 +203,7 @@ export function DecisionDock({
     if (el && el !== document.body && !el.closest('[data-composer]')) return;
     dock.current
       ?.querySelector<HTMLElement>(
-        '[data-permission-actions] [role="radio"][tabindex="0"], [data-question-card], [data-project-card] input',
+        '[data-permission-actions] [role="radio"][tabindex="0"], [data-question-card], [data-project-card] input, [data-qa-commands-list]',
       )
       ?.focus({ preventScroll: true });
   }, [currentId]);
@@ -211,6 +213,8 @@ export function DecisionDock({
   const isProject = current.kind === 'project';
   const isWorkflow = current.kind === 'workflow-export';
   const isCommands = current.kind === 'commands';
+  const isQaCommands = current.kind === 'qa-commands';
+  const isFreshChat = current.kind === 'fresh-chat';
   return (
     // One card joined to the composer: the dev-command card (when Claude also asked for the dev server) sits above the
     // waiting prompt inside the same border, so two cards never stack with clashing corners.
@@ -229,9 +233,13 @@ export function DecisionDock({
               ? 'Commit the workflow: Claude wants to add the Shipline workflow to this repo through a pull request.'
               : isCommands
                 ? 'Commands for this project: Claude suggests commands to save. Edit them, then Save or Not now.'
-                : questions
-                  ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
-                  : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
+                : isQaCommands
+                  ? 'Run these test commands? QA needs your approval to run the whole list. Read it, then Run them or Not yet.'
+                  : isFreshChat
+                    ? 'Verify starts now. Continue in a fresh chat? This chat is large.'
+                    : questions
+                      ? `Claude needs your answer: ${questions[0].header?.trim() || questions[0].question}`
+                      : `Claude needs your answer: it wants to use ${current.tool}, ${inputSummary(current.tool, current.input)}`}
         </div>
         {isProject ? (
           <ProjectCard key={current.id} prompt={current} chatTitle={chatTitle} counter={counter} />
@@ -245,6 +253,10 @@ export function DecisionDock({
           />
         ) : isCommands ? (
           <CommandsCard key={current.id} prompt={current} counter={counter} />
+        ) : isQaCommands ? (
+          <QaCommandsCard key={current.id} prompt={current} counter={counter} />
+        ) : isFreshChat ? (
+          <FreshChatCard key={current.id} prompt={current} counter={counter} />
         ) : questions ? (
           <QuestionDock key={current.id} prompt={current} questions={questions} counter={counter} />
         ) : (

@@ -7,6 +7,7 @@
 import { existsSync } from 'node:fs';
 import { capText } from '../chat-log.mjs';
 import { toolResultText } from '../stream.mjs';
+import { stopKindOf } from '../tool-stops.mjs';
 import { fileLines, summarize } from '../transcript.mjs';
 import { sourcesOf } from './index.mjs';
 import { NO_STEP, newTotals } from './report.mjs';
@@ -178,6 +179,8 @@ function readSessionEntries(prep, session, { agentId = null, want = null }) {
                   toolUseId: b.tool_use_id,
                   text: capText(toolResultText(b)),
                   isError: b.is_error === true,
+                  // Why a failed call failed: 'error', or a stop (guardrail, unanswered, declined, interrupted).
+                  ...(b.is_error === true ? { kind: stopKindOf(toolResultText(b)) } : {}),
                   estTokens: Math.ceil(resultChars(b.content) / 4),
                 });
           const text = textOf(msg.content).trim();

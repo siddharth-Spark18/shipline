@@ -850,9 +850,9 @@ export const CONTRACT_FILES = {
   debug: 'debug.md',
   docs: 'docs.md',
 };
-// The model of each use of an agent (steps.models in config.yml): the key, the agent role it belongs to (QA has two: writing and
-// reconciling cases is `qa_write`, running them `qa_run`) and the default Shipline passes for Shipline's own agent. Family names
-// only, so they follow new versions. `chat`: the family the chat runs on.
+// The model of each use of an agent (steps.models in config.yml): the key, the agent role it belongs to (QA has three: writing
+// cases is `qa_write`, matching them to the code `qa_match`, running them `qa_run`) and the default Shipline passes for
+// Shipline's own agent. Family names only, so they follow new versions. `chat`: the family the chat runs on.
 export const MODEL_ROLES = {
   plan: 'plan',
   research: 'research',
@@ -860,6 +860,7 @@ export const MODEL_ROLES = {
   wireframes: 'wireframes',
   plan_review: 'plan_review',
   qa_write: 'qa',
+  qa_match: 'qa',
   build: 'build',
   docs: 'docs',
   qa_run: 'qa',
@@ -876,6 +877,7 @@ export const MODEL_DEFAULTS = {
   wireframes: 'sonnet',
   plan_review: 'opus',
   qa_write: 'opus',
+  qa_match: 'sonnet',
   build: 'sonnet',
   docs: 'sonnet',
   qa_run: 'haiku',
@@ -1316,10 +1318,15 @@ export function logStepEvent(manifest, { step, event, at, session = null, cwd = 
 export const PR_MAX_ITEMS = 30; // new items printed per run
 export const PR_LOG_LINES = 60; // lines of a failing job's log
 export const PR_VIEW_FIELDS = 'number,url,state,mergeable,headRefOid,baseRefName,reviews,comments,statusCheckRollup';
-// Review threads (with their resolved flag) and the signed-in user, so their own replies are not "new feedback".
+// The signed-in user, and review threads with their resolved flag: the first comment (`head`) and the last 20 (`comments`), so a
+// reply made after the thread was shown is found.
+const THREAD_COMMENT = 'databaseId body url author{login __typename}';
 export const PR_THREADS_QUERY =
   'query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){' +
-  'reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine comments(first:20){totalCount nodes{databaseId body url author{login __typename}}}}}}}}';
+  `reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine head:comments(first:1){nodes{${THREAD_COMMENT}}} comments(last:20){totalCount nodes{${THREAD_COMMENT}}}}}}}}`;
+// The hidden mark Claude ends each of its PR replies with. GitHub doesn't display it; it tells Claude's replies from the user's
+// own comments, which are made from the same account.
+export const PR_REPLY_MARKER = '<!-- shipline:reply -->';
 const FAILED_CONCLUSIONS = ['FAILURE', 'TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'];
 
 // SHIPLINE_GH_BIN (tests only), otherwise the `gh` on PATH.
@@ -1366,6 +1373,11 @@ export function trimFailedLog(text, job, max = PR_LOG_LINES) {
 
 const isObjPr = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const loginOf = (a) => (isObjPr(a) && typeof a.login === 'string' ? a.login : 'unknown');
+const MARKER_RE = /<\\?!--\s*shipline:reply\s*-->\s*$/;
+const MARKER_CUT = /\s*<\\?!--\s*shipline:reply\s*-->\s*$/;
+
+// Does the full text of a comment end with Claude's reply marker? (`<\!--` too: some shells put a backslash before the `!`.)
+export const hasReplyMarker = (body) => MARKER_RE.test(String(body || ''));
 
 // The Actions run id in a check's details URL (.../actions/runs/<id>/job/<id>), or null.
 function runIdOf(url) {
@@ -1375,9 +1387,12 @@ function runIdOf(url) {
 
 // `gh pr view --json PR_VIEW_FIELDS` output and `gh api graphql PR_THREADS_QUERY` output -> what is open on the PR now:
 // { number, url, state, base, sha, conflicting, threads, comments, reviews, failing, pending }.
-//   threads: unresolved review threads { id, path, line, author, bot, body, url, replyTo (the comment id to reply to), replies }
-//   comments: general (issue) comments by someone other than the signed-in user { id, author, bot, body, url }
-//   reviews: reviews that request changes { id, author, bot, body }
+//   threads: unresolved review threads { id, path, line, author, bot, body, url, replyTo (the comment id to reply to), replies,
+//     comments (the last 20, oldest first: { id, author, bot, body, url, claude }), lastId (the newest of them, '' if none) }
+//   comments: general (issue) comments { id, author, bot, body, url } except Claude's own (the signed-in user's, ending in the reply marker)
+//   reviews: reviews that request changes, and the signed-in user's own reviews with text { id, author, bot, body }
+// Claude's own comment is one by the signed-in user that ends in the marker. When the signed-in user is unknown (the threads
+// couldn't be read) a comment with the marker is left out altogether: it is judged at the next good read.
 //   failing: failing checks { name, conclusion, sha, url, runId }; pending: names of checks still running
 // Throws on JSON that is not a PR. Unreadable thread data counts as no threads.
 export function normalizePrFeedback(viewJson, threadsJson) {
@@ -1392,17 +1407,31 @@ export function normalizePrFeedback(viewJson, threadsJson) {
   const data = isObjPr(g) && isObjPr(g.data) ? g.data : {};
   const viewer = isObjPr(data.viewer) && typeof data.viewer.login === 'string' ? data.viewer.login : null;
   const mine = (a) => viewer !== null && loginOf(a) === viewer;
+  // Claude's own: by the signed-in user and marked. The marker is looked for in the full text, before it is cut.
+  const claudes = (x) => mine(x.author) && hasReplyMarker(x.body);
+  // Marked but nobody can tell whose it is yet.
+  const undecided = (x) => viewer === null && hasReplyMarker(x.body);
   const text = (t, n = 600) => {
-    const x = String(t || '').trim();
+    const x = String(t || '').replace(MARKER_CUT, '').trim();
     return x.length > n ? `${x.slice(0, n)}...` : x;
   };
+  const commentOf = (c) => ({
+    id: Number.isInteger(c.databaseId) ? String(c.databaseId) : '',
+    author: loginOf(c.author),
+    bot: isBotAuthor(c.author),
+    body: text(c.body),
+    url: typeof c.url === 'string' ? c.url : '',
+    claude: claudes(c),
+  });
   const hasId = (x) => typeof x.id === 'string' || Number.isInteger(x.id);
   const rawThreads = data.repository && data.repository.pullRequest && data.repository.pullRequest.reviewThreads;
   const threads = (rawThreads && Array.isArray(rawThreads.nodes) ? rawThreads.nodes : [])
     .filter((t) => isObjPr(t) && !t.isResolved && typeof t.id === 'string')
     .map((t) => {
-      const list = t.comments && Array.isArray(t.comments.nodes) ? t.comments.nodes : [];
-      const first = list[0] || {};
+      const raw = t.comments && Array.isArray(t.comments.nodes) ? t.comments.nodes.filter(isObjPr) : [];
+      const head = t.head && Array.isArray(t.head.nodes) ? t.head.nodes.find(isObjPr) : null;
+      const list = raw.filter((c) => !undecided(c));
+      const first = head || raw[0] || {};
       const total = t.comments && Number.isInteger(t.comments.totalCount) ? t.comments.totalCount : list.length;
       return {
         id: t.id,
@@ -1414,13 +1443,15 @@ export function normalizePrFeedback(viewJson, threadsJson) {
         url: typeof first.url === 'string' ? first.url : '',
         replyTo: Number.isInteger(first.databaseId) ? first.databaseId : null,
         replies: Math.max(0, total - 1),
+        comments: list.map(commentOf),
+        lastId: list.length ? commentOf(list[list.length - 1]).id : '',
       };
     });
   const comments = (Array.isArray(v.comments) ? v.comments : [])
-    .filter((c) => isObjPr(c) && hasId(c) && !mine(c.author))
+    .filter((c) => isObjPr(c) && hasId(c) && !claudes(c) && !undecided(c))
     .map((c) => ({ id: String(c.id), author: loginOf(c.author), bot: isBotAuthor(c.author), body: text(c.body), url: typeof c.url === 'string' ? c.url : '' }));
   const reviews = (Array.isArray(v.reviews) ? v.reviews : [])
-    .filter((r) => isObjPr(r) && r.state === 'CHANGES_REQUESTED' && hasId(r) && !mine(r.author))
+    .filter((r) => isObjPr(r) && hasId(r) && !claudes(r) && !undecided(r) && (r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && mine(r.author) && text(r.body) !== '')))
     .map((r) => ({ id: String(r.id), author: loginOf(r.author), bot: isBotAuthor(r.author), body: text(r.body) }));
   const sha = typeof v.headRefOid === 'string' ? v.headRefOid : '';
   const failing = [];
@@ -1450,24 +1481,42 @@ export function normalizePrFeedback(viewJson, threadsJson) {
   };
 }
 
-// followup.seen as { comments, threads, reviews, checks, conflict } with every field well-formed.
+// followup.seen as { comments, threads, threadReplies, reviews, checks, conflict } with every field well-formed.
+// threadReplies: thread id -> the id of the newest comment of that thread when it was last printed.
 export function normalizeSeen(seen) {
   const s = isObjPr(seen) ? seen : {};
   const ids = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []);
   const checks = {};
   if (isObjPr(s.checks)) for (const [k, r] of Object.entries(s.checks)) if (isObjPr(r)) checks[k] = { sha: String(r.sha || ''), conclusion: String(r.conclusion || '') };
-  return { comments: ids(s.comments), threads: ids(s.threads), reviews: ids(s.reviews), checks, conflict: isObjPr(s.conflict) && typeof s.conflict.sha === 'string' ? { sha: s.conflict.sha } : null };
+  const threadReplies = {};
+  if (isObjPr(s.threadReplies)) for (const [k, v] of Object.entries(s.threadReplies)) if (typeof v === 'string') threadReplies[k] = v;
+  return { comments: ids(s.comments), threads: ids(s.threads), threadReplies, reviews: ids(s.reviews), checks, conflict: isObjPr(s.conflict) && typeof s.conflict.sha === 'string' ? { sha: s.conflict.sha } : null };
 }
 
 // What is new: the part of `fb` (normalizePrFeedback) that `seen` doesn't cover. A failing check is new when its name has no
 // entry in seen.checks or its sha or conclusion differs; a conflict when the PR conflicts at a head sha that isn't
-// seen.conflict.sha; comments, threads and reviews when their id isn't in the seen lists. `all`: everything open, seen or not.
+// seen.conflict.sha; comments and reviews when their id isn't in the seen lists. A thread when it was never shown, or when a comment
+// after the one recorded in seen.threadReplies isn't Claude's (a recorded comment that is gone: any of the last 20 that isn't
+// Claude's); a seen thread with no recorded comment (an older task) counts as seen. `all`: everything open, seen or not.
+// A thread comes back as { ...thread, fresh: [the comments to print besides its first one] }.
 export function newPrFeedback(fb, seen, { all = false } = {}) {
   const s = normalizeSeen(seen);
   const fresh = (list, ids) => (all ? list : list.filter((x) => !ids.includes(x.id)));
+  const rest = (t) => t.comments.filter((c, i) => !(i === 0 && c.id === t.replyTo + ''));
+  const threads = [];
+  for (const t of fb.threads) {
+    if (all || !s.threads.includes(t.id)) {
+      threads.push({ ...t, fresh: rest(t) });
+      continue;
+    }
+    if (!Object.hasOwn(s.threadReplies, t.id)) continue;
+    const at = t.comments.findIndex((c) => c.id === s.threadReplies[t.id]);
+    const added = t.comments.slice(at + 1).filter((c) => !c.claude);
+    if (added.length) threads.push({ ...t, fresh: added });
+  }
   return {
     reviews: fresh(fb.reviews, s.reviews),
-    threads: fresh(fb.threads, s.threads),
+    threads,
     comments: fresh(fb.comments, s.comments),
     failing: all ? fb.failing : fb.failing.filter((c) => !s.checks[c.name] || s.checks[c.name].sha !== c.sha || s.checks[c.name].conclusion !== c.conclusion),
     conflict: fb.conflicting && (all || !s.conflict || s.conflict.sha !== fb.sha),
@@ -1503,9 +1552,14 @@ export function limitFeedback(fresh, max = PR_MAX_ITEMS) {
 }
 
 // `seen` after `shown` was printed: its ids are added; a check that no longer fails is forgotten (so it shows again if it
-// fails again), and so is a conflict that is gone. Returns the new followup.seen.
+// fails again), and so is a conflict that is gone. Each printed thread records its newest comment, and so does a seen thread that
+// had none yet (an older task). Old thread records are never dropped, so a failed thread read loses nothing. Returns the new
+// followup.seen.
 export function recordSeen(seen, fb, shown) {
   const s = normalizeSeen(seen);
+  const threadReplies = { ...s.threadReplies };
+  for (const t of fb.threads) if (s.threads.includes(t.id) && !Object.hasOwn(threadReplies, t.id) && t.lastId) threadReplies[t.id] = t.lastId;
+  for (const t of shown.threads) if (t.lastId) threadReplies[t.id] = t.lastId;
   const add = (list, items) => [...new Set([...list, ...items.map((x) => x.id)])];
   const checks = {};
   for (const c of fb.failing) if (s.checks[c.name]) checks[c.name] = s.checks[c.name];
@@ -1513,6 +1567,7 @@ export function recordSeen(seen, fb, shown) {
   return {
     comments: add(s.comments, shown.comments),
     threads: add(s.threads, shown.threads),
+    threadReplies,
     reviews: add(s.reviews, shown.reviews),
     checks,
     conflict: fb.conflicting ? (shown.conflict ? { sha: fb.sha } : s.conflict) : null,
@@ -3295,11 +3350,25 @@ export function commandsHashOf(lines) {
   return createHash('sha256').update(list.join('\n')).digest('hex');
 }
 
-// Did the developer approve exactly the commands the cases have now? -> { ok: true } or { ok: false, reason }.
-export function commandsApproval(manifest, cases) {
+// The file `stage.mjs cases --commands` writes when the list is too long for a question's option text, and the longest list (in
+// characters) that still goes into the option text.
+export const QA_COMMANDS_FILE = 'qa-commands.txt';
+export const QA_COMMANDS_TEXT_MAX = 1500;
+
+// The record `answers.qa_commands` says "Yes, run them" and the hash of the cases' commands matches, so the developer approved
+// exactly these commands. -> { ok: true } or { ok: false, reason }.
+// A record made by Auto mode (`via: 'auto-mode'`, with the chat's `session`) counts only in the app chat of that same session:
+// pass `{ session, uiChat }` (the runner does); without them such a record is refused. A record by the developer (the card, or the
+// question: no `via`) counts everywhere, for exactly that list.
+export function commandsApproval(manifest, cases, { session = null, uiChat = false } = {}) {
   const a = manifest && manifest.answers && manifest.answers.qa_commands;
   const now = commandsHashOf(commandLinesOf(cases));
-  if (a && a.answer === FIXED_QUESTIONS.qa_commands.options[0] && typeof a.commandsHash === 'string' && a.commandsHash === now) return { ok: true };
+  const yes = a && a.answer === FIXED_QUESTIONS.qa_commands.options[0] && typeof a.commandsHash === 'string' && a.commandsHash === now;
+  if (yes && a.via === 'auto-mode') {
+    if (uiChat && typeof session === 'string' && session && a.session === session) return { ok: true };
+    return { ok: false, reason: "These test commands were allowed by Auto mode in another chat or mode: ask again (`mcp__shipline_ui__request_test_run`)" };
+  }
+  if (yes) return { ok: true };
   return { ok: false, reason: "The test commands changed or weren't approved: ask again" };
 }
 
@@ -3377,7 +3446,8 @@ export const FILE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 
 export const STORE_DENY = 'Shipline: progress and approvals can only change through `stage.mjs` and your answers to its questions.';
 
-// Does this Bash command text reach the store's progress files, the repo's machine.json (its saved commands) or run the recorder?
+// Does this Bash command text reach the store's progress files (manifest.json, qa-commands.txt), the repo's machine.json (its
+// saved commands) or run the recorder?
 export function bashReachesProgress(command, store) {
   if (/record-answer\.mjs/.test(command)) return true;
   const flat = command.replace(/\\/g, '/');
@@ -3394,7 +3464,7 @@ export function bashReachesProgress(command, store) {
       c.includes('${SHIPLINE_HOME}') ||
       c.includes('%SHIPLINE_HOME%'),
   );
-  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /machine\.json/.test(command) || /\/state\//.test(flat));
+  return mentionsStore && (/approvals/.test(command) || /manifest\.json/.test(command) || /machine\.json/.test(command) || /qa-commands\.txt/.test(command) || /\/state\//.test(flat));
 }
 
 // Paths the agent's own configuration lives in: .claude/**, .shipline/**, CLAUDE.md, .mcp.json (repo-relative, any case).

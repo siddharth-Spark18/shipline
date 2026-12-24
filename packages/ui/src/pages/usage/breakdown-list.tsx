@@ -1,8 +1,9 @@
 import { ExternalLinkIcon } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { agentName } from '@/lib/flow';
 import { GROUP_TITLE, fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
-import type { UsageRow } from '@/lib/types';
+import type { UsageGroup, UsageRow } from '@/lib/types';
 import { openHref } from '@/pages/usage/breakdown-table';
 
 /**
@@ -13,10 +14,12 @@ import { openHref } from '@/pages/usage/breakdown-table';
  */
 export function BreakdownList({
   rows,
+  group,
   caption,
   onDrill,
 }: {
   rows: UsageRow[];
+  group: UsageGroup;
   caption: string;
   onDrill: (row: UsageRow) => void;
 }) {
@@ -36,7 +39,9 @@ export function BreakdownList({
         const body = (
           <>
             <span className="flex min-w-0 flex-1 flex-col text-left">
-              <span className="text-body truncate font-medium">{r.label}</span>
+              <span className="text-body truncate font-medium">
+                {group === 'agent' ? agentName(r.label) : r.label}
+              </span>
               {r.context && <span className="text-meta truncate">{r.context}</span>}
             </span>
             <span className="text-body w-16 shrink-0 text-right font-medium tabular-nums">

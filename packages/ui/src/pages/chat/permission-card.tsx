@@ -29,7 +29,7 @@ function useCountdown(expiresAt: number | string): number | null {
 }
 
 /** What happens to the prompt when the time runs out: a permission is denied, a question skipped, and so on. */
-export type CountdownOutcome = 'Deny' | 'Skip' | 'Not now' | 'Cancel';
+export type CountdownOutcome = 'Deny' | 'Skip' | 'Not now' | 'Not yet' | 'Cancel';
 
 // The countdown only shows in the last two minutes, and turns amber in the last 30 seconds.
 const SHOW_COUNTDOWN_MS = 120_000;

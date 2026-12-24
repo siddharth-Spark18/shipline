@@ -3,14 +3,17 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { agentName } from '@/lib/flow';
 import { useSessionUsage, useTaskUsage } from '@/lib/queries';
 import { usageSessionHash, usageTaskHash } from '@/lib/routes';
+import { stopsText, sumStops } from '@/lib/stops';
 import { fmtCost, fmtTokens, fmtWhen, totalTokens, unknownNote } from '@/lib/usage';
 import type {
   LiveReviewData,
   ReviewTarget,
   UsageIndexing,
   UsageRow,
+  UsageStops,
   UsageTotals,
 } from '@/lib/types';
 import { ReviewTimeline } from '@/pages/review/review-timeline';
@@ -79,11 +82,13 @@ function TotalsLine({
   totals,
   toolCalls,
   errors,
+  stops,
   href,
 }: {
   totals: UsageTotals;
   toolCalls: number;
   errors: number;
+  stops?: UsageStops;
   href: string;
 }) {
   const note = unknownNote(totals);
@@ -96,6 +101,9 @@ function TotalsLine({
       <span className={errors > 0 ? 'text-destructive' : 'text-muted-foreground'}>
         {errors} failed calls
       </span>
+      {stopsText(stops) && (
+        <span className="text-xs text-muted-foreground">{stopsText(stops)}</span>
+      )}
       {note && <span className="text-xs text-muted-foreground">{note}</span>}
       <a className="underline underline-offset-2 max-md:py-2" href={href}>
         Open usage
@@ -105,7 +113,17 @@ function TotalsLine({
 }
 
 /** The top three rows by cost (the server sends them in that order), one line each. */
-function TopList({ title, rows, href }: { title: string; rows: UsageRow[]; href: string }) {
+function TopList({
+  title,
+  rows,
+  href,
+  agents = false,
+}: {
+  title: string;
+  rows: UsageRow[];
+  href: string;
+  agents?: boolean;
+}) {
   if (rows.length === 0) return null;
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-1">
@@ -113,12 +131,17 @@ function TopList({ title, rows, href }: { title: string; rows: UsageRow[]; href:
       <ul className="flex flex-col gap-1 text-sm">
         {rows.slice(0, 3).map((r) => (
           <li key={r.key} className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
-            <span className="min-w-0 break-words font-medium">{r.label}</span>
+            <span className="min-w-0 break-words font-medium">
+              {agents ? agentName(r.label) : r.label}
+            </span>
             <span className="text-xs text-muted-foreground">
               {fmtTokens(totalTokens(r.totals))} tokens · {fmtCost(r.totals.costUsd)}
             </span>
             {(r.errors ?? 0) > 0 && (
               <span className="text-xs text-destructive">{r.errors} failed</span>
+            )}
+            {stopsText(r.stops) && (
+              <span className="text-xs text-muted-foreground">{stopsText(r.stops)}</span>
             )}
           </li>
         ))}
@@ -141,7 +164,7 @@ function Breakdown({
 }) {
   return (
     <div className="flex flex-col gap-4 sm:flex-row">
-      <TopList title="Top agents" rows={byAgent} href={href} />
+      <TopList title="Top agents" rows={byAgent} href={href} agents />
       <TopList title="Top tools" rows={byTool} href={href} />
     </div>
   );
@@ -254,11 +277,18 @@ function TaskPane({
       </>
     );
   const errors = d.steps.reduce((n, s) => n + s.errors, 0);
+  const stops = sumStops(d.steps.map((s) => s.stops));
   const href = usageTaskHash(repoId, slug);
   return (
     <>
       <Indexing indexing={d.indexing} />
-      <TotalsLine totals={d.totals} toolCalls={sumCalls(d.byStep)} errors={errors} href={href} />
+      <TotalsLine
+        totals={d.totals}
+        toolCalls={sumCalls(d.byStep)}
+        errors={errors}
+        stops={stops}
+        href={href}
+      />
       <ReviewTimeline repoId={repoId} slug={slug} header={header} usage={d} onAsk={onAsk} />
       <TokenDetails totals={d.totals} byAgent={d.byAgent} byTool={d.byTool} href={href} />
     </>
@@ -289,13 +319,20 @@ function ChatPane({
       </>
     );
   const errors = d.byTool.reduce((n, r) => n + (r.errors ?? 0), 0);
+  const stops = sumStops(d.byTool.map((r) => r.stops));
   const href = usageSessionHash(repoId, chatId);
   const question =
     errors > 0 ? `Why did ${errors} tool calls fail in this chat?` : 'What happened in this chat?';
   return (
     <>
       <Indexing indexing={d.indexing} />
-      <TotalsLine totals={d.totals} toolCalls={sumCalls(d.byAgent)} errors={errors} href={href} />
+      <TotalsLine
+        totals={d.totals}
+        toolCalls={sumCalls(d.byAgent)}
+        errors={errors}
+        stops={stops}
+        href={href}
+      />
       <section aria-label="Transcript" className="flex flex-col gap-2">
         <SessionSection
           repoId={repoId}

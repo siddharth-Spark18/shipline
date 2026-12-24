@@ -1,4 +1,5 @@
 import type { UsageQuery } from '@/lib/api';
+import { agentName } from '@/lib/flow';
 import type {
   UsageFilterKey,
   UsageFilters,
@@ -123,7 +124,7 @@ export function chipText(key: UsageFilterKey, value: string, projectName?: strin
   if (key === 'task' && value === 'none') return 'No task';
   if (key === 'session') return `Session: ${value.slice(0, 8)}`;
   const name = key === 'tool' ? 'Tool' : key === 'target' ? 'Target' : GROUP_TITLE[key];
-  return `${name}: ${value}`;
+  return `${name}: ${key === 'agent' ? agentName(value) : value}`;
 }
 
 export { FILTER_KEYS };

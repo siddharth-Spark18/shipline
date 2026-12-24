@@ -28,6 +28,7 @@ import { findAnyProject } from './find-project.mjs';
 import { setMachineCommands } from '../machine.mjs';
 import { DEFAULT_PAGE } from './chat-log.mjs';
 import { readTaskOutput } from './background-tasks.mjs';
+import { FRESH_BREAK_MS, FRESH_TOKENS } from './fresh-chat.mjs';
 import { readTranscriptImage } from './transcript.mjs';
 import { setScratchTitle } from './scratch-chats.mjs';
 import { routes as qaLiveRoutes } from './qa-live.mjs';
@@ -321,7 +322,11 @@ export function routes(app) {
         const tasks = chatTasks(app, chat.task_dirs);
         return {
           // activeMs: the summed duration of the chat's turns (the header's total working time while idle).
-          chat: { ...chat, activeMs: log.activeMs },
+          chat: {
+            ...chat,
+            activeMs: log.activeMs,
+            fresh: { tokens: FRESH_TOKENS, breakMs: FRESH_BREAK_MS },
+          },
           epoch: log.epoch,
           version: log.version,
           entries,
@@ -764,6 +769,41 @@ export function routes(app) {
             : { removed: false, reason: 'This chat does not run in a worktree' };
           return { ok: true, worktree };
         }
+        return { ok: true };
+      },
+    },
+    {
+      // Is the fresh-chat line due for this chat? { offer, tokens, at, limit, breakMs } (fresh-chat.mjs decides; the UI asks when the
+      // chat opens, when the window gets focus and once a minute).
+      method: 'GET',
+      path: '/api/chats/:id/fresh',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        return {
+          ...app.freshChat.view(params.id),
+          limit: FRESH_TOKENS,
+          breakMs: FRESH_BREAK_MS,
+        };
+      },
+    },
+    {
+      // Continue in a fresh chat (the line after a break): ends this chat and starts a new one in the same folder. -> { id, repoId }.
+      // 409 for any reason it can't (busy, queued, a card waiting, background work, another chat active, no unfinished task, a
+      // second press); nothing is stopped then.
+      method: 'POST',
+      path: '/api/chats/:id/fresh',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        return app.freshChat.switchFromButton(params.id);
+      },
+    },
+    {
+      // "Not now" on the line: the offer returns only after a later turn moves its time on.
+      method: 'POST',
+      path: '/api/chats/:id/fresh/dismiss',
+      handler: ({ params }) => {
+        requireChat(app, params.id);
+        app.freshChat.dismiss(params.id);
         return { ok: true };
       },
     },

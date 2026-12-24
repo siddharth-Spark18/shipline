@@ -51,7 +51,7 @@ describe('the shipped agents', () => {
     assert.equal(Object.keys(byAgent).length, ORDER.length, 'every agent has a role with a default model');
   });
 
-  test('MODEL_DEFAULTS is the plan: Opus for planning, reviews and test case writing, Haiku for running them, Sonnet for the rest', () => {
+  test('MODEL_DEFAULTS is the plan: Opus for planning, reviews and test case writing, Sonnet for matching them, Haiku for running them, Sonnet for the rest', () => {
     assert.deepEqual(MODEL_DEFAULTS, {
       plan: 'opus',
       research: 'sonnet',
@@ -59,6 +59,7 @@ describe('the shipped agents', () => {
       wireframes: 'sonnet',
       plan_review: 'opus',
       qa_write: 'opus',
+      qa_match: 'sonnet',
       build: 'sonnet',
       docs: 'sonnet',
       qa_run: 'haiku',

@@ -151,8 +151,8 @@ describe('new feedback', () => {
     assert.equal(v.state, 'open');
     assert.deepEqual([v.number, v.url, v.base], [12, 'https://github.com/acme/app/pull/12', 'main']);
     assert.deepEqual([v.unresolved, v.failing, v.pending, v.conflicting], [2, 2, 1, false]);
-    assert.deepEqual([v.newCount, v.newComments, v.newChecks, v.newConflict], [7, 5, 2, false]);
-    assert.equal(v.summary, '5 new comments, 2 failing checks');
+    assert.deepEqual([v.newCount, v.newComments, v.newChecks, v.newConflict], [8, 6, 2, false]);
+    assert.equal(v.summary, '6 new comments, 2 failing checks');
     assert.ok(Date.parse(v.lastChecked) > 0);
     assert.deepEqual([v.finished, v.kept, v.canFinish, v.paused], [false, false, true, null]);
     assert.equal(readFileSync(path.join(a.taskDir, 'manifest.json'), 'utf8'), before, 'read-only: the manifest is untouched');
@@ -162,7 +162,7 @@ describe('new feedback', () => {
     const events = prEvents(app);
     assert.equal(events.length, 1);
     assert.equal(events[0].chatId, a.chatId);
-    assert.equal(events[0].newCount, 7);
+    assert.equal(events[0].newCount, 8);
     await watch.poll();
     assert.equal(prEvents(app).length, 1, 'unchanged state is not sent twice');
     // The sidebar's waiting dot.
@@ -394,11 +394,11 @@ describe('the watcher in a running server', () => {
     const since = ev.mark();
     const a = makeTask('e2e');
     const isPr = (pred = () => true) => (e) => e.type === 'pr' && e.data.chatId === a.chatId && pred(e.data);
-    const first = await ev.waitFor(isPr((d) => d.newCount === 7), 20_000, since);
+    const first = await ev.waitFor(isPr((d) => d.newCount === 8), 20_000, since);
     assert.equal(first.data.repoId, ui.repoId);
-    assert.equal(first.data.summary, '5 new comments, 2 failing checks');
+    assert.equal(first.data.summary, '6 new comments, 2 failing checks');
     const r = await api(ui, 'GET', `/api/chats/${a.chatId}/pr`);
-    assert.deepEqual([r.status, r.json.number, r.json.newCount], [200, 12, 7]);
+    assert.deepEqual([r.status, r.json.number, r.json.newCount], [200, 12, 8]);
     const flat = await (await fetch(`${ui.base}/api/chats`, { headers: { cookie: ui.cookie } })).json();
     assert.equal(flat.find((c) => c.id === a.chatId).waiting, 'pr');
     // Claude runs pr-feedback: what it printed is seen, and the counts follow without another poll.

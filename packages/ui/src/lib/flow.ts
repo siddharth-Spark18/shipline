@@ -61,13 +61,14 @@ export const MODEL_KEYS: ModelKey[] = [
   'wireframes',
   'plan_review',
   'qa_write',
+  'qa_match',
   'build',
   'docs',
   'qa_run',
   'reviewer',
   'security_review',
 ];
-/** The agent role each model key belongs to (QA has two keys). */
+/** The agent role each model key belongs to (QA has three keys). */
 export const MODEL_ROLES: Record<ModelKey, (typeof AGENT_ROLES)[number]> = {
   plan: 'plan',
   research: 'research',
@@ -75,6 +76,7 @@ export const MODEL_ROLES: Record<ModelKey, (typeof AGENT_ROLES)[number]> = {
   wireframes: 'wireframes',
   plan_review: 'plan_review',
   qa_write: 'qa',
+  qa_match: 'qa',
   build: 'build',
   docs: 'docs',
   qa_run: 'qa',
@@ -394,8 +396,12 @@ export const ROLE_DEFAULT: Record<string, string> = {
 export const roleAgentValue = (steps: StepsModel | null | undefined, role: string): string =>
   steps?.agents?.[role] || `shipline:${ROLE_DEFAULT[role]}`;
 
-/** The name shown for an agent value: Shipline's labels, your own agent's own name, "Claude" for `chat` or none. */
+/**
+ * The name shown for an agent value or a usage agent type: Shipline's labels, your own agent's own name, "Claude" for `chat` or
+ * none, "Main chat" for the main conversation (`main`). A bare name is your own agent and stays as it is.
+ */
 export function agentName(value: string | null | undefined): string {
+  if (value === 'main') return 'Main chat';
   if (!value || value === CHAT_AGENT) return 'Claude';
   if (value.startsWith('shipline:')) return AGENT_LABELS[value.slice(9)] ?? value.slice(9);
   return value;
@@ -448,7 +454,7 @@ export const SLOTS: Slot[] = [
   slot('wireframes', 'plan', 'Plan', 'Wireframes', 'wireframes', ['wireframes']),
   slot('build', 'build', 'Build', 'Build', 'build', ['build']),
   slot('docs', 'build', 'Build', 'Docs', 'docs', ['docs']),
-  slot('qa', 'verify', 'Verify', 'QA', 'qa', ['qa_write', 'qa_run']),
+  slot('qa', 'verify', 'Verify', 'QA', 'qa', ['qa_write', 'qa_match', 'qa_run']),
   slot('reviewer', 'verify', 'Verify', 'Code review', 'reviewer', ['reviewer']),
   slot('security_review', 'verify', 'Verify', 'Security review', 'security_review', [
     'security_review',

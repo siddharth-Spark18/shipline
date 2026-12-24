@@ -309,3 +309,16 @@ describe('fingerprint(root)', () => {
     }
   });
 });
+
+test('an answer recorded while a slow check runs is kept (4.2.0 plan 8)', () => {
+  const s = 'check-race';
+  assert.equal(run(HOOK_NODE, [path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'check race', '--session', s], { cwd: dir }).code, 0);
+  const file = path.join(storeOf(dir), 'tasks', 'check-race', 'manifest.json');
+  const script = path.join(dir, 'race.mjs');
+  writeFileSync(script, `import { readFileSync, writeFileSync } from 'node:fs';\nconst f = ${JSON.stringify(file)};\nconst m = JSON.parse(readFileSync(f, 'utf8'));\nm.answers = { ...m.answers, qa_commands: { answer: 'Yes, run them', commandsHash: 'h' } };\nwriteFileSync(f, JSON.stringify(m));\n`);
+  setCommands({ test: 'node race.mjs' });
+  assert.equal(run(HOOK_NODE, [path.join(dir, '.shipline', 'bin', 'stage.mjs'), 'check', '--session', s], { cwd: dir }).code, 0);
+  const m = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(m.answers.qa_commands.answer, 'Yes, run them');
+  assert.ok(m.checks, 'the results are saved too');
+});

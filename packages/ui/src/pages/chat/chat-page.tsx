@@ -77,6 +77,7 @@ import { ChatTopBar, ChatTopBarMobile, MobileHeader } from '@/pages/chat/chat-to
 import { Composer, type SendExtra } from '@/pages/chat/composer';
 import { parseQuestions } from '@/pages/chat/question-card';
 import { DecisionDock } from '@/pages/chat/decision-dock';
+import { FreshChatNotice, useFreshChatSwitch } from '@/pages/chat/fresh-chat';
 import { MessageList } from '@/pages/chat/message-list';
 import {
   ClaudeMissingNotice,
@@ -508,6 +509,7 @@ export default function ChatPage({
           blocker={blocker}
           notices={notices}
           onNewChat={() => select(null)}
+          onOpenChat={select}
           onBack={onBack}
           onCommitWorkflow={openExport}
           onError={handleError}
@@ -615,6 +617,7 @@ function ChatView({
   blocker,
   notices,
   onNewChat,
+  onOpenChat,
   onBack,
   onCommitWorkflow,
   onError,
@@ -632,6 +635,8 @@ function ChatView({
   /** The page's alerts (disabled chat, lock held, ...), shown above the conversation. */
   notices: ReactNode;
   onNewChat: () => void;
+  /** Opens another chat (the fresh chat that continues this one). */
+  onOpenChat: (id: string) => void;
   onBack?: () => void;
   /** Opens the workflow export dialog (for a "Commit the workflow" card, with its prompt id). */
   onCommitWorkflow: (promptId?: string) => void;
@@ -642,6 +647,8 @@ function ChatView({
   const mobile = useIsMobile();
   const live = useChatLive(id);
   const detail = useChatDetail(id);
+  // Claude wrote the handover note at Verify and its turn ended: the server started the fresh chat; open it.
+  useFreshChatSwitch(id, onOpenChat);
   const repoId = getCurrentRepo();
   const tasksQuery = useTasks();
   // The right card sits beside the column from 1200px; below that it overlays the transcript (a sheet on a phone).
@@ -1436,6 +1443,9 @@ function ChatView({
               )}
 
               {waiting && <NotifyBanner />}
+              {!scratch && !busy && !queue && !waiting && (
+                <FreshChatNotice chatId={id} onOpen={onOpenChat} />
+              )}
               {prFollow.data && (
                 <PrNotice
                   pr={prFollow.data}

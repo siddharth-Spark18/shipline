@@ -196,13 +196,13 @@ describe('agents, models and the four new roles (4.2.0 plan 4)', () => {
     assert.match(bad({ agents: { docs: 'shipline:docs' } })[0].path, /agents\.docs/, 'the docs agent is docs-writer');
   });
 
-  test('steps.models: the eleven keys take opus, sonnet, haiku or chat; unknown keys and values are refused', () => {
-    assert.equal(MODEL_KEYS.length, 11);
+  test('steps.models: the twelve keys take opus, sonnet, haiku or chat; unknown keys and values are refused', () => {
+    assert.equal(MODEL_KEYS.length, 12);
     assert.deepEqual(defaultFlow().models, {});
     for (const key of MODEL_KEYS) for (const v of ['opus', 'sonnet', 'haiku', 'chat']) assert.equal(ok({ models: { [key]: v } }).models[key], v);
     assert.deepEqual(ok({ models: { build: null, qa_run: '' } }).models, {}, 'an empty value is the default');
     assert.match(bad({ models: { nope: 'opus' } })[0].message, /not a model key/);
-    assert.equal(bad({ models: { qa: 'opus' } })[0].path, 'steps.models.qa', 'qa has two keys: qa_write and qa_run');
+    assert.equal(bad({ models: { qa: 'opus' } })[0].path, 'steps.models.qa', 'qa has three keys: qa_write, qa_match and qa_run');
     for (const v of ['opus-4', 'gpt', 'OPUS', 5, true]) assert.equal(bad({ models: { build: v } })[0].path, 'steps.models.build', String(v));
     assert.equal(bad({ models: ['opus'] })[0].path, 'steps.models');
   });

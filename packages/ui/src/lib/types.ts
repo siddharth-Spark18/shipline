@@ -289,7 +289,7 @@ export type StepMode = 'run' | 'ask' | 'off';
 /** A model choice of Settings > Workflow > Steps: a family, or `chat` (the family the chat runs on). */
 export type ModelChoice = 'opus' | 'sonnet' | 'haiku' | 'chat';
 
-/** The uses of an agent that have a model of their own (`steps.models` in config.yml). QA has two: writing and running cases. */
+/** The uses of an agent that have a model of their own (`steps.models` in config.yml). QA has three: writing, matching and running cases. */
 export type ModelKey =
   | 'plan'
   | 'research'
@@ -297,6 +297,7 @@ export type ModelKey =
   | 'wireframes'
   | 'plan_review'
   | 'qa_write'
+  | 'qa_match'
   | 'build'
   | 'docs'
   | 'qa_run'
@@ -876,8 +877,11 @@ export interface ChatEvent extends Partial<RepoTagged> {
     | 'dev'
     | 'dev-log'
     | 'dev-auto'
-    | 'dev-command-needed';
+    | 'dev-command-needed'
+    | 'fresh';
   event?: unknown;
+  /** kind 'fresh': the chat that continues this one (open it), or `error` says why it couldn't. */
+  newChatId?: string;
   /** The log's epoch and the entries this event created or changed (kinds `event`, `user`, `tools_cancelled`). */
   epoch?: string;
   entries?: ChatEntry[];
@@ -1121,6 +1125,12 @@ export interface ChatSummary {
   worktree_id?: string;
   /** This chat's worktree was removed. */
   worktreeRemoved?: boolean;
+  /** Its size after the last turn and when that turn ended (ISO). */
+  context?: { tokens: number; at: string };
+  /** The chat this one continues in a fresh chat. */
+  continued_from?: string;
+  /** GET /api/chats/<id> only: the limits of the fresh-chat offer. */
+  fresh?: { tokens: number; breakMs: number };
 }
 
 export interface ChatsResponse {
@@ -1300,15 +1310,50 @@ export interface PromptEvent extends Partial<RepoTagged> {
    * 'project': a "Create a project" card of a folderless chat (`input` is { name, reason }). `offer` is true when the header
    * button opened it, so no Claude call waits on it. 'workflow-export': a "Commit the workflow" card of an app repo chat (Claude
    * called `commit_workflow`; its dialog is the preview). 'commands': a "Commands for this project" card (Claude called
-   * `propose_commands`; `input` is { reason, commands, current }). Absent on a permission or question prompt.
+   * `propose_commands`; `input` is { reason, commands, current }). 'qa-commands': a "Run these test commands?" card (Claude called
+   * `request_test_run`; `input` is a QaCommandsInput). 'fresh-chat': the offer of a fresh chat at Verify (Claude called
+   * `offer_fresh_chat`; `input` is { tokens }). Absent on a permission or question prompt.
    */
-  kind?: 'project' | 'workflow-export' | 'commands';
+  kind?: 'project' | 'workflow-export' | 'commands' | 'qa-commands' | 'fresh-chat';
   offer?: boolean;
 }
 
 export interface PromptResolvedEvent extends Partial<RepoTagged> {
   id: string;
-  outcome: 'allow' | 'deny' | 'timeout' | 'created' | 'declined' | 'replaced';
+  outcome:
+    | 'allow'
+    | 'deny'
+    | 'timeout'
+    | 'created'
+    | 'declined'
+    | 'replaced'
+    | 'approved'
+    | 'changed'
+    | 'accepted';
+}
+
+/** The input of a 'qa-commands' prompt: every command of the task, new ones first. */
+export interface QaCommandsInput {
+  taskTitle: string;
+  commands: { command: string; isNew: boolean }[];
+  /** An earlier list was approved, so "New" marks mean something. */
+  hasPrevious: boolean;
+}
+
+/** The answer of POST /api/qa-commands/answer. `changed`: the commands changed while the card was open; nothing was recorded. */
+export interface QaCommandsAnswerResult {
+  ok: true;
+  result: 'approved' | 'declined' | 'changed';
+  count?: number;
+}
+
+/** GET /api/chats/<id>/fresh: is the fresh-chat line due? */
+export interface FreshChatView {
+  offer: boolean;
+  tokens: number;
+  at: string | null;
+  limit: number;
+  breakMs: number;
 }
 
 // --- Commit the workflow to the repo (the desktop app) ---
@@ -1530,6 +1575,10 @@ export interface UsageTrendDay extends UsageTotals {
   date: string;
 }
 
+/** Why a tool call was stopped on purpose: a guardrail or hook, a card nobody answered, the user's decline, a shutdown. */
+export type UsageStopKind = 'guardrail' | 'unanswered' | 'declined' | 'interrupted';
+export type UsageStops = Record<UsageStopKind, number>;
+
 /** One row of the explorer, or of a table on the task and session pages. */
 export interface UsageRow {
   key: string;
@@ -1546,6 +1595,8 @@ export interface UsageRow {
   runs?: number;
   /** Tool, target and step rows: failed calls, and the estimated tokens of their results (characters / 4). */
   errors?: number;
+  /** Failed calls that were stopped on purpose, counted apart from `errors`. */
+  stops?: UsageStops;
   estResultTokens?: number;
   /** What a click does: regroup by `group`, with `filter` added. Null when there is nowhere further to go. */
   drill: { group: UsageGroup; filter: UsageFilters } | null;
@@ -1589,7 +1640,14 @@ export interface UsageTaskDetail {
   byAgent: UsageRow[];
   byTool: UsageRow[];
   /** The step sections, in step order; `entryCount` is its requests plus its tool calls. */
-  steps: { step: string; name?: string; totals: UsageTotals; entryCount: number; errors: number }[];
+  steps: {
+    step: string;
+    name?: string;
+    totals: UsageTotals;
+    entryCount: number;
+    errors: number;
+    stops?: UsageStops;
+  }[];
   indexing: UsageIndexing | null;
 }
 
@@ -1615,7 +1673,15 @@ export type UsageEntry =
   /** `text` is null when the file doesn't carry the thinking; `tokens` is then its size. */
   | { type: 'thinking'; text: string | null; tokens: number }
   | { type: 'tool_use'; id: string; name: string; input: string }
-  | { type: 'tool_result'; toolUseId: string; text: string; isError: boolean; estTokens: number }
+  | {
+      type: 'tool_result';
+      toolUseId: string;
+      text: string;
+      isError: boolean;
+      /** Why a failed call failed: an error, or a stop of one kind. */
+      kind?: 'error' | UsageStopKind;
+      estTokens: number;
+    }
   | {
       type: 'request';
       requestId: string;

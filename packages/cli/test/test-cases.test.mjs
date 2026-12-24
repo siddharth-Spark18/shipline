@@ -191,7 +191,7 @@ describe('stage.mjs cases', () => {
     cases(slug, [cmdCase(), cmdCase({ id: 'TC-3', run: [{ step: 'command', command: 'pnpm test -- -t "export"' }] }), uiCase()]);
     const r = stage(dir, ['cases', '--commands'], s);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /--- command list: use it, exactly, as the description of the option "Yes, run them" ---\ncurl -sS localhost:3000\/items\npnpm test -- -t "export"\n--- end of the command list ---/);
+    assert.match(r.stdout, /--- command list: use it, exactly, as the description of the option "Yes, run them" ---\ncurl -sS localhost:3000\/items\npnpm test -- -t "export"\n--- end ---/);
     assert.ok(r.stdout.includes('  question: Run the test commands listed above?\n'));
     assert.equal(manifestOf(slug).qa_commands_shown.commandsHash, commandsHashOf(['curl -sS localhost:3000/items', 'pnpm test -- -t "export"']));
     cases(slug, [uiCase()]);
@@ -226,6 +226,51 @@ describe('the "Run the test commands listed above?" answer', () => {
     const m = manifestOf(slug);
     assert.equal(commandsApproval(m, [cmdCase()]).ok, true);
     assert.equal(commandsApproval(m, [cmdCase({ run: [{ step: 'command', command: 'curl -sS localhost:3000/changed' }] })]).ok, false);
+  });
+});
+
+describe('a command list too long for the question (over 1,500 characters)', () => {
+  const long = () => Array.from({ length: 40 }, (_, i) => cmdCase({ id: `TC-${i + 1}`, run: [{ step: 'command', command: `echo ${i} ${'y'.repeat(50)}` }] }));
+  const listFile = (slug) => path.join(folder(slug), 'qa-commands.txt');
+  const print = (s) => {
+    const r = stage(dir, ['cases', '--commands'], s);
+    assert.equal(r.code, 0, r.stderr);
+    return r.stdout;
+  };
+
+  test('the list goes to qa-commands.txt and the option names it; the answer is recorded with the hash of the list', () => {
+    const { s, slug } = task();
+    cases(slug, long());
+    const out = print(s);
+    const lines = commandLinesOf(long());
+    assert.equal(readFileSync(listFile(slug), 'utf8'), `${lines.join('\n')}\n`);
+    const text = manifestOf(slug).qa_commands_shown.text;
+    assert.match(text, /^40 commands, listed in .*qa-commands\.txt$/);
+    assert.ok(text.length < 1500 && out.includes(`\n${text}\n--- end ---`));
+    // Another sentence, or a file that was changed after it was shown: not recorded.
+    ask(s, 'Yes, run them', `${text}.`);
+    assert.equal(manifestOf(slug).answers.qa_commands, undefined);
+    writeFileSync(listFile(slug), `${lines.join('\n')}\nrm -rf /\n`);
+    assert.match(ask(s, 'Yes, run them', text).json.systemMessage, /doesn't match the cases/);
+    assert.equal(manifestOf(slug).answers.qa_commands, undefined);
+    writeFileSync(listFile(slug), `${lines.join('\n')}\n`);
+    ask(s, 'Yes, run them', text);
+    assert.equal(manifestOf(slug).answers.qa_commands.commandsHash, commandsHashOf(lines));
+    assert.equal(commandsApproval(manifestOf(slug), long()).ok, true);
+    // Short again: the list is on the option and the file is gone.
+    cases(slug, [cmdCase()]);
+    assert.match(print(s), /---\ncurl -sS localhost:3000\/items\n--- end ---/);
+    assert.equal(existsSync(listFile(slug)), false);
+  });
+
+  test('the guard refuses edits of qa-commands.txt, by a file tool and by Bash', () => {
+    const { s, slug } = task();
+    for (const [tool_name, tool_input] of [
+      ['Write', { file_path: listFile(slug), content: 'x' }],
+      ['Edit', { file_path: listFile(slug), old_string: 'a', new_string: 'b' }],
+      ['Bash', { command: `echo x > "${listFile(slug)}"` }],
+    ])
+      assert.match(hook(dir, 'guard.mjs', { hook_event_name: 'PreToolUse', session_id: s, cwd: dir, tool_name, tool_input }).stdout, /"deny"/, tool_name);
   });
 });
 

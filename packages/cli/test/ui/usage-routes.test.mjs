@@ -320,6 +320,7 @@ describe('GET /api/usage/export.csv', () => {
       'requests',
       'errors',
       'est_result_tokens',
+      'stops',
     ]);
     assert.deepEqual(
       rows.slice(1).map((c) => c[0]),
@@ -387,8 +388,15 @@ describe('GET /api/usage/task', () => {
       'errors',
       'name',
       'step',
+      'stops',
       'totals',
     ]);
+    assert.deepEqual(r.json.steps[0].stops, {
+      guardrail: 0,
+      unanswered: 0,
+      declined: 0,
+      interrupted: 0,
+    });
     assert.equal(
       r.json.steps.reduce((n, s) => n + s.errors, 0),
       0,

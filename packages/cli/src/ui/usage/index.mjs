@@ -7,13 +7,14 @@
 //               { r: requestId, t: ms, m: model, i: input, o: output, cr: cache read, c5, c1: cache writes (5 m, 1 h),
 //                 th: thinking tokens (part of o) or null, s: 1 for a subagent, f: source file }
 //   tools       one per tool call: { id, q: requestId, t, n: name, g: target (file path or Bash command), z: result size in
-//               estimated tokens (characters / 4) or null, e: errored, s, f }
+//               estimated tokens (characters / 4) or null, e: false, or why the call failed ('error', 'guardrail',
+//               'unanswered', 'declined', 'interrupted': tool-stops.mjs; never the text), s, f }
 //   compactions { at, uuid, f } from compact_boundary and isCompactSummary lines
 //   prompts     { t, o: byte offset of the user's line, f }: the text is read back only when a transcript needs it
 //   files       per source file { size, mtime, offset, f, agent }: the next read starts at `offset` (complete lines only);
 //               `agent` is null for a session file and { id, type, description, toolUseId } for a subagent file (from its
 //               sibling agent-<id>.meta.json: toolUseId is the id of the Agent tool call, in the parent, that started the run)
-// Rows and tools also carry `a`: 'main' or the id of the subagent file they came from. Format version 2.
+// Rows and tools also carry `a`: 'main' or the id of the subagent file they came from. Format version 3.
 import {
   closeSync,
   mkdirSync,
@@ -33,6 +34,7 @@ import { readMachineRepos } from '../../machine.mjs';
 import { shiplineHome } from '../../store.mjs';
 import { log } from '../log.mjs';
 import { listChats } from '../sessions.mjs';
+import { stopKindOf } from '../tool-stops.mjs';
 import { projectsDir } from '../transcript.mjs';
 import { readTasks } from './attribute.mjs';
 
@@ -40,7 +42,7 @@ const CHUNK = 1024 * 1024;
 const PEEK_BYTES = 128 * 1024;
 const SAFE_ID = /^[A-Za-z0-9._-]+$/;
 const TARGET_CAP = 500;
-export const INDEX_VERSION = 2;
+export const INDEX_VERSION = 3;
 
 export const usageDir = () => path.join(shiplineHome(), 'usage');
 export const indexDir = () => path.join(usageDir(), 'index');
@@ -341,6 +343,15 @@ function resultChars(content) {
   return n;
 }
 
+// The text of a tool result (the text blocks joined), only to tell why a failed call failed: it is never stored.
+function resultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+    .join('\n');
+}
+
 const newRec = (sessionId, repoId) => ({
   version: INDEX_VERSION,
   sessionId,
@@ -461,7 +472,7 @@ async function ingest(rec, src, st) {
           const tool = toolsById.get(b.tool_use_id);
           if (tool) {
             tool.z = Math.ceil(resultChars(b.content) / 4);
-            tool.e = b.is_error === true;
+            tool.e = b.is_error === true ? stopKindOf(resultText(b.content)) : false;
           }
         } else if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) text = true;
       }

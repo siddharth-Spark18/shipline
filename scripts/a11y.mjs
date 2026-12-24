@@ -364,6 +364,28 @@ function writeUsageSession(s, sessionId = 'a11y-usage-session') {
       },
     }),
   );
+  // A call a guardrail stopped: counted apart from errors.
+  lines.push(
+    line({
+      type: 'assistant',
+      timestamp: at,
+      requestId: `${sessionId}-req-stop`,
+      message: {
+        id: `${sessionId}-msg-stop`,
+        model: 'claude-opus-5-5',
+        usage: usage(100, 50, 20_000, 0),
+        content: [{ type: 'tool_use', id: 'tool-stop', name: 'Bash', input: { command: 'git push origin main' } }],
+      },
+    }),
+    line({
+      type: 'user',
+      timestamp: at,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'tool-stop', content: 'PreToolUse:Bash hook error: Shipline: no push to main', is_error: true }],
+      },
+    }),
+  );
   writeFileSync(path.join(dir, `${sessionId}.jsonl`), lines.join('\n') + '\n');
   const sub = path.join(dir, sessionId, 'subagents');
   mkdirSync(sub, { recursive: true });
@@ -3564,6 +3586,95 @@ function scenarios(ctx) {
           await page.getByLabel('QA', { exact: true }).fill('npm install x && npm start');
           await page.getByRole('button', { name: 'Save', exact: true }).click();
           await page.getByText(/guardrails would stop QA/).waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
+
+  // The test-commands card, the offer of a fresh chat at Verify and the line after a break (4.2.0 plan 8).
+  S.push({
+    name: 'plan 8 cards',
+    env: { FAKE_CLAUDE_SCRIPT: 'hang', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      const repo = `/api/repos/${s.repoId}`;
+      s.chatId = (await api('POST', `${repo}/chats`, { message: 'Add an export', controls: { permissionMode: 'manual' }, inCheckout: true })).id;
+      const store = path.join(s.home, 'projects');
+      const mcpOf = () => readdirSync(store).map((d) => path.join(store, d, 'ui', `mcp-${s.chatId}.json`)).find(existsSync);
+      await api.waitFor(async () => mcpOf());
+      const mcp = mcpOf();
+      s.relay = JSON.parse(readFileSync(mcp, 'utf8')).mcpServers.shipline_ui.env;
+      execFileSync(process.execPath, [path.join(s.fixture, '.shipline', 'bin', 'stage.mjs'), 'start', '--title', 'a11y plan 8'], {
+        cwd: s.fixture,
+        env: { ...process.env, SHIPLINE_HOME: s.home, SHIPLINE_SESSION: s.chatId },
+      });
+      const task = path.join(path.dirname(path.dirname(mcp)), 'tasks', 'a11y-plan-8');
+      const commands = [
+        'printf "safe \u202egnp.exe"',
+        `curl -sS -X POST localhost:3000/api/items -H "content-type: application/json" -d '${JSON.stringify({ name: 'x'.repeat(160) })}'`,
+        ...Array.from({ length: 40 }, (_, i) => `node --test --test-name-pattern="export case ${i + 1}"`),
+      ];
+      writeFileSync(
+        path.join(task, 'test-cases.json'),
+        JSON.stringify({ version: 1, rounds: 0, cases: commands.map((command, i) => ({ id: `TC-${i + 1}`, title: 't', criterion: 'c', type: 'cli', expected: 'e', run: [{ step: 'command', command }] })) }),
+      );
+      // Commands approved before: the first two are new.
+      const manifest = path.join(task, 'manifest.json');
+      const m = JSON.parse(readFileSync(manifest, 'utf8'));
+      m.qa_commands_last = { commands: commands.slice(2), commandsHash: 'x', at: new Date().toISOString() };
+      writeFileSync(manifest, JSON.stringify(m));
+      // A session file that says the chat is large.
+      const dir = path.join(path.dirname(s.home), 'claude-config', 'projects', 'a11y-large');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, `${s.chatId}.jsonl`), `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [], usage: { input_tokens: 10, cache_read_input_tokens: 212_000 } } })}\n`);
+      // Held until the card is answered or the server stops.
+      s.call = (url) => {
+        fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-shipline-relay': s.relay.SHIPLINE_UI_RELAY_SECRET }, body: '{}' }).catch(() => {});
+      };
+      s.call(s.relay.SHIPLINE_UI_QA_COMMANDS_URL);
+      await sleep(500);
+    },
+    states: [
+      {
+        name: 'the test commands card, a long list with new ones first',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByText('2 new since your last approval').waitFor({ timeout: 15_000 });
+          await page.getByRole('button', { name: 'Run them' }).waitFor();
+        },
+      },
+      {
+        name: 'the fresh chat card at Verify',
+        phone: true,
+        async run(page, s) {
+          await go(page, s, `#/chat/${s.chatId}`);
+          if (!s.verifyAsked) {
+            s.verifyAsked = true;
+            await page.getByRole('button', { name: 'Not yet' }).click();
+            s.call(s.relay.SHIPLINE_UI_FRESH_CHAT_URL);
+          }
+          await page.getByRole('button', { name: 'Continue in a fresh chat' }).waitFor({ timeout: 15_000 });
+        },
+      },
+    ],
+  });
+  S.push({
+    name: 'plan 8 break line',
+    env: { FAKE_CLAUDE_SCRIPT: 'normal-turn', FAKE_CLAUDE_MCP_SERVERS: MCP_CONNECTED },
+    async prepare(s, api) {
+      s.chatId = (await api('POST', `/api/repos/${s.repoId}/chats`, { message: 'Add an export', inCheckout: true })).id;
+      await sleep(1000);
+    },
+    states: [
+      {
+        name: 'the line above the composer after a long break',
+        phone: true,
+        async run(page, s) {
+          await page.route(`**/chats/${s.chatId}/fresh`, (route) =>
+            route.fulfill({ json: { offer: true, tokens: 212_000, at: new Date(Date.now() - 7_200_000).toISOString(), limit: 100_000, breakMs: 3_600_000 } }),
+          );
+          await go(page, s, `#/chat/${s.chatId}`);
+          await page.getByText('This chat is large (212').waitFor({ timeout: 15_000 });
         },
       },
     ],

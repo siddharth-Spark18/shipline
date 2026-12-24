@@ -855,6 +855,134 @@ export function finishTaskFromUi(app, dir, { pr } = {}) {
   return true;
 }
 
+// ---------- the approval of QA's test commands (the card, Auto mode) ----------
+
+// The task folder `dir` as the real path inside this project's store tasks/ folder, or null (outside it, or gone). The one place a
+// path that did not come from the store itself is turned into a task folder.
+export function storeTaskDir(root, dir) {
+  if (typeof dir !== 'string' || !dir) return null;
+  const r = resolveInsideStore(root, path.resolve(dir));
+  return r && !r.missing ? r.real : null;
+}
+
+// What the approval needs from the repo's own lib.mjs (the runner of that repo checks the approval with it). Without them there is
+// no card. `session` is the Auto mode record's chat check, which only a lib that has QA_COMMANDS_FILE (4.2.0) makes.
+export function commandsLib(app) {
+  const lib = app.repo && app.repo.lib;
+  const ok =
+    lib &&
+    typeof lib.commandsApproval === 'function' &&
+    typeof lib.commandLinesOf === 'function' &&
+    typeof lib.commandsHashOf === 'function' &&
+    typeof lib.validateTestCases === 'function';
+  return ok ? { lib, sessionAware: typeof lib.QA_COMMANDS_FILE === 'string' } : null;
+}
+
+// The test commands of the task folder `dir` (checked to be inside the store): { ok: true, dir, title, manifest, cases, lines, hash }
+// or { ok: false, message }. The cases are read from test-cases.json here, never from the caller.
+export function taskCommands(app, dir) {
+  const c = commandsLib(app);
+  if (!c) return { ok: false, message: 'This project has no test commands to approve from here.' };
+  const real = storeTaskDir(app.repo.root, dir);
+  if (!real) return { ok: false, message: 'This chat has no task to run test commands for.' };
+  const manifest = readRawManifest(real);
+  if (!manifest || !isStepManifest(manifest))
+    return { ok: false, message: "This chat's task has no manifest that Shipline can read." };
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(path.join(real, TEST_CASES_FILE), 'utf8'));
+  } catch (e) {
+    return {
+      ok: false,
+      message:
+        e && e.code === 'ENOENT'
+          ? `There is no ${TEST_CASES_FILE} in the task folder yet.`
+          : `${TEST_CASES_FILE} is not valid JSON.`,
+    };
+  }
+  const r = c.lib.validateTestCases(raw, { taskDir: real });
+  if (!r.ok) return { ok: false, message: `${TEST_CASES_FILE} is invalid: ${r.error}` };
+  const lines = c.lib.commandLinesOf(r.data.cases);
+  if (!lines.length)
+    return { ok: false, message: 'No test case has a command step: there is nothing to approve.' };
+  const title = manifest.task && typeof manifest.task.title === 'string' ? manifest.task.title : '';
+  return {
+    ok: true,
+    dir: real,
+    title,
+    manifest,
+    cases: r.data.cases,
+    lines,
+    hash: c.lib.commandsHashOf(lines),
+  };
+}
+
+function readRawManifest(real) {
+  try {
+    return JSON.parse(readFileSync(path.join(real, 'manifest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+// Changes the manifest of the task folder `real` as it is on disk now: `change(manifest)` returns true to save. The read, the
+// change and the atomic write happen together. Returns true when it saved. Throws when the file can't be written.
+export function updateManifest(app, real, change) {
+  const m = readRawManifest(real);
+  if (!m || !isStepManifest(m)) return false;
+  if (!change(m)) return false;
+  const lib = app.repo.lib;
+  m.task = { ...(m.task || {}), updated: new Date().toISOString() };
+  (lib && typeof lib.writeJson === 'function' ? lib.writeJson : packagedWriteJson)(
+    path.join(real, 'manifest.json'),
+    m,
+  );
+  return true;
+}
+
+const YES = 'Yes, run them';
+const NOT_YET = 'Not yet';
+
+// Records the approval of exactly `lines` (hash `hash`) in the task folder `real`: answers.qa_commands, and for the user's own
+// approval (`via: 'app'`) the list as manifest.qa_commands_last, which only marks what is new next time. A list Auto mode let
+// through isn't kept there: the user didn't see it.
+export function recordCommandsApproval(app, real, { lines, hash, via, session }) {
+  const at = new Date().toISOString();
+  return updateManifest(app, real, (m) => {
+    m.answers = {
+      ...(m.answers && typeof m.answers === 'object' ? m.answers : {}),
+      qa_commands: { answer: YES, at, commandsHash: hash, via, session },
+    };
+    if (via === 'app') m.qa_commands_last = { commands: lines, commandsHash: hash, at };
+    return true;
+  });
+}
+
+// Replaces an approval of the test commands with "Not yet" (only when there is a "Yes" to replace), so the runner refuses the
+// commands. `only(record)` limits it to some records. Returns true when it did.
+export function revokeCommandsApproval(app, real, only = () => true) {
+  return updateManifest(app, real, (m) => {
+    const a = m.answers && m.answers.qa_commands;
+    if (!a || typeof a !== 'object' || a.answer !== YES || !only(a)) return false;
+    m.answers = { ...m.answers, qa_commands: { answer: NOT_YET, at: new Date().toISOString() } };
+    return true;
+  });
+}
+
+// The commands that are not in the list the user last approved, for the card's "New" marks: { command, isNew }, new ones first.
+export function markNewCommands(lines, manifest) {
+  const last = manifest && manifest.qa_commands_last;
+  const before = new Set(
+    last && Array.isArray(last.commands) ? last.commands.filter((x) => typeof x === 'string') : [],
+  );
+  const hasPrevious = before.size > 0;
+  const marked = lines.map((command) => ({ command, isNew: hasPrevious && !before.has(command) }));
+  return {
+    commands: [...marked.filter((x) => x.isNew), ...marked.filter((x) => !x.isNew)],
+    hasPrevious,
+  };
+}
+
 // The tasks a chat has worked on, in order: its task_dirs resolved to the GET /api/tasks Task shape, finished tasks
 // included. A folder that is gone, unreadable or outside the store is left out.
 export function chatTasks(app, taskDirs) {

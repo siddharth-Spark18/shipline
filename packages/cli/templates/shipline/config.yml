@@ -39,8 +39,9 @@ steps:
   agents:
   # The model each agent runs on: opus | sonnet | haiku | chat (the family this chat runs on). A key left out uses Shipline's default for
   # it, for Shipline's own agent (plan, plan_review, qa_write, reviewer, security_review: opus; research, debug, wireframes, build,
-  # docs: sonnet; qa_run: haiku); for your own agent, left out means the model in the agent's own file. qa_write is QA writing and
-  # reconciling the test cases, qa_run is QA running them. For example `build: opus`. A new task copies this at its start.
+  # docs, qa_match: sonnet; qa_run: haiku); for your own agent, left out means the model in the agent's own file. qa_write is QA
+  # writing the test cases, qa_match is QA matching them to the finished code, qa_run is QA running them. For example `build: opus`.
+  # A new task copies this at its start.
   models:
   # Skills (names of ~/.claude/skills or .claude/skills folders) each worker reads before it starts: worker -> names. For example
   # `build: [api-conventions]`. Workers: understand, plan (Claude's interview at Plan), planner (the Planner), build (the Builder), qa,

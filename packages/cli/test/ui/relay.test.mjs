@@ -381,7 +381,7 @@ describe('round trips through claude and the relay', () => {
       assert.deepEqual(rec.answer, { behavior: 'allow', updatedInput: { command: 'npm test' } });
       // The relay the fake started is the one in the MCP config, and it did the handshake.
       assert.equal(rec.handshake.init.result.serverInfo.name, 'shipline_ui');
-      assert.deepEqual(rec.handshake.list.result.tools.map((t) => t.name), ['approve']);
+      assert.deepEqual(rec.handshake.list.result.tools.map((t) => t.name), ['approve', 'request_test_run', 'offer_fresh_chat']);
       const toolResult = ev.events.slice(since).find(isEventType(id, 'user'));
       assert.equal(toolResult.data.notices, undefined);
     } finally {

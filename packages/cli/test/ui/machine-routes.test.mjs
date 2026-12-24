@@ -66,6 +66,7 @@ describe('machine routes', { skip: IS_WIN ? 'macOS only' : major < 22 ? 'Node 22
       wireframes: 'sonnet',
       plan_review: 'opus',
       qa_write: 'opus',
+      qa_match: 'sonnet',
       build: 'sonnet',
       docs: 'sonnet',
       qa_run: 'haiku',

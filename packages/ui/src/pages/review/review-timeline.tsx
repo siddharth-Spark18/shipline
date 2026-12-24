@@ -10,6 +10,7 @@ import { StepDot } from '@/components/stage-dots';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { STATUS_LABEL } from '@/lib/stages';
+import { stopsText } from '@/lib/stops';
 import type { LiveReviewData, StepStatus, UsageTaskDetail } from '@/lib/types';
 import { fmtCost, fmtTokens, totalTokens } from '@/lib/usage';
 import { StepTranscript } from '@/pages/usage/usage-detail-page';
@@ -135,6 +136,9 @@ function TimelineStep({
                 <AlertTriangleIcon className="size-3" aria-hidden />
                 {errors} {errors === 1 ? 'error' : 'errors'}
               </span>
+            )}
+            {stopsText(u?.stops) && (
+              <span className="text-xs text-muted-foreground">{stopsText(u?.stops)}</span>
             )}
             {/* The cost and the chevron wrap together, at the right. */}
             <span className="ml-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">

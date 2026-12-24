@@ -35,6 +35,7 @@ import {
 import { routes as diagnosticsRoutes } from './diagnostics.mjs';
 import { findAnyProject } from './find-project.mjs';
 import { createChats } from './chat.mjs';
+import { createFreshChat } from './fresh-chat.mjs';
 import { stop as stopDevServer, stopForRoot as stopDevServersIn } from './dev-server.mjs';
 import { routes as chatRoutes, worktreeNote } from './chat-routes.mjs';
 import {
@@ -421,6 +422,7 @@ export function createProjects(app) {
       ctx.log('version', { repo: repo.version, ui: INTERFACE, state: repo.state });
       ctx.prompts = createPrompts(ctx);
       ctx.chats = createChats(ctx);
+      ctx.freshChat = createFreshChat(ctx);
       ctx.tickets = createTickets(ctx);
       ctx.pr = createPr(ctx);
       ctx.prWatch = createPrWatch(ctx);

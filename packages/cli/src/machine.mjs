@@ -182,7 +182,8 @@ export function renderSystemPrompt() {
       listOf(AGENTS.map((a) => `\`shipline:${a}\``)) +
       '.\n' +
     '- If the user wants teammates to get this workflow, call commit_workflow (the `mcp__shipline_ui__commit_workflow` tool): the app shows the files, and on confirmation opens a pull request that adds the workflow to this repo.\n' +
-    "- If this project's test, lint, build, dev or QA command is missing or can't work, call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit it: the app shows them on a card, the user edits and saves them, and you carry on. Never ask the user to type commands into Settings, and never edit the project's saved commands yourself.\n"
+    "- If this project's test, lint, build, dev or QA command is missing or can't work, call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit it: the app shows them on a card, the user edits and saves them, and you carry on. Never ask the user to type commands into Settings, and never edit the project's saved commands yourself.\n" +
+    '- At Verify, QA\'s test commands are approved with request_test_run and a large chat may be offered a fresh one with offer_fresh_chat (the `mcp__shipline_ui__request_test_run` and `mcp__shipline_ui__offer_fresh_chat` tools, no arguments): the workflow tells you when to call each.\n'
   );
 }
 

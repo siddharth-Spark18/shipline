@@ -537,7 +537,9 @@ else serve(Number(process.env.PORT));
     write(a.slug, breaking);
     approve(a.slug, breaking);
     assert.notEqual(qa(a.s, ['--all']).code, 0);
-    assert.equal(alive(JSON.parse(readFileSync(envFile(a.slug), 'utf8')).pid), false);
+    // The runner kills the copy as it exits; on a busy machine the process takes a moment to go.
+    const copyPid = JSON.parse(readFileSync(envFile(a.slug), 'utf8')).pid;
+    await until(() => !alive(copyPid), 'the copy to end', 5000);
     assert.ok(!existsSync(liveOf(a.slug)));
 
     const b = task();

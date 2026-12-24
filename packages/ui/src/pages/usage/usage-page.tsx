@@ -468,6 +468,7 @@ export function UsagePage({ search }: { search: string }) {
             ) : (
               <BreakdownList
                 rows={report.rows}
+                group={report.group}
                 caption={`Usage by ${GROUP_TITLE[report.group].toLowerCase()}, the most expensive first`}
                 onDrill={onDrill}
               />

@@ -4,10 +4,16 @@
 // comments?") in the manifest of the task this session is bound to: answers.plan / qa_commands / commit / push_mode / push
 // = { answer, at }. The push mode's answer is "auto" or "ask". The test commands answer also carries `commandsHash`: the hash of
 // the command list on the "Yes, run them" option's description (what the question card showed), recorded only when it is
-// the list `stage.mjs cases --commands` printed (manifest.qa_commands_shown).
+// the list `stage.mjs cases --commands` printed (manifest.qa_commands_shown). A list too long for the option text is in
+// qa-commands.txt in the task folder: then the description must be the one `stage.mjs` printed (qa_commands_shown.text) and the
+// file's lines must still hash to the shown hash.
 // Only those exact question texts and their fixed options are recorded (the newest answer replaces an earlier one);
 // every other question is ignored. Nothing is blocked by an answer. Fails open with a visible message. Node 18+, no dependencies.
-import { FIXED_QUESTIONS, commandsHashOf, fixedQuestionByText, findRoot, isStepManifest, manifestPath, out, readManifest, readSession, readStdinJson, writeJson } from './lib.mjs';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  FIXED_QUESTIONS, QA_COMMANDS_FILE, commandsHashOf, fixedQuestionByText, findRoot, isStepManifest, manifestPath, out, readManifest, readSession, readStdinJson, writeJson,
+} from './lib.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -51,10 +57,25 @@ try {
     // The list the card showed: the description of the "Yes, run them" option, in the question the call carried.
     const q = [ti.questions, tr.questions].filter(Array.isArray).flat().find((x) => isObj(x) && x.question === ours.question);
     const opt = q && Array.isArray(q.options) ? q.options.find((o) => isObj(o) && o.label === answer) : null;
-    const lines = opt && typeof opt.description === 'string' ? opt.description.split(/\r?\n/) : [];
+    const description = opt && typeof opt.description === 'string' ? opt.description : '';
+    const info = isObj(manifest.qa_commands_shown) ? manifest.qa_commands_shown : {};
+    let lines = description.split(/\r?\n/);
+    let fileOk = true;
+    if (info.file) {
+      // The long form: the description is a fixed sentence, the commands are in the file, which must be unchanged.
+      fileOk = false;
+      try {
+        if (info.file === QA_COMMANDS_FILE && typeof info.text === 'string' && description === info.text) {
+          lines = readFileSync(path.resolve(root, state.task_dir, QA_COMMANDS_FILE), 'utf8').split(/\r?\n/);
+          fileOk = true;
+        }
+      } catch {
+        fileOk = false;
+      }
+    }
     const hash = commandsHashOf(lines);
-    const shown = isObj(manifest.qa_commands_shown) ? manifest.qa_commands_shown.commandsHash : null;
-    if (!lines.some((l) => l.trim()) || hash !== shown) {
+    const shown = info.commandsHash || null;
+    if (!fileOk || !lines.some((l) => l.trim()) || hash !== shown) {
       out({ systemMessage: "Shipline: the command list on the question doesn't match the cases, so your answer isn't recorded.", hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: "The command list on the question doesn't match the cases: run `stage.mjs cases --commands` again and ask with the list it prints." } });
       process.exit(0);
     }

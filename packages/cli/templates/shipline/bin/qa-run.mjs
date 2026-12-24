@@ -914,7 +914,9 @@ async function main() {
   liveInit();
   startWatching();
 
-  const approval = commandsApproval(manifest, snapshot);
+  // An approval by Auto mode holds only in the app chat it was made for: the session comes from the environment of this process
+  // (the chat's own), never from --session, which another chat could pass.
+  const approval = commandsApproval(manifest, snapshot, { session: process.env.SHIPLINE_SESSION || null, uiChat: process.env.SHIPLINE_UI_CHAT === '1' });
   const ctx = makeMatchCtx(root, root, cfg);
   const benv = browserEnv();
   // The address of the app QA uses, found once: the QA copy when commands.qa is set (never Preview then), else Preview's.

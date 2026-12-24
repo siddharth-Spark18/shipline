@@ -178,6 +178,7 @@ function WorkerCard({
   const defaults = data?.modelDefaults;
   const modelLabels: Record<string, string> = {
     qa_write: 'Model for writing test cases',
+    qa_match: 'Model for matching them to the code',
     qa_run: 'Model for running test cases',
   };
   const defaultLabel = (key: ModelKey) => {

@@ -2,11 +2,12 @@
 // Node 20+, no dependencies.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createAgents } from './agents.mjs';
 import {
   attachedBlock,
+  chatAttachmentsDir,
   describePending,
   ensureChatDir,
   inlineDocuments,
@@ -170,6 +171,21 @@ function groupAlive(pgid) {
   } catch (e) {
     return Boolean(e && e.code === 'EPERM');
   }
+}
+
+// The attachment folders (that still exist) of the chats a chat continues, nearest first, following `continued_from`.
+function earlierChatDirs(rootDir, from) {
+  const dirs = [];
+  const seen = new Set();
+  let id = from;
+  while (id && !seen.has(id) && seen.size < 10) {
+    seen.add(id);
+    const dir = chatAttachmentsDir(id);
+    if (existsSync(dir)) dirs.push(dir);
+    const entry = getChat(rootDir, id);
+    id = entry && entry.continued_from;
+  }
+  return dirs;
 }
 
 export function createChats(app) {
@@ -434,6 +450,7 @@ export function createChats(app) {
       // A failed turn is an Auto review checkpoint (a usage limit is not: the review would hit the same limit).
       if (event.is_error === true && !isUsageLimit(event) && app.onChatError) app.onChatError(chat);
       const now = new Date().toISOString();
+      chat.turnEndedAt = now;
       updateChat(root, chat.id, { last_active: now, last_turn_at: now });
     }
     if (!KNOWN_TYPES.has(event.type)) {
@@ -450,7 +467,7 @@ export function createChats(app) {
     emitChat(chat, payload, changes);
     if (isResult(event)) {
       settleAsk(chat.id, event);
-      afterTurn(chat);
+      afterTurn(chat, event.is_error === true);
     }
   }
 
@@ -548,6 +565,21 @@ export function createChats(app) {
     if (changed) emitControls(chat);
   }
 
+  // The mode Claude Code itself reported (init, status) or accepted (a change the user made): never the pick the chat started
+  // with. Auto mode's approval of QA's commands holds only while this is `auto`, so any other mode takes it back at once.
+  function observeMode(chat, mode) {
+    if (typeof mode !== 'string' || !mode) return;
+    chat.observedMode = mode;
+    if (mode !== 'auto') revokeAutoApproval(chat);
+  }
+
+  // Replaces an Auto mode approval of this chat's session, in the task it works on and any it worked on, by "Not yet".
+  function revokeAutoApproval(chat) {
+    const entry = getChat(root, chat.id);
+    const dirs = [...(entry ? entry.task_dirs : []), chat.taskDir].filter(Boolean);
+    if (dirs.length) app.prompts.revokeAutoApprovals(chat.id, dirs);
+  }
+
   function onInit(chat, event) {
     if (Array.isArray(event.mcp_servers))
       latestInit = { at: Date.now(), mcpServers: event.mcp_servers };
@@ -567,6 +599,8 @@ export function createChats(app) {
         persistControls(chat);
       }
     }
+    if (typeof event.permissionMode === 'string')
+      observeMode(chat, modeFromControl(event.permissionMode));
     setObserved(chat, {
       model: typeof event.model === 'string' ? modelValue(chat, event.model) : null,
       permissionMode:
@@ -579,8 +613,21 @@ export function createChats(app) {
     if (typeof event.permissionMode === 'string') {
       // Newer than the initialize answer, which can be handled after it when both arrive in one chunk.
       chat.sawStatusMode = true;
+      observeMode(chat, modeFromControl(event.permissionMode));
       setObserved(chat, { permissionMode: modeFromControl(event.permissionMode) });
     }
+  }
+
+  // The chat's size after its last turn on its sessions.json entry: { tokens, at }, so it survives a restart and is right after
+  // /compact. `at` is when the turn ended, not when this reading came (the offer after a break counts from it).
+  function saveContext(chat) {
+    const entry = getChat(root, chat.id);
+    const at =
+      chat.turnEndedAt ||
+      (entry && entry.context && entry.context.at) ||
+      (entry && entry.last_turn_at) ||
+      new Date().toISOString();
+    updateChat(root, chat.id, { context: { tokens: chat.context.totalTokens, at } });
   }
 
   // get_context_usage -> SSE `context`. Never while a turn runs; the next result asks again.
@@ -589,6 +636,7 @@ export function createChats(app) {
     try {
       chat.context = pickContext(await sendControl(chat, requests.getContextUsage()));
       emit({ chatId: chat.id, kind: 'context', context: chat.context });
+      saveContext(chat);
     } catch (e) {
       log('control-failed', {
         chatId: chat.id,
@@ -615,7 +663,10 @@ export function createChats(app) {
         }
       }
       // A system/status already reported the mode: that is newer than this start-up answer.
-      if (!chat.sawStatusMode) setObserved(chat, { permissionMode });
+      if (!chat.sawStatusMode) {
+        observeMode(chat, permissionMode);
+        setObserved(chat, { permissionMode });
+      }
     } else
       log('control-failed', {
         chatId: chat.id,
@@ -645,6 +696,7 @@ export function createChats(app) {
   async function applyControl(chat, key, value) {
     try {
       await sendControl(chat, request[key](value));
+      if (key === 'permissionMode') observeMode(chat, value);
       chat.controls[key] = value;
       chat.picked[key] = value;
       chat.note = null; // a change the user made answers the note
@@ -674,7 +726,7 @@ export function createChats(app) {
   }
 
   // After a turn's result: send what was picked during the turn, then read the context.
-  async function afterTurn(chat) {
+  async function afterTurn(chat, failed = false) {
     if (chat.done || chat.stopping) return;
     const changes = chat.pending;
     chat.pending = {};
@@ -684,6 +736,15 @@ export function createChats(app) {
     }
     sendQueued(chat);
     refreshContext(chat); // returns at once when the queued message started a turn
+    // The handover turn the user asked for at Verify has ended: continue in a fresh chat. A message queued meanwhile has started a
+    // turn here first (the switch waits for that one); a turn that failed cancels it.
+    if (chat.freshPending) {
+      if (failed) chat.freshPending = false;
+      else if (!chat.busy && !queues.has(chat.id)) {
+        chat.freshPending = false;
+        app.freshChat.switchAfterHandover(chat.id);
+      }
+    }
   }
 
   // The message typed ahead goes out when the turn is over (also after an interrupt), unless the chat is mid-change
@@ -815,6 +876,7 @@ export function createChats(app) {
     controls: startControls,
     claudeVersion,
     sendQueued: withQueue,
+    continuedFrom = null,
   }) {
     if (active)
       throw new HttpError(409, 'chat-active', 'A chat is already active here.', {
@@ -854,6 +916,9 @@ export function createChats(app) {
       pending: {}, // picked during a turn, sent after its result
       models: [],
       context: null,
+      observedMode: null, // the mode Claude Code reported; null until it did
+      turnEndedAt: null,
+      freshPending: false, // the user accepted a fresh chat at Verify: switch when the handover turn ends
       trustSent: false,
       taskDir: null,
       stateWatch: null,
@@ -892,7 +957,11 @@ export function createChats(app) {
         controls: chat.picked,
         machine: app.machineFlags ? app.machineFlags(id) : null,
         // The chat's attachments folder, made now so a file added later to a running chat can be read.
-        addDirs: [ensureChatDir(id)],
+        // The folders of the chats this one continues, so their attachments stay readable.
+        addDirs: [
+          ensureChatDir(id),
+          ...earlierChatDirs(root, resume ? entry && entry.continued_from : continuedFrom),
+        ],
       });
       // SHIPLINE_UI_CHAT: the session-start hook doesn't bind a UI chat to the branch's open task on its own; the chat
       // gets a task when it starts or resumes one (the Resume button asks for that).
@@ -947,10 +1016,15 @@ export function createChats(app) {
         status: 'active',
         // Set when this context is a chat worktree: the shared session list tells its chats apart by it.
         ...(app.worktreeOf ? { worktree_id: app.id } : {}),
+        // Set when this chat continues another in a fresh chat (fresh-chat.mjs).
+        ...(continuedFrom ? { continued_from: continuedFrom } : {}),
         ...(Object.keys(chat.picked).length ? { controls: { ...chat.picked } } : {}),
       });
     const known = getChat(root, id);
     if (known && known.task_dir) chat.taskDir = known.task_dir;
+    // Auto mode's approval is the chat's, for as long as Claude Code reports Auto: one that starts or continues in another mode
+    // holds none (a chat that starts in Auto reports it at init).
+    if (chat.picked.permissionMode !== 'auto') revokeAutoApproval(chat);
 
     child.stdin.on('error', (e) => log('stdin-error', { chatId: id, message: e && e.message }));
     child.stdout.setEncoding('utf8');
@@ -1053,6 +1127,35 @@ export function createChats(app) {
       if (errorUnseen.delete(id)) changed();
     },
 
+    // The permission mode Claude Code reported for the running chat ('auto', 'manual', ...), or null when it hasn't (or the chat
+    // isn't running here). Never the pick the chat started with.
+    observedMode(id) {
+      const chat = state(id);
+      return chat && !chat.done && !chat.stopping ? chat.observedMode : null;
+    },
+
+    // The user said yes to a fresh chat at Verify: the switch is made when the running turn (Claude writing the handover note)
+    // ends. false when the chat isn't running.
+    armFresh(id) {
+      const chat = state(id);
+      if (!chat || chat.done || chat.stopping) return false;
+      chat.freshPending = true;
+      return true;
+    },
+
+    // What fresh-chat.mjs needs to know of a chat before it switches: { busy, applying, queued, controls } or null when the chat
+    // isn't running here.
+    idleInfo(id) {
+      const chat = state(id);
+      if (!chat || chat.done || chat.stopping) return null;
+      return {
+        busy: chat.busy,
+        applying: chat.applying > 0,
+        queued: queues.has(id),
+        controls: pickKeys(chat.controls),
+      };
+    },
+
     // { mcpServers, slashCommands, terminalSlashCommands } from the chat's last system/init, or null.
     initInfo: (id) => inits.get(id) || null,
 
@@ -1131,7 +1234,7 @@ export function createChats(app) {
     // New chat; the UI makes the session uuid.
     // `id` (a uuid) and `title` are given for a worktree chat, whose message starts with a note.
     // `files` are upload ids (checked by the route), `controls` the picks of the New chat screen (validated by the route).
-    start({ message, images, files, controls, claudeVersion, id, title }) {
+    start({ message, images, files, controls, claudeVersion, id, title, continuedFrom }) {
       return begin({
         id: id || crypto.randomUUID(),
         resume: false,
@@ -1141,6 +1244,7 @@ export function createChats(app) {
         files,
         controls,
         claudeVersion,
+        continuedFrom,
       });
     },
 
@@ -1312,6 +1416,7 @@ export function createChats(app) {
       if (!chat || chat.stopping || chat.done || !chat.busy)
         throw new HttpError(409, 'not-busy', 'Claude is not working on a turn.');
       app.prompts.denyAll(chat.id);
+      chat.freshPending = false; // an interrupted handover turn doesn't switch chats
       try {
         await sendControl(chat, requests.interrupt());
       } catch (e) {

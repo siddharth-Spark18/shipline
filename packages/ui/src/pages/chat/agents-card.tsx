@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { cn } from '@/lib/cn';
+import { agentName } from '@/lib/flow';
 import { CheckIcon, ChevronRightIcon, CircleXIcon, SquareIcon } from 'lucide-react';
 import type { AgentState, ChatAgent } from '@/lib/types';
 import { AgentSteps } from '@/pages/chat/agent-steps';
@@ -142,7 +143,7 @@ export function AgentRow({ row, chatId }: { row: AgentRowData; chatId: string })
     <>
       <span className="flex min-w-0 items-center gap-2">
         <StateIcon state={row.state} />
-        <span className="font-medium">{row.type}</span>
+        <span className="font-medium">{agentName(row.type)}</span>
         <span className="min-w-0 flex-1 truncate text-muted-foreground">{row.description}</span>
       </span>
       <span className="flex min-w-0 items-center gap-2 pl-5.5 text-xs text-muted-foreground">

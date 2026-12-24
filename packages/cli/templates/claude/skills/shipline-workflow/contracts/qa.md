@@ -13,7 +13,7 @@ Read the plan, `brief.md` (the acceptance criteria), the wireframes if any, and 
 - A case is data, never code. The steps are a closed set, each `{ "step": "<name>", ... }`: `goto` (`path`, starts with `/`), `click` (`target`), `fill` (`target`, `value`), `press` (`key`), `select` (`target`, `value`), `expectText` (`text`, optional `target`), `expectVisible` / `expectHidden` (`target`), `expectUrl` (`path`), `wait` (`ms`, at most 10000), `shot` (`caption`) for a ui case (its first step is `goto`); `command` (`command`, one shell line; optional `expectExit`, `expectOutput` (a substring or `/regex/`), `timeout` in seconds) for an api, cli or unit case. A `target` is one of `{ "role": "button", "name": "Export" }`, `{ "label": "Email" }`, `{ "text": "..." }`, `{ "testId": "..." }`; no CSS or XPath. An api case is a `command` (for example `curl -sS "$SHIPLINE_QA_URL/api/items"`); a unit case is a `command` that runs the specific test. Use `$SHIPLINE_QA_URL` in api cases instead of a fixed address: it is the address of the copy of the app QA runs, or of the app in Preview when there is no QA command. Never write Preview's own address in a case. The QA command isolates only the app QA opens, not the command cases: a command case that would read or write the user's own data gets its own folder inside the command (for example `HOME="$(mktemp -d)" npm test`).
 - Add a `shot` step after the steps that matter, so the developer sees what the page looked like.
 
-## Mode: reconcile (at Verify, before the run, in the foreground)
+## Mode: match (at Verify, before the run, in the foreground)
 
 Now that code exists, read the diff and the untracked files. You may change only each case's `target`s, `goto` and `expectUrl` paths, and the test name inside a `unit` command, never `expected`, `criterion` or what a step checks. List each change in the file's `adjusted` array (`{ "id", "field", "from", "to" }`), then run `stage.mjs cases`. A criterion the built code doesn't meet stays as written: it is a failure to report, not a case to rewrite.
 
@@ -21,7 +21,7 @@ Then write the manual test plan to `manual-test-plan.md` in the task folder: a s
 
 In a fix round the main conversation asks for this mode again only when the fix changed UI text, routes or test names. Otherwise a round only runs.
 
-## Mode: run cases (at Verify, after reconcile)
+## Mode: run cases (at Verify, after match)
 
 This mode only runs cases and reports what was recorded: it makes no judgement of its own. The main conversation gives you either "all cases" or a list of case ids (in a fix round it chose them, by the rule: the failed cases, the cases whose `area` overlaps the files the fix changed, and every case with no `area`).
 

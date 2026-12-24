@@ -30,8 +30,8 @@ import path from 'node:path';
 import {
   FIXED_QUESTIONS, DEFAULT_STEP_GUIDANCE, NO_GUIDANCE_TEXT, AGENT_DEFAULTS, CHAT_AGENT, CONTRACT_FILES, MODEL_DEFAULTS, MODEL_VALUES, RETIRED_STEPS, TASK_TYPES, MANIFEST_VERSION,
   claudeConfigDir, effectiveModel, isSkillName, machineDir, resolveFlow, taskStep,
-  TEST_CASES_FILE, TEST_CASES_MD, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
-  PR_LOG_LINES, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
+  TEST_CASES_FILE, TEST_CASES_MD, QA_COMMANDS_FILE, QA_COMMANDS_TEXT_MAX, validateTestCases, renderTestCasesMd, commandLinesOf, commandsHashOf,
+  PR_LOG_LINES, PR_REPLY_MARKER, PR_THREADS_QUERY, PR_VIEW_FIELDS, countNewFeedback, describeNewFeedback, limitFeedback, newPrFeedback,
   normalizePrFeedback, recordSeen, runGhSync, trimFailedLog,
   findRoot, isMachineMode, loadConfig, readManifest, manifestPath, readSession, statePath, tasksDir, writeJson, slugify,
   fingerprint, scopeOf, scopeText, listOpenTasks, listAllTasks, currentBranch, bindSession, writeOwner,
@@ -140,6 +140,14 @@ function save(taskDir, manifest) {
   writeJson(manifestPath(root, taskDir), manifest);
 }
 
+// Saves only manifest.checks into the manifest as it is on disk now: `check` runs for minutes, and an answer given meanwhile (the
+// test commands' approval) must not be undone by the copy it loaded before.
+function saveChecks(taskDir, manifest) {
+  const fresh = load(taskDir);
+  fresh.checks = manifest.checks;
+  save(taskDir, fresh);
+}
+
 function bind(taskDir) {
   if (!sessionId) die('no session id. Pass --session <id> or set SHIPLINE_SESSION.');
   bindSession(root, sessionId, taskDir);
@@ -187,6 +195,12 @@ function ticketKey(raw) {
 
 // ---------- what each step prints ----------
 
+const UI_CHAT = process.env.SHIPLINE_UI_CHAT === '1';
+const TEST_RUN_TOOL = 'mcp__shipline_ui__request_test_run';
+const FRESH_CHAT_TOOL = 'mcp__shipline_ui__offer_fresh_chat';
+// What an app chat reads instead of the test-commands question: the card first, the question only as a fallback.
+const TEST_RUN_LINE = `Test commands (only when a case has command steps): after matching the cases to the code, call \`${TEST_RUN_TOOL}\`. Only if that tool isn't available or is refused, run \`stage.mjs cases --commands\` and ask its question.`;
+
 function questionText(q) {
   const lines = [
     'Ask the developer this with the AskUserQuestion tool, exactly as written (do not change the wording):',
@@ -195,7 +209,7 @@ function questionText(q) {
     `  options: ${q.options.map((o) => `"${o}"`).join(' and ')}`,
   ];
   if (q.question === FIXED_QUESTIONS.qa_commands.question)
-    lines.push(`  The description of "${q.options[0]}" is the command list that \`stage.mjs cases --commands\` printed, exactly, one command per line.`);
+    lines.push(`  The description of "${q.options[0]}" is the text that \`stage.mjs cases --commands\` printed between its two lines: the command list, or the sentence that names the file.`);
   return lines.join('\n');
 }
 
@@ -205,7 +219,7 @@ const questionsFor = (stepId) => Object.entries(FIXED_QUESTIONS).filter(([, q]) 
 // What each question is for, in the step's output.
 const QUESTION_LABEL = {
   plan: 'Plan approval (skip it for a small change)',
-  qa_commands: 'Test commands (only when a case has command steps: run `stage.mjs cases --commands` first; ask again if the commands change)',
+  qa_commands: 'Test commands (only when a case has command steps, after matching the cases to the code: run `stage.mjs cases --commands` first; ask again if the commands change)',
   commit: 'Commit',
   push_mode: 'Push mode (ask once, before the first fix of a follow-up)',
   push: 'Push (ask after the fixes pass `check`; ask again each fix round)',
@@ -345,7 +359,7 @@ function modelText(m) {
 
 // One agent line: `label: <agent> ...`. role: the flow's role (for the default agent and the contract); value: the configured
 // agent (undefined: Shipline's default); custom: a custom step's agent (no default, no contract, no default model: `model` is its
-// own choice); key: the MODEL_KEYS entry of this use (QA has two); models: the task's explicit choices (manifest.models); skills:
+// own choice); key: the MODEL_KEYS entry of this use (QA has three); models: the task's explicit choices (manifest.models); skills:
 // the SKILL.md paths of this worker (installed ones only). `chat` as the agent: Claude does it in the chat (its skills are on the
 // Claude line, not here).
 function agentLine(role, label, value, { custom = false, key = null, models = null, model = null, skills = [] } = {}) {
@@ -410,7 +424,7 @@ function agentsBlock(step, manifest) {
     add(line('build', 'Build', A.build, 'build'));
     add(line('docs', 'Docs (only when the change affects something documented: after the builder returns, before Verify)', A.docs, 'docs'));
   } else if (step.id === 'verify') {
-    add(line('qa', 'QA, first reconciling the test cases with the finished code (foreground)', A.qa, 'qa_write'));
+    add(line('qa', 'QA, first matching the test cases to the finished code (foreground)', A.qa, 'qa_match'));
     add(line('qa', 'QA, then running the test cases', A.qa, 'qa_run'));
     add(line('reviewer', 'Code review', A.reviewer, 'reviewer'));
     if (on('security_review')) add(line('security_review', 'Security review', P.security_review.agent, 'security_review'));
@@ -484,7 +498,7 @@ function devLine(stepId) {
   return d ? `Dev app running at ${d.url} (started from Shipline); check the UI there` : null;
 }
 
-function describeCurrent(taskDir, manifest) {
+function describeCurrent(taskDir, manifest, { enteredStep = false } = {}) {
   const cur = currentStep(manifest);
   if (!cur || manifest.complete) return 'All steps are done. The task is complete.';
   const step = taskStep(manifest, cur.id);
@@ -507,7 +521,12 @@ function describeCurrent(taskDir, manifest) {
   if (Array.isArray(cfg.skills) && cfg.skills.length) lines.push('', `Repo skills you can use: ${cfg.skills.join(', ')}`);
   if (step.mode === 'ask') lines.push('', askText(step, manifest));
   for (const t of passText(step.id, manifest)) lines.push('', t);
-  for (const [kind, q] of questionsFor(step.id)) lines.push('', `${QUESTION_LABEL[kind]}: ${questionText(q)}`);
+  // In an app chat the test commands are approved on a card (or by Auto mode), so the question isn't printed there.
+  for (const [kind, q] of questionsFor(step.id)) {
+    if (kind === 'qa_commands' && UI_CHAT) lines.push('', TEST_RUN_LINE);
+    else lines.push('', `${QUESTION_LABEL[kind]}: ${questionText(q)}`);
+  }
+  if (step.id === 'verify' && enteredStep && UI_CHAT) lines.push('', `Before anything else at this step, call \`${FRESH_CHAT_TOOL}\` once, if it is available.`);
   if (step.id === 'followup') lines.push('', 'What is new on the PR: `node .shipline/bin/stage.mjs pr-feedback` (`--all` for everything still open).');
   if (step.id === 'pr' && existsSync(path.join(taskDir, 'accepted-risks.md')))
     lines.push('', "Accepted security findings are in accepted-risks.md. Don't mention them in commits or the pull request unless the developer asks.");
@@ -529,7 +548,10 @@ function answerLines(manifest) {
   const a = manifest.answers || {};
   const text = (rec, yes, label) => (rec ? `${rec.answer === yes ? label : 'Not yet'} (${rec.at})` : 'not asked yet');
   const lines = [`Plan approved by you: ${text(a.plan, FIXED_QUESTIONS.plan.options[0], 'yes')}`, `Commit approved: ${text(a.commit, FIXED_QUESTIONS.commit.options[0], 'yes')}`];
-  if (a.qa_commands) lines.push(`Test commands approved: ${text(a.qa_commands, FIXED_QUESTIONS.qa_commands.options[0], 'yes')}`);
+  if (a.qa_commands) {
+    const yes = a.qa_commands.answer === FIXED_QUESTIONS.qa_commands.options[0];
+    lines.push(`Test commands approved: ${yes && a.qa_commands.via === 'auto-mode' ? `not asked (Auto mode) (${a.qa_commands.at})` : text(a.qa_commands, FIXED_QUESTIONS.qa_commands.options[0], 'yes')}`);
+  }
   // The follow-up's two answers, once there is one.
   if (a.push_mode) lines.push(`Push mode: ${a.push_mode.answer === 'auto' ? 'push as I go' : 'ask before each push'} (${a.push_mode.at})`);
   if (a.push) lines.push(`Push approved: ${text(a.push, FIXED_QUESTIONS.push.options[0], 'yes')}`);
@@ -561,7 +583,10 @@ function shortStatus(taskDir, manifest) {
   }
   const dev = devLine(step.id);
   if (dev) lines.push(dev);
-  for (const [, q] of questionsFor(cur.id)) lines.push(`Fixed question to ask: "${q.question}" (options: ${q.options.map((o) => `"${o}"`).join(', ')})`);
+  for (const [kind, q] of questionsFor(cur.id)) {
+    if (kind === 'qa_commands' && UI_CHAT) lines.push(TEST_RUN_LINE);
+    else lines.push(`Fixed question to ask: "${q.question}" (options: ${q.options.map((o) => `"${o}"`).join(', ')})`);
+  }
   lines.push('(--verbose adds the step guidance and full paths)');
   return lines.join('\n');
 }
@@ -667,8 +692,11 @@ function prFeedbackText(fb, shown, more, logs, all) {
   if (shown.reviews.length) lines.push('', 'Reviews requesting changes:', ...shown.reviews.map((r) => `  [review ${r.id}] ${who(r)}: ${oneLine(r.body) || '(no text)'}`));
   if (shown.threads.length) {
     lines.push('', 'Unresolved review threads:');
-    for (const t of shown.threads)
+    for (const t of shown.threads) {
       lines.push(`  [thread ${t.id}] ${t.path}${t.line ? `:${t.line}` : ''} ${who(t)}${t.replyTo !== null ? `, reply to comment ${t.replyTo}` : ''}${t.replies ? `, ${t.replies} ${t.replies === 1 ? 'reply' : 'replies'}` : ''}: ${oneLine(t.body)}`);
+      // The comments to read besides the first one: every reply of a thread shown the first time, the new ones of a seen thread.
+      for (const c of t.fresh || []) lines.push(`      ${who(c)}${c.claude ? ', your earlier reply' : ''}: ${oneLine(c.body)}`);
+    }
   }
   if (shown.comments.length) lines.push('', 'Comments:', ...shown.comments.map((c) => `  [comment ${c.id}] ${who(c)}: ${oneLine(c.body)}`));
   if (shown.failing.length) {
@@ -685,7 +713,7 @@ function prFeedbackText(fb, shown, more, logs, all) {
   if (shown.threads.length || shown.comments.length)
     lines.push(
       '',
-      'To reply: a thread with `gh api repos/{owner}/{repo}/pulls/' + fb.number + '/comments/<comment id>/replies -f body="..."`, a general comment with `gh api repos/{owner}/{repo}/issues/' + fb.number + '/comments -f body="..."`.',
+      `To reply: a thread with \`gh api repos/{owner}/{repo}/pulls/${fb.number}/comments/<comment id>/replies -f body="<your reply> ${PR_REPLY_MARKER}"\`, a general comment with \`gh api repos/{owner}/{repo}/issues/${fb.number}/comments -f body="<your reply> ${PR_REPLY_MARKER}"\`. Keep the marker at the very end of every reply (GitHub doesn't show it; Shipline uses it to tell your replies from the developer's own comments).`,
       'Never resolve threads, approve or merge the PR.',
     );
   return lines.join('\n');
@@ -949,7 +977,7 @@ switch (cmd) {
     if (!r.ok) die(r.message);
     logEvent(manifest, 'step', id);
     save(taskDir, manifest);
-    console.log(`${retiredNote ? `${retiredNote} ` : ''}${r.reopened ? 'Reopened the task at' : 'Now at'} ${taskStep(manifest, id).name}.\n\n${describeCurrent(taskDir, manifest)}`);
+    console.log(`${retiredNote ? `${retiredNote} ` : ''}${r.reopened ? 'Reopened the task at' : 'Now at'} ${taskStep(manifest, id).name}.\n\n${describeCurrent(taskDir, manifest, { enteredStep: true })}`);
     break;
   }
 
@@ -1033,7 +1061,7 @@ switch (cmd) {
     if (!commands.length) {
       manifest.checks = { fingerprint: fingerprint(root), ran_at: now(), results: [] };
       recordScope(taskDir, manifest);
-      save(taskDir, manifest);
+      saveChecks(taskDir, manifest);
       console.log('No test, lint or build commands are configured in .shipline/config.yml.');
       if (isMachineMode()) console.log('In the Shipline app: call propose_commands (the `mcp__shipline_ui__propose_commands` tool) with the commands that fit this project. The user saves them on a card; do not ask them to type commands into Settings.');
       printScope(taskDir, manifest, manifest.checks.scope);
@@ -1049,7 +1077,7 @@ switch (cmd) {
     const post = afterRun(fp);
     manifest.checks = { fingerprint: post.fp, ran_at: now(), results };
     recordScope(taskDir, manifest);
-    save(taskDir, manifest);
+    saveChecks(taskDir, manifest);
     const failed = results.filter((r) => r.exit !== 0);
     console.log(`\n${checksLine(results)}`);
     printScope(taskDir, manifest, manifest.checks.scope);
@@ -1078,15 +1106,28 @@ switch (cmd) {
         console.log('No case has a command step: there is nothing to approve. Skip the "Run the test commands listed above?" question.');
         break;
       }
-      manifest.qa_commands_shown = { commandsHash: commandsHashOf(lines), at: now() };
+      // The option's description holds the list itself, up to QA_COMMANDS_TEXT_MAX characters (a question refuses more). A longer
+      // list goes to a file in the task folder and the description names it; record-answer.mjs checks both.
+      const shown = { commandsHash: commandsHashOf(lines), at: now() };
+      const listText = lines.join('\n');
+      const listFile = path.join(taskDir, QA_COMMANDS_FILE);
+      let description = listText;
+      if (listText.length > QA_COMMANDS_TEXT_MAX) {
+        writeFileSync(listFile, `${listText}\n`);
+        description = `${lines.length} commands, listed in ${path.resolve(listFile)}`;
+        shown.file = QA_COMMANDS_FILE;
+        shown.text = description;
+      } else rmSync(listFile, { force: true });
+      manifest.qa_commands_shown = shown;
       save(taskDir, manifest);
       console.log(
         [
+          ...(UI_CHAT ? [`Call \`${TEST_RUN_TOOL}\`. Only if it isn't available or is refused, ask the question below.`, ''] : []),
           `${lines.length} test ${lines.length === 1 ? 'command' : 'commands'} QA will run (each is still checked against the guardrails):`,
           '',
-          '--- command list: use it, exactly, as the description of the option "Yes, run them" ---',
-          ...lines,
-          '--- end of the command list ---',
+          shown.file ? `--- the commands are in ${path.resolve(listFile)}, one per line: use the line below, exactly, as the description of the option "Yes, run them" ---` : '--- command list: use it, exactly, as the description of the option "Yes, run them" ---',
+          description,
+          '--- end ---',
           '',
           questionText(FIXED_QUESTIONS.qa_commands),
         ].join('\n'),

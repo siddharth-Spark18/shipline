@@ -14,6 +14,7 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/cn';
+import { agentName } from '@/lib/flow';
 import { DiffCounts } from '@/components/changes-view';
 import { itemKey, type PanelItem } from '@/lib/review-panel';
 import type { AgentState, BackgroundState, BackgroundTask, ChatAgent, DiffStat } from '@/lib/types';
@@ -315,7 +316,7 @@ export function OverviewList({
                     <StateMark state={a.state} />
                   </span>
                   <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">
-                    <span className="font-medium">{a.type}</span>{' '}
+                    <span className="font-medium">{agentName(a.type)}</span>{' '}
                     <span className="text-muted-foreground">{a.description}</span>
                   </span>
                 </span>

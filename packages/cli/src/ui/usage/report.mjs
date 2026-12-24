@@ -234,6 +234,7 @@ const newAcc = () => ({
   unknown: new Set(),
   runs: new Set(),
   errors: 0,
+  stops: { guardrail: 0, unanswered: 0, declined: 0, interrupted: 0 },
   est: 0,
   description: '',
   tool: null,
@@ -246,9 +247,16 @@ function addRequest(acc, r) {
   acc.toolCalls += r.k;
 }
 
+// A failed tool call (`e` holds why: tool-stops.mjs): an error, or a stop of one of the other kinds, counted apart.
+function countFailure(acc, t) {
+  if (!t.e) return;
+  if (Object.hasOwn(acc.stops, t.e)) acc.stops[t.e] += 1;
+  else acc.errors += 1;
+}
+
 function addToolCall(acc, t) {
   acc.toolCalls += 1;
-  if (t.e) acc.errors += 1;
+  countFailure(acc, t);
   acc.est += t.z || 0;
   const r = t.req;
   if (!r) return;
@@ -361,7 +369,8 @@ export function previousWindow(range, now) {
 
 // explore(prep, { range, group, filters, now }) -> { range, group, filters, totals, previous, trend, rows }.
 //   rows    one per group, most expensive first: { key, label, context?, repoId?, slug?, sessionId?, totals, toolCalls,
-//           requests, runs? (agent), errors? and estResultTokens? (tool, target), drill, open }
+//           requests, runs? (agent), errors?, stops? ({ guardrail, unanswered, declined, interrupted }: failed calls that
+//           aren't errors) and estResultTokens? (tool, target), drill, open }
 //   previous the totals of the window just before the range (previousWindow), over the same filters and unit; null for `all`
 //   trend   [{ date, ...totals }] for every day of the range (for `all`, from the first day with usage)
 // Grouping by tool or target (or filtering by either) counts tool calls: a request that made k calls gives each 1/k of its
@@ -405,7 +414,7 @@ export function explore(
     for (const t of tools) {
       if (!t.e) continue;
       const slot = groups.get(groupOf(g, t, prep).key);
-      if (slot) slot.acc.errors += 1;
+      if (slot) countFailure(slot.acc, t);
     }
 
   const out = [...groups.values()].map(({ info, acc }) => {
@@ -422,8 +431,10 @@ export function explore(
       toolCalls: acc.toolCalls,
       requests: totals.requests,
       ...(g === 'agent' ? { runs: acc.runs.size } : {}),
-      ...(g === 'tool' || g === 'target' ? { errors: acc.errors, estResultTokens: acc.est } : {}),
-      ...(g === 'step' ? { errors: acc.errors } : {}),
+      ...(g === 'tool' || g === 'target'
+        ? { errors: acc.errors, stops: { ...acc.stops }, estResultTokens: acc.est }
+        : {}),
+      ...(g === 'step' ? { errors: acc.errors, stops: { ...acc.stops } } : {}),
       drill: drillOf(g, info, f),
       open: openOf(g, info),
     };
@@ -510,6 +521,7 @@ export function taskSummary(prep, repoId, slug, { chatIdOf } = {}) {
         totals: r.totals,
         entryCount: r.requests + r.toolCalls,
         errors: r.errors,
+        stops: r.stops,
       }))
       .sort((a, b) => stepRank(a.step, task.stepOrder) - stepRank(b.step, task.stepOrder)),
   };
@@ -544,6 +556,8 @@ const csvCell = (v) => {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
+const stopTotal = (stops) => Object.values(stops || {}).reduce((n, v) => n + (Number(v) || 0), 0);
+
 // The CSV of one view: exactly its rows and columns (the grouping, the range, the filters). `report` is explore()'s result.
 export function csvOf(report) {
   const g = report.group;
@@ -551,7 +565,7 @@ export function csvOf(report) {
     g === 'agent'
       ? ['runs']
       : g === 'tool' || g === 'target'
-        ? ['errors', 'est_result_tokens']
+        ? ['errors', 'est_result_tokens', 'stops']
         : [];
   const lines = [
     [
@@ -587,7 +601,7 @@ export function csvOf(report) {
         ...(g === 'agent'
           ? [r.runs]
           : g === 'tool' || g === 'target'
-            ? [r.errors, r.estResultTokens]
+            ? [r.errors, r.estResultTokens, stopTotal(r.stops)]
             : []),
       ]
         .map(csvCell)

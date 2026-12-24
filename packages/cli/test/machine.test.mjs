@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, sym
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { IS_WIN, git, makeRepo, removeDir, tmpDir } from './helpers.mjs';
 import {
   LOCAL_SETTINGS,
@@ -290,8 +291,8 @@ describe('the machine setup: qa-run, security files, rules migration', { skip },
   let repo;
   let savedHome;
   const savedEnv = {};
-  const TPL = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'templates', 'claude', 'skills', 'shipline-workflow');
-  const RELEASED = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'released');
+  const TPL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'claude', 'skills', 'shipline-workflow');
+  const RELEASED = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'released');
   const SECURITY = ['appsec-checklist.md', 'core.md', 'requirements.md', 'stack-aws-s3.md', 'stack-express.md', 'stack-fastapi.md', 'stack-firebase.md', 'stack-llm.md', 'stack-nextjs.md', 'stack-spa.md', 'stack-supabase.md'];
 
   before(() => {

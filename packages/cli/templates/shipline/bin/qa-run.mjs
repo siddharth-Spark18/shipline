@@ -444,7 +444,9 @@ function runShell(command, timeoutSec, extraEnv = {}, onText = null) {
     delete env.ELECTRON_RUN_AS_NODE; // the wrapper set it for this script; a command is not the app's own Node
     delete env.SHIPLINE_MACHINE;
     const isWin = process.platform === 'win32';
-    const child = spawn(isWin ? 'cmd' : '/bin/sh', isWin ? ['/d', '/s', '/c', command] : ['-c', command], {
+    // cmd takes the line as it is, inside one pair of quotes: Node's own quoting (\\") would break a command that has quotes.
+    const child = spawn(isWin ? 'cmd' : '/bin/sh', isWin ? ['/d', '/s', '/c', `"${command}"`] : ['-c', command], {
+      windowsVerbatimArguments: isWin,
       cwd: root,
       env,
       detached: !isWin,

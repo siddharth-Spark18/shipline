@@ -301,7 +301,9 @@ describe('worktree chats in an app-setup repo', { skip: SKIP }, () => {
       renameSync(attachments, `${attachments}.away`);
       writeFileSync(attachments, 'a file where the folder goes');
       let seen = false;
-      const watcher = watch(path.dirname(p.chatSettings), { recursive: true }, (_, name) => (seen ||= String(name).startsWith(`chat-settings${path.sep}`)));
+      // The folder itself, not recursive: on Linux a recursive watch starts late and misses a file that is gone at once.
+      mkdirSync(p.chatSettings, { recursive: true });
+      const watcher = watch(p.chatSettings, () => (seen = true));
       try {
         const d = await post(appUi, 'Fails to start', { inCheckout: true });
         assert.notEqual(d.status, 200, d.text);

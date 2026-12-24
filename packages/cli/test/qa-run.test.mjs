@@ -80,7 +80,7 @@ describe('command cases', () => {
     assert.equal(byId(slug, 'TC-2').status ?? 'not-run', 'not-run');
   });
 
-  test('a command that runs past its timeout is killed with its process group and the case fails', () => {
+  test('a command that runs past its timeout is killed with its process group and the case fails', { skip: IS_WIN && 'POSIX shell and process ids' }, () => {
     const { s, slug } = task();
     const pidFile = path.join(folder(slug), 'child.pid');
     const cases = [cmd('TC-1', `sh -c 'sleep 30 & echo $! > "${pidFile}"; wait'`, { timeout: 1 })];

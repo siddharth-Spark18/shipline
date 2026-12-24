@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BIN, CLI_ROOT, git, homeFor, makeRepo, removeDir, run, storeOf, tmpDir } from './helpers.mjs';
 import { SETTINGS_KEY, START, canonicalSettingsPart } from '../src/hashes.mjs';
 import { INTERFACE } from '../src/interface.mjs';
@@ -791,7 +792,7 @@ describe('edited files: per-file choices and .shipline-new', () => {
 // 4.2.0: rules.md written for the nine-step path is replaced when unedited and merged (marked "(review)") when edited.
 describe('rules.md of a repo from before 4.2.0', () => {
   const RULES = '.claude/skills/shipline-workflow/rules.md';
-  const released = (v) => readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'released', `rules-${v}.md`), 'utf8');
+  const released = (v) => readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'released', `rules-${v}.md`), 'utf8');
   const headings = (text) => [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
 
   // A repo as 4.1.0 (or 3.0.0) left it: this version's files, but rules.md is the old text and VERSION says so.

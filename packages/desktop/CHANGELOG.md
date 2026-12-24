@@ -1,6 +1,6 @@
 # Changelog
 
-## [4.2.0] - Unreleased
+## [4.2.0] - 2026-12-24
 
 - Changed: The npm CLI is retired; the workflow ships with the app. Messages in committed repos point to the app.
 - Changed: the standard path has six steps (Understand, Plan, Build, Verify, Commit & PR, PR follow-up). Open tasks from the nine-step path are mapped onto them. Your edited rules are merged into the new step rules once, with a notice in Settings > Workflow > Rules.

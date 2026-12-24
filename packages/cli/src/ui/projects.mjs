@@ -1671,7 +1671,8 @@ export function createProjects(app) {
       await stopDevServer(chatId).catch(() => {});
     }
     removeChat(main.root, chatId);
-    deleteTranscript(sessionRoot, chatId);
+    // An imported session (4.3.0) belongs to Claude Code, not to Shipline: it stays, also when a later version made the entry.
+    if (!chat.imported) deleteTranscript(sessionRoot, chatId);
     removeChatFiles(chatId);
     ctx.forgetUsageLimit(chatId);
     ctx.removeBanner(`lost-task:${chatId}`);

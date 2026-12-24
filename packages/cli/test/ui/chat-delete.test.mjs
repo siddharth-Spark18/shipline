@@ -11,6 +11,7 @@ import { IS_WIN, makeRepo, removeDir } from '../helpers.mjs';
 import { api, openEvents, rawRequest, startUi } from './helpers.mjs';
 import { isEnd, isEventType, postChat, readLockFile, readSessions, startChat, stopChat, useFakeClaude, waitUntil } from './chat-helpers.mjs';
 import { encodePath } from '../../src/store.mjs';
+import { updateChat } from '../../src/ui/sessions.mjs';
 
 const PHONE_HOST = 'phone-test.tail1234.ts.net';
 const PHONE_USER = 'me@example.com';
@@ -117,6 +118,18 @@ describe('delete', () => {
     // The list the sidebar reads no longer has it.
     const all = await fetch(`${ui.base}/api/chats`, { headers: { cookie: ui.cookie } }).then((x) => x.json());
     assert.equal(all.some((c) => c.id === id), false);
+  });
+
+  test('a session imported by a later version leaves the list, but Claude Code keeps its session file and folder', async () => {
+    fake.script('normal-turn');
+    const id = await startChat(ui, ev, 'Imported');
+    await ev.waitFor(isEventType(id, 'result'), 10_000);
+    writeSession(dir, id);
+    updateChat(dir, id, { imported: { source: 'cli', startedAt: '2026-12-20T10:00:00.000Z', at: '2026-12-24T10:00:00.000Z' } });
+    assert.equal((await api(ui, 'DELETE', `/api/chats/${id}`)).status, 200);
+    assert.equal(sessionOf(id), undefined);
+    assert.equal(hasSession(dir, id), true);
+    assert.equal(hasSessionFolder(dir, id), true);
   });
 
   test('an unknown chat is 404, and a chat can only be deleted through the project that owns it', async () => {

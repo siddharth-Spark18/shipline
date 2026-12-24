@@ -16,6 +16,8 @@
 - Changed: questions, approvals and permission prompts show each answer as a full-width row you can click anywhere, and a set of questions has a Previous button.
 - Changed: Settings uses the width of the window: cards side by side, the guardrails as a table, and an outline beside the rules that jumps to a heading. Every page starts at the same left edge, so nothing moves when you switch. Usage shows cost, tokens and requests as three tiles.
 - Changed: each chat in the sidebar shows how long ago it was active, and the side panel leaves out Subagents and Background tasks when there are none.
+- Changed: the side panel's Subagents, Background tasks and Documents fold to one line each, and one is open at a time, so a long task no longer makes the panel scroll. The task itself folds too.
+- Fixed: the app no longer holds git's lock while it looks at your changes, which could make a commit by you or Claude fail with "index.lock: File exists".
 - Fixed: in a very narrow or zoomed-in window the Mac's window buttons no longer cover the page.
 - Fixed: tasks and chats that used Opus 5.6 or Sonnet 5.6 show their cost instead of a dash.
 - Fixed: a chat that moved into a project is no longer listed a second time under No folder.

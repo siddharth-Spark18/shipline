@@ -76,7 +76,10 @@ describe('approving the test commands', { skip: IS_WIN ? 'the desktop app is mac
   async function card(secret, body) {
     const since = ev.mark();
     const answer = request(secret, body);
-    const p = await ev.waitFor((e) => e.type === 'prompt' && e.data.kind === 'qa-commands', 10_000, since);
+    // An answer before any card is the failure to show, not a timeout.
+    const early = answer.then((r) => new Promise((_, no) => setTimeout(() => no(new Error(`answered without a card: ${r.text}`)), 500)));
+    early.catch(() => {});
+    const p = await Promise.race([ev.waitFor((e) => e.type === 'prompt' && e.data.kind === 'qa-commands', 10_000, since), early]);
     return { answer, card: p.data };
   }
   const reply = (promptId, action = 'approve') => api(ui, 'POST', '/api/qa-commands/answer', { body: { promptId, action } });

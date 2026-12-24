@@ -577,7 +577,7 @@ export function createChats(app) {
   function revokeAutoApproval(chat) {
     const entry = getChat(root, chat.id);
     const dirs = [...(entry ? entry.task_dirs : []), chat.taskDir].filter(Boolean);
-    if (dirs.length) app.prompts.revokeAutoApprovals(chat.id, dirs);
+    app.prompts.revokeAutoApprovals(chat.id, dirs);
   }
 
   function onInit(chat, event) {
@@ -662,8 +662,9 @@ export function createChats(app) {
           log('controls-write-failed', { message: e && e.message });
         }
       }
-      // A system/status already reported the mode: that is newer than this start-up answer.
-      if (!chat.sawStatusMode) {
+      // This answer repeats the mode asked for. Once init, a status or a change reported one, that is the real mode and this,
+      // handled late, must not replace it: an account without Auto would pass as Auto (and QA's commands go without a card).
+      if (!chat.sawStatusMode && chat.observedMode === null) {
         observeMode(chat, permissionMode);
         setObserved(chat, { permissionMode });
       }

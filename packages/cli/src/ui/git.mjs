@@ -18,6 +18,10 @@ import { uiDir } from '../store.mjs';
 
 const MAX_PATCH_LINES = 3000;
 
+// The app reads the repo while Claude or the user works in it: `git status` must not take index.lock to save its refreshed index,
+// or a `git add` or commit at that moment fails. Locks a command really needs are taken as always.
+export const gitEnv = () => ({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
+
 // Runs the user's own `git`. Resolves with the exit code instead of rejecting for codes in `okCodes`
 // (for example `git diff --no-index` exits 1 when files differ).
 export function gitRun(cwd, args, okCodes = [0]) {
@@ -25,7 +29,7 @@ export function gitRun(cwd, args, okCodes = [0]) {
     execFile(
       'git',
       args,
-      { cwd, timeout: 120_000, maxBuffer: 64 * 1024 * 1024 },
+      { cwd, timeout: 120_000, maxBuffer: 64 * 1024 * 1024, env: gitEnv() },
       (err, stdout, stderr) => {
         if (!err) return resolve({ stdout: String(stdout), code: 0 });
         const code = typeof err.code === 'number' ? err.code : -1;

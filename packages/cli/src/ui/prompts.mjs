@@ -784,7 +784,9 @@ export function createPrompts(app) {
     // The chat's mode is anything but Auto (what Claude Code reported): an approval Auto mode made for this chat's session, in any
     // task folder the chat worked on, is replaced by "Not yet" at once. A run that has already started finishes.
     revokeAutoApprovals(chatId, taskDirs) {
-      for (const dir of taskDirs || []) {
+      // The session's own task first: a task just started may not be in the chat's list yet.
+      const dirs = new Set([chatTaskDir(chatId), ...(taskDirs || [])].filter(Boolean));
+      for (const dir of dirs) {
         const real = storeTaskDir(root, dir);
         if (!real) continue;
         try {

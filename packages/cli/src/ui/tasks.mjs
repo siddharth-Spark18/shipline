@@ -24,7 +24,15 @@ import {
 } from '../../templates/shipline/bin/lib.mjs';
 import { stateDir, tasksDir } from '../store.mjs';
 import { HttpError } from './http.mjs';
-import { fileDiff, gitOk, gitRun, looksBinary, mergeBase, clearMergeBaseCache } from './git.mjs';
+import {
+  fileDiff,
+  gitOk,
+  gitRun,
+  looksBinary,
+  mergeBase,
+  clearMergeBaseCache,
+  gitEnv,
+} from './git.mjs';
 import { log } from './log.mjs';
 import { gitBranch } from './repo.mjs';
 
@@ -67,6 +75,7 @@ function untrackedLines(root, file) {
 const gitSync = (root, args) =>
   execFileSync('git', args, {
     cwd: root,
+    env: gitEnv(),
     stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: 64 * 1024 * 1024,
     timeout: 30_000,

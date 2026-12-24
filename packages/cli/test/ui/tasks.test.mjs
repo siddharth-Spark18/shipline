@@ -4,7 +4,7 @@
 // store is 400 bad-path). (1.0 dropped the pre-store interface-2 layout: every 1.x repo keeps its tasks in the store.)
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { git, hook, makeRepo, removeDir, runInit, stage, storeOf, tmpDir } from '../helpers.mjs';
 import { api, openEvents, sleep, startUi } from './helpers.mjs';
@@ -530,6 +530,17 @@ describe('parseStatusZ', () => {
       { path: 'docs/x y.md', index: '?', worktree: '?' },
       { path: 'c2.js', oldPath: 'c1.js', index: 'C', worktree: ' ' },
     ]);
+  });
+
+  test("the app's git status never writes the index, so it can't hold index.lock while Claude commits", async () => {
+    const { gitRun } = await import('../../src/ui/git.mjs');
+    const later = new Date(Date.now() - 5000);
+    utimesSync(path.join(dir, 'README.md'), later, later); // the index is out of date: a plain `git status` would save it
+    const index = path.join(dir, '.git', 'index');
+    const before = statSync(index, { bigint: true });
+    await gitRun(dir, ['status', '--porcelain']);
+    const after = statSync(index, { bigint: true });
+    assert.deepEqual([after.ino, after.mtimeNs], [before.ino, before.mtimeNs]);
   });
 
   test('a staged rename shows up in /api/tasks with oldPath', async () => {
